@@ -8,4 +8,9 @@
     <!-- The tests reach the pin check that must never decide a connection on its own. -->
     <InternalsVisibleTo Include="Toesig.Agent.Tests" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- The protocol schema the agent validates every inbound message against, the refresh's copy byte for byte (ADR-0077). -->
+    <EmbeddedResource Include="../../protocol/schema.json" LogicalName="Toesig.Agent.Core.Protocol.schema.json" Visible="false" />
+  </ItemGroup>
 </Project>

@@ -36,7 +36,9 @@ pinned keys. The server's address, the school and the pins come from the setup a
 school. They are never written into this source code.
 
 Every message on that connection is described by [`protocol/schema.json`](protocol/schema.json), a JSON Schema generated
-from the server's protocol package, with the protocol version it was copied at beside it.
+from the server's protocol package, with the protocol version it was copied at beside it. The agent carries that file byte
+for byte and checks every message the server sends against it before acting on it: a message that fails is refused, and one
+of a kind the agent does not know, from a newer server, is ignored and counted.
 
 ## Building
 
