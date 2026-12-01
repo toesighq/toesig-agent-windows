@@ -25,6 +25,13 @@
     <DefineConstants>$(DefineConstants);TOESIG_DEVELOPMENT</DefineConstants>
   </PropertyGroup>
 
+  <!-- And only a Debug build: any other that defines the constant, however it was asked to, fails here before it compiles.
+       CI shows this refusal on every push. -->
+  <Target Name="RefuseDevelopmentConstantOutsideDebug" BeforeTargets="CoreCompile"
+          Condition="'$(Configuration)' != 'Debug' and $(DefineConstants.Contains('TOESIG_DEVELOPMENT'))">
+    <Error Text="Only a Debug build may define TOESIG_DEVELOPMENT (ADR-0076); this is a $(Configuration) build." />
+  </Target>
+
   <PropertyGroup Condition="'$(CI)' == 'true'">
     <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
     <RestoreLockedMode>true</RestoreLockedMode>

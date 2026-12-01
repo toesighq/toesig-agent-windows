@@ -12,8 +12,8 @@ public static class LaunchConfigurationFile
 {
     private const int CurrentVersion = 1;
 
-    // Far larger than any real configuration; a bigger file is refused before it is read, so a hostile one cannot exhaust memory.
-    private const long MaximumBytes = 16 * 1024;
+    // Far larger than any real configuration; a bigger file is refused, so a hostile one cannot exhaust memory.
+    private const int MaximumBytes = 16 * 1024;
 
     /// <summary>Where the agent keeps it: %LOCALAPPDATA%\Toesig\launch.json for the user it runs as.</summary>
     public static string DefaultPath =>
@@ -57,18 +57,28 @@ public static class LaunchConfigurationFile
         LaunchFile? record;
         try
         {
-            var file = new FileInfo(path);
-            if (!file.Exists)
+            if (!File.Exists(path))
             {
                 return new LaunchConfigurationResult(null, ["there is no launch configuration"]);
             }
 
-            if (file.Length > MaximumBytes)
+            // One handle, and never more than one byte past the limit read from it: a file that grows after its size was looked
+            // at is still refused, not read whole.
+            byte[] buffer = new byte[MaximumBytes + 1];
+            int length;
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                length = stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
+            }
+
+            if (length > MaximumBytes)
             {
                 return new LaunchConfigurationResult(null, [$"the launch configuration is larger than {MaximumBytes} bytes"]);
             }
 
-            record = JsonSerializer.Deserialize(File.ReadAllText(path), LaunchFileContext.Default.LaunchFile);
+            // Through a stream, which skips a UTF-8 byte order mark as reading the text did.
+            using var json = new MemoryStream(buffer, 0, length, writable: false);
+            record = JsonSerializer.Deserialize(json, LaunchFileContext.Default.LaunchFile);
         }
         catch (Exception error)
         {

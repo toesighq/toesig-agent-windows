@@ -22,7 +22,9 @@ internal static partial class WorkflowTests
             "      - run: dotnet restore Toesig.Agent.slnx --locked-mode",
             "      - run: dotnet build Toesig.Agent.slnx --no-restore --configuration Release",
             "      - run: dotnet format Toesig.Agent.slnx --verify-no-changes --no-restore",
-            "      - run: dotnet run --project tests/Toesig.Agent.Tests --configuration Release --no-build");
+            "      - run: dotnet run --project tests/Toesig.Agent.Tests --configuration Release --no-build",
+            "      - run: dotnet build src/Toesig.Agent.Core --no-restore --configuration Release -p:DefineConstants=TOESIG_DEVELOPMENT",
+            "      - run: dotnet run --project tests/Toesig.Agent.Tests --configuration Debug --no-build");
         h.Expect(Problems(good).Count == 0, "a workflow that keeps every rule passes");
         h.Expect(Problems(good.Replace("contents: read", "contents: write")).Count > 0, "a token that can write is refused");
         h.Expect(Problems(good.Replace("@" + new string('a', 40), "@v4")).Count > 0, "an action pinned to a tag is refused");
@@ -32,6 +34,8 @@ internal static partial class WorkflowTests
         h.Expect(Problems(good.Replace("--verify-no-changes", "")).Count > 0, "a workflow without the format check is refused");
         h.Expect(Problems(good.Replace("dotnet run --project tests/Toesig.Agent.Tests", "echo")).Count > 0, "a workflow that does not run the tests is refused");
         h.Expect(Problems(good.Replace("  pull_request:\n", "")).Count > 0, "a workflow that skips pull requests is refused");
+        h.Expect(Problems(good.Replace("--configuration Debug --no-build", "--configuration Release --no-build")).Count > 0, "a workflow that never tests the development build is refused");
+        h.Expect(Problems(good.Replace(" -p:DefineConstants=TOESIG_DEVELOPMENT", "")).Count > 0, "a workflow that never shows the release guard refusing is refused");
 
         h.Section("the repository's own CI workflow and build settings");
 
@@ -89,6 +93,16 @@ internal static partial class WorkflowTests
         if (!workflow.Contains("dotnet run --project tests/Toesig.Agent.Tests", StringComparison.Ordinal))
         {
             problems.Add("the tests are not run");
+        }
+
+        if (!workflow.Contains("dotnet run --project tests/Toesig.Agent.Tests --configuration Debug", StringComparison.Ordinal))
+        {
+            problems.Add("the development build is not tested, so its side of ADR-0076 is unproven");
+        }
+
+        if (!workflow.Contains("--configuration Release -p:DefineConstants=TOESIG_DEVELOPMENT", StringComparison.Ordinal))
+        {
+            problems.Add("a release build carrying the development constant is never shown refused");
         }
 
         if (!Regex.IsMatch(workflow, @"^\s+push:\s*\n\s+branches:\s*\[main\]", RegexOptions.Multiline) || !Regex.IsMatch(workflow, @"^\s+pull_request:", RegexOptions.Multiline))

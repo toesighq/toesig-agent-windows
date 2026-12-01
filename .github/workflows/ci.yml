@@ -49,6 +49,17 @@ jobs:
       - name: Test
         run: dotnet run --project tests/Toesig.Agent.Tests --configuration Release --no-build
 
+      # Only a Debug build may carry the development constant (ADR-0076). A Release build asked for it must fail at its guard, and
+      # this shows it does, so the guard cannot quietly go.
+      - name: Refuse a release build that carries the development constant
+        shell: bash
+        run: |
+          if out=$(dotnet build src/Toesig.Agent.Core --no-restore --configuration Release -p:DefineConstants=TOESIG_DEVELOPMENT 2>&1); then
+            echo "$out"; echo "a Release build carrying TOESIG_DEVELOPMENT was built"; exit 1
+          fi
+          grep -q "Only a Debug build may define TOESIG_DEVELOPMENT" <<< "$out" || { echo "$out"; echo "it failed, but not at its guard"; exit 1; }
+          echo "refused at its guard, as it must be"
+
       # The development configuration too: it is the one that may use the dev stack's plain addresses and trust anchor, so its
       # tests assert the other side of what the release build refuses (ADR-0076).
       - name: Build and test the development configuration

@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using Toesig.Agent.Core;
 using Toesig.Agent.Core.Configuration;
@@ -99,7 +100,9 @@ internal static class LaunchConfigurationTests
             File.WriteAllText(path, $$"""{"version": 1, "server": "{{Server}}", "relay": "{{Relay}}", "tenant": "{{Tenant}}", "pins": 5}""");
             h.Expect(LaunchConfigurationFile.Read(path).Configuration is null, "a value of the wrong type is refused");
             File.WriteAllText(path, FileWith(version: 1, Server).Replace("}", ", \"padding\": \"" + new string('x', 20_000) + "\"}", StringComparison.Ordinal));
-            h.Expect(LaunchConfigurationFile.Read(path).Problems.Any(p => p.Contains("larger than", StringComparison.Ordinal)), "a file far larger than any configuration is refused before it is read");
+            h.Expect(LaunchConfigurationFile.Read(path).Problems.Any(p => p.Contains("larger than", StringComparison.Ordinal)), "a file far larger than any configuration is refused, not read whole");
+            File.WriteAllText(path, FileWith(version: 1, Server), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            h.Expect(LaunchConfigurationFile.Read(path).Configuration is not null, "a file that starts with a byte order mark is read");
             File.WriteAllText(path, FileWith(version: 1, "http://api.example.invalid"));
 #if TOESIG_DEVELOPMENT
             h.Expect(LaunchConfigurationFile.Read(path).Configuration is not null, "a development build reads a file with a plain server");
