@@ -3,7 +3,8 @@
 **Please do not report a security problem in a public issue, a pull request or a discussion.**
 
 Report it privately through GitHub: open the **Security** tab of this repository and choose **Report a vulnerability**.
-Only the maintainers can read what you send.
+Only the maintainers can read what you send. If that button is not there, open an issue titled "Security contact" with no
+details in it, and a maintainer will give you a private way to send the report.
 
 Say what you found, how to reproduce it and what you think it allows. If it concerns the Toesig server or another part of
 Toesig rather than this agent, report it the same way and it will reach the right place.

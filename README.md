@@ -47,8 +47,8 @@ dotnet build Toesig.Agent.slnx
 ```
 
 Every analyser warning is an error, and CI also checks formatting with
-`dotnet format Toesig.Agent.slnx --verify-no-changes`. The tests are a console program with a harness of their own, so that
-nothing from outside this repository and the .NET SDK runs in the build:
+`dotnet format Toesig.Agent.slnx --verify-no-changes`. The tests are a console program with a harness of their own, so the build
+restores no package from NuGet:
 
 ```powershell
 dotnet run --project tests/Toesig.Agent.Tests

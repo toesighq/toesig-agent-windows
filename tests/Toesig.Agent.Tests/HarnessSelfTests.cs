@@ -29,5 +29,13 @@ internal static class HarnessSelfTests
         strict.Expect(true, "a true assertion");
         strict.Skip("no desktop session");
         h.Equal(strict.FinishQuietly(), 1, "and it fails a run that does not allow skips, as CI does not");
+
+        // A section that checked nothing proved nothing: a suite whose checks were all deleted, or that returned early.
+        var empty = new Harness("self-test empty section", quiet: true, failOnSkip: false);
+        empty.Section("a section with no checks");
+        empty.Section("a section with one");
+        empty.Expect(true, "a true assertion");
+        h.Equal(empty.FinishQuietly(), 1, "a section that ran no checks fails the run");
+        h.Equal(empty.FailureCount, 1, "and only that section is counted against it");
     }
 }

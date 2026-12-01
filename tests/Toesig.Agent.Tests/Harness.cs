@@ -3,7 +3,7 @@ namespace Toesig.Agent.Tests;
 /// <summary>
 /// The test harness: no framework and no package. Every assertion must be able to fail, and the run proves it first:
 /// <see cref="HarnessSelfTests"/> fails on purpose inside a nested harness and checks that the harness noticed. A green run
-/// that cannot go red proves nothing.
+/// that cannot go red proves nothing, and neither does a section that checked nothing.
 /// </summary>
 internal sealed class Harness
 {
@@ -12,15 +12,18 @@ internal sealed class Harness
     private readonly string _label;
     private readonly bool _quiet;
 
-    // Whether a skip fails the run. On wherever CI is set: a run that skipped its window tests has proved nothing about
-    // windows, and "all passed" would say otherwise.
+    // Whether a skip fails the run. On wherever CI is set to anything but "false" or "0": a run that skipped its window tests has
+    // proved nothing about windows, and "all passed" would say otherwise.
     private readonly bool _failOnSkip;
+
+    private string? _section;
+    private int _sectionChecks;
 
     public Harness(string label, bool quiet = false, bool? failOnSkip = null)
     {
         _label = label;
         _quiet = quiet;
-        _failOnSkip = failOnSkip ?? Environment.GetEnvironmentVariable("CI") is not null;
+        _failOnSkip = failOnSkip ?? IsCi();
     }
 
     public int PassCount { get; private set; }
@@ -29,8 +32,12 @@ internal sealed class Harness
 
     public int SkipCount => _skips.Count;
 
+    /// <summary>Starts a section. A section that records no check before the next one, or before the end, is a failure.</summary>
     public void Section(string name)
     {
+        CloseSection();
+        _section = name;
+        _sectionChecks = 0;
         if (!_quiet)
         {
             Console.WriteLine();
@@ -41,6 +48,7 @@ internal sealed class Harness
     /// <summary>A check that could not run here. Not a pass: it is counted on its own, and fails the run where skips are not allowed.</summary>
     public void Skip(string why)
     {
+        _sectionChecks++;
         _skips.Add(why);
         if (!_quiet)
         {
@@ -50,6 +58,7 @@ internal sealed class Harness
 
     public void Expect(bool condition, string what)
     {
+        _sectionChecks++;
         if (condition)
         {
             PassCount++;
@@ -60,11 +69,7 @@ internal sealed class Harness
         }
         else
         {
-            _failures.Add(what);
-            if (!_quiet)
-            {
-                Console.Error.WriteLine($"  FAIL  {what}");
-            }
+            Fail(what);
         }
     }
 
@@ -77,6 +82,7 @@ internal sealed class Harness
     /// <summary>Prints the result and returns the process exit code: non-zero when anything failed, so CI and a shell both see it.</summary>
     public int Finish()
     {
+        CloseSection();
         int code = Verdict();
         if (_failures.Count > 0)
         {
@@ -99,7 +105,36 @@ internal sealed class Harness
     }
 
     /// <summary><see cref="Finish"/> without printing, so the harness can be asked what it would have decided.</summary>
-    public int FinishQuietly() => Verdict();
+    public int FinishQuietly()
+    {
+        CloseSection();
+        return Verdict();
+    }
+
+    private static bool IsCi()
+    {
+        string? ci = Environment.GetEnvironmentVariable("CI");
+        return !string.IsNullOrEmpty(ci) && ci != "0" && !string.Equals(ci, "false", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void CloseSection()
+    {
+        if (_section is not null && _sectionChecks == 0)
+        {
+            Fail($"section \"{_section}\" ran no checks");
+        }
+
+        _section = null;
+    }
+
+    private void Fail(string what)
+    {
+        _failures.Add(what);
+        if (!_quiet)
+        {
+            Console.Error.WriteLine($"  FAIL  {what}");
+        }
+    }
 
     // The one place that decides whether a run passed; Finish and FinishQuietly both ask it, so a test of one tests the other.
     private int Verdict()

@@ -6,10 +6,11 @@ on:
   pull_request:
   workflow_dispatch:
 
-# A second push cancels the first run rather than queueing behind it.
+# A newer push to a pull request cancels that pull request's earlier run. Runs on main are never cancelled: each one is the
+# record of the commit it ran on.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -21,7 +22,8 @@ env:
 jobs:
   build:
     name: Build, analysers as errors, format check, tests
-    runs-on: windows-latest
+    # A named image rather than windows-latest, so the build that will one day be signed does not change under us unannounced.
+    runs-on: windows-2025
     timeout-minutes: 15
     steps:
       # Actions are pinned to a full commit, not a tag: a tag can be moved, and this build is the one that gets signed.

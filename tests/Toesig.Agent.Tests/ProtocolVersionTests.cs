@@ -24,6 +24,7 @@ internal static partial class ProtocolVersionTests
         h.Equal(ProtocolVersion.Current, version, "the agent speaks the version the schema was copied at");
     }
 
-    [GeneratedRegex(@"^\d+\.\d+$")]
+    // [0-9], not \d, which in .NET also matches digits from other scripts.
+    [GeneratedRegex(@"^[0-9]+\.[0-9]+$")]
     private static partial Regex MajorMinor();
 }
