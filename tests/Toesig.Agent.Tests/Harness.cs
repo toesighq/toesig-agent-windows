@@ -1,3 +1,5 @@
+using System.Reflection;
+
 namespace Toesig.Agent.Tests;
 
 /// <summary>
@@ -77,6 +79,23 @@ internal sealed class Harness
     {
         bool same = EqualityComparer<T>.Default.Equals(actual, expected);
         Expect(same, same ? what : $"{what} (expected {expected}, got {actual})");
+    }
+
+    /// <summary>
+    /// Runs one suite. A suite that throws is a failure, named with what it threw, and the run goes on: one crash must not hide
+    /// what the suites after it would have found.
+    /// </summary>
+    public void RunSuite(string name, Action<Harness> suite)
+    {
+        try
+        {
+            suite(this);
+        }
+        catch (Exception thrown)
+        {
+            Exception cause = thrown is TargetInvocationException { InnerException: { } inner } ? inner : thrown;
+            Fail($"{name} threw {cause.GetType().Name}: {cause.Message}");
+        }
     }
 
     /// <summary>Prints the result and returns the process exit code: non-zero when anything failed, so CI and a shell both see it.</summary>

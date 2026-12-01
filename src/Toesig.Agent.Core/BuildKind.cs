@@ -1,11 +1,15 @@
 namespace Toesig.Agent.Core;
 
-/// <summary>Whether this is a development build, which may use the dev stack's plain addresses and trust anchor, or a release.</summary>
+/// <summary>
+/// Whether this is a development build, which may use the dev stack's plain addresses and trust anchor, or a release. A property,
+/// not a constant: a constant is copied into every assembly that uses it, so code compiled against a development build of this
+/// library would go on believing it was one whatever library it ran with.
+/// </summary>
 public static class BuildKind
 {
 #if TOESIG_DEVELOPMENT
-    public const bool IsDevelopment = true;
+    public static bool IsDevelopment => true;
 #else
-    public const bool IsDevelopment = false;
+    public static bool IsDevelopment => false;
 #endif
 }

@@ -14,6 +14,8 @@ namespace Toesig.Agent.Tests;
 /// </summary>
 internal static partial class PublicTreeTests
 {
+    private const string UrlRefusal = "a URL to a host not on the public list";
+
     // Hosts a URL in this repository may name: all public, and each here for a reason a reader can see.
     private static readonly string[] _publicHosts =
     [
@@ -43,8 +45,11 @@ internal static partial class PublicTreeTests
         h.Expect(Refusals(certificate).Count == 1, "a certificate is found");
         h.Expect(Refusals(email).Count == 1, "an email address is found");
         h.Expect(Refusals(privateUrl).Count == 1, "a URL to a host not on the list is found");
+        h.Expect(Refusals("https://" + "github.com" + "@" + "relay.example.org/ws").Contains(UrlRefusal), "and one hiding behind a listed host as its user part");
+        h.Expect(Refusals("https://user:secret@api.example.invalid").Count == 0, "while a user part before a reserved host is read past, not taken for the host");
         h.Expect(Refusals("version 10.0.404, net10.0-windows10.0.19041.0 and protocol 1.16").Count == 0, "version numbers are not addresses");
         h.Expect(Refusals("1+name" + "@" + "users.noreply.github.com and https://github.com/toesighq").Count == 0, "a no-reply address and a listed host pass");
+        h.Expect(Refusals("https://api.example.invalid/ws and user" + "@" + "api.example.invalid").Count == 0, "the reserved .invalid domain, which can never resolve, passes");
         h.Expect(IsSensitiveName(".env") && IsSensitiveName(".ENV") && IsSensitiveName("prod.env") && IsSensitiveName(".envrc"), "a .env-like file is found by its name, in any case");
         h.Expect(IsSensitiveName("server.pfx") && IsSensitiveName("id_rsa") && IsSensitiveName("agent.key"), "a key or certificate file is found by its name");
         h.Expect(!IsSensitiveName("README.md") && !IsSensitiveName("environment.cs"), "an ordinary name is not");
@@ -113,21 +118,25 @@ internal static partial class PublicTreeTests
             found.Add("key or certificate material");
         }
 
-        if (Email().Matches(text).Any(m => !m.Value.EndsWith("@users.noreply.github.com", StringComparison.OrdinalIgnoreCase)))
+        if (Email().Matches(text).Any(m =>
+            !m.Value.EndsWith("@users.noreply.github.com", StringComparison.OrdinalIgnoreCase)
+            && !m.Value.EndsWith(".invalid", StringComparison.OrdinalIgnoreCase)))
         {
             found.Add("an email address");
         }
 
         if (Url().Matches(text).Any(m => !IsPublicHost(m.Groups["host"].Value)))
         {
-            found.Add("a URL to a host not on the public list");
+            found.Add(UrlRefusal);
         }
 
         return found;
     }
 
+    // A host under the reserved .invalid domain (RFC 2606, RFC 6761) can never resolve, so tests may name one freely.
     private static bool IsPublicHost(string host) =>
-        _publicHosts.Any(listed => host.Equals(listed, StringComparison.OrdinalIgnoreCase));
+        _publicHosts.Any(listed => host.Equals(listed, StringComparison.OrdinalIgnoreCase))
+        || host.EndsWith(".invalid", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsSensitiveName(string name)
     {
@@ -203,6 +212,7 @@ internal static partial class PublicTreeTests
     [GeneratedRegex(@"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")]
     private static partial Regex Email();
 
-    [GeneratedRegex(@"[A-Za-z][A-Za-z0-9+.-]*://(?<host>[A-Za-z0-9.-]+)")]
+    // The host is what follows any user part, so a listed host written as the user part before an @ hides nothing.
+    [GeneratedRegex(@"[A-Za-z][A-Za-z0-9+.-]*://(?:[^\s/?#@""'<>]*@)?(?<host>[A-Za-z0-9.-]+)")]
     private static partial Regex Url();
 }

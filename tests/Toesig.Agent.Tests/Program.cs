@@ -21,7 +21,7 @@ h.Expect(suites.Count > 0, $"at least one suite besides the positive control ({s
 
 foreach (MethodInfo run in suites)
 {
-    run.Invoke(null, [h]);
+    h.RunSuite(run.DeclaringType!.Name, harness => run.Invoke(null, [harness]));
 }
 
 int code = h.Finish();

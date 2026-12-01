@@ -37,5 +37,19 @@ internal static class HarnessSelfTests
         empty.Expect(true, "a true assertion");
         h.Equal(empty.FinishQuietly(), 1, "a section that ran no checks fails the run");
         h.Equal(empty.FailureCount, 1, "and only that section is counted against it");
+
+        // A suite that throws is a failure, and the suites after it still run: a crash must not hide what they would find.
+        var crashing = new Harness("self-test crash", quiet: true, failOnSkip: false);
+        bool laterRan = false;
+        crashing.RunSuite("a suite that throws", _ => throw new InvalidOperationException("planted"));
+        crashing.RunSuite("a later suite", inner =>
+        {
+            laterRan = true;
+            inner.Section("after the crash");
+            inner.Expect(true, "a true assertion");
+        });
+        h.Equal(crashing.FailureCount, 1, "a suite that throws is recorded as a failure");
+        h.Expect(laterRan, "and the suites after it still run");
+        h.Equal(crashing.FinishQuietly(), 1, "and the run fails");
     }
 }

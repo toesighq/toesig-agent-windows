@@ -1,7 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- The agent's logic. Empty until its first code lands; it exists so that the build, the analysers and the format
-       check have a project to run against from the first commit. -->
+  <!-- The agent's logic, free of any window, kept testable on its own. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The tests reach the pin check that must never decide a connection on its own. -->
+    <InternalsVisibleTo Include="Toesig.Agent.Tests" />
+  </ItemGroup>
 </Project>
