@@ -1,0 +1,4 @@
+# Every text file is checked out with LF line endings, whatever core.autocrlf says on the machine.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf

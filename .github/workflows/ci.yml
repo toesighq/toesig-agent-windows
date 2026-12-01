@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A second push cancels the first run rather than queueing behind it.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+jobs:
+  build:
+    name: Build, analysers as errors, format check, tests
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      # Actions are pinned to a full commit, not a tag: a tag can be moved, and this build is the one that gets signed.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Restore, refusing any change to the lock files
+        run: dotnet restore Toesig.Agent.slnx --locked-mode
+
+      - name: Build, with every analyser warning an error
+        run: dotnet build Toesig.Agent.slnx --no-restore --configuration Release
+
+      - name: Check formatting
+        run: dotnet format Toesig.Agent.slnx --verify-no-changes --no-restore
+
+      # The tests are a console program with a harness of their own (no test framework, no package). GitHub sets CI, under
+      # which a skipped check fails the run.
+      - name: Test
+        run: dotnet run --project tests/Toesig.Agent.Tests --configuration Release --no-build

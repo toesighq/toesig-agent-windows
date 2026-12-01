@@ -1,0 +1,18 @@
+# Build output
+bin/
+obj/
+artifacts/
+TestResults/
+
+# Editors and per-user files
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.rsuser
+
+# Local configuration. A real server's address, key, pin or enrolment code never belongs in this repository.
+.env
+.env.*
+*.local.json

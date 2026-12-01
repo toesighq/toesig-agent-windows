@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The agent's tests: a console program with a harness of its own, and no test framework or package. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Toesig.Agent.Core\Toesig.Agent.Core.csproj" />
+  </ItemGroup>
+
+  <!-- The protocol copy the tests read, placed beside the test program. -->
+  <ItemGroup>
+    <None Include="..\..\protocol\schema.json;..\..\protocol\VERSION" LinkBase="protocol" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

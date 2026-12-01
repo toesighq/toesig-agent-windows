@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The agent's logic. Empty until its first code lands; it exists so that the build, the analysers and the format
+       check have a project to run against from the first commit. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+</Project>

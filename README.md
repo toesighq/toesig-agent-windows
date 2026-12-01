@@ -1,0 +1,69 @@
+# Toesig Agent for Windows
+
+The small program a family installs on their child's Windows computer so that the child's school can supervise study at
+home. It is the Windows half of Toesig; the Toesig server and the rest of the product are not open source.
+
+> **Status: first build.** Nothing here can be installed yet, there is no release, and no family should install a build
+> from this repository. Everything below describes what the agent must do before anybody installs it, not what exists
+> today.
+
+## What it is, and what it is not
+
+The rules the agent is built to keep:
+
+- **It captures the screen only while a teacher has admitted the student to a monitored room.** Not before admission, not
+  after release, not on a schedule and not because the computer happens to be connected.
+- **It shows a persistent indicator on the screen whenever it is capturing**, so the student always knows.
+- **It uses the camera or the microphone only in an exam a teacher has started**, after the student has been told, and never
+  otherwise.
+- **It is installed by a parent**, who reads a plain-language disclosure and consents before anything is captured. It
+  installs for one Windows user, needs no administrator rights and can be removed from Settings > Apps at any time.
+- **It never locks the computer or takes it away from the child**, and it does not act on the computer uninvited. The only
+  exception is a block list the school sets before a session, which closes the applications it names during that session.
+- **It is not hidden.** It appears under its own name in Settings > Apps and in Task Manager's Startup apps.
+
+What it cannot do, said plainly:
+
+- **It cannot make cheating impossible.** A second device, another Windows account on the same computer and a student who
+  stops the program are all outside what it can see. In the last case the teacher sees the computer go offline, not what
+  happened instead.
+- **It sees only the Windows user it was installed for.** Other people's accounts on the same computer are never watched.
+
+## How it connects
+
+The agent talks to the school's Toesig server over an encrypted WebSocket and checks the server's certificate against
+pinned keys. The server's address, the school and the pins come from the setup a parent completes with a code from the
+school. They are never written into this source code.
+
+Every message on that connection is described by [`protocol/schema.json`](protocol/schema.json), a JSON Schema generated
+from the server's protocol package, with the protocol version it was copied at beside it.
+
+## Building
+
+You need Windows and the .NET SDK named in [`global.json`](global.json) (10.0).
+
+```powershell
+dotnet build Toesig.Agent.slnx
+```
+
+Every analyser warning is an error, and CI also checks formatting with
+`dotnet format Toesig.Agent.slnx --verify-no-changes`. The tests are a console program with a harness of their own, so that
+nothing from outside this repository and the .NET SDK runs in the build:
+
+```powershell
+dotnet run --project tests/Toesig.Agent.Tests
+```
+
+The agent takes no third-party package.
+
+## Reporting a security problem
+
+Please do not open a public issue. See [SECURITY.md](SECURITY.md).
+
+## Contributing
+
+This project is in its first build. Please open an issue before a pull request.
+
+## Licence
+
+[Apache License 2.0](LICENSE). The licence gives no right to use the Toesig name or logo (section 6).

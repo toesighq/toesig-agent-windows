@@ -1,0 +1,27 @@
+<Project>
+  <!-- Settings every project in this repository shares. -->
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+
+    <!-- Analysers as errors: a warning that may be ignored is a warning that will be. -->
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <MSBuildTreatWarningsAsErrors>true</MSBuildTreatWarningsAsErrors>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+
+    <!-- Culture-invariant parsing and formatting everywhere: a South African locale writes "0,5" for a half. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+
+    <!-- Every package is a supply chain into a family's home. Restores are pinned to a lock file, and CI refuses a
+         restore that would change it. There are no packages yet; each one that arrives needs a decision first. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(CI)' == 'true'">
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+    <RestoreLockedMode>true</RestoreLockedMode>
+  </PropertyGroup>
+</Project>

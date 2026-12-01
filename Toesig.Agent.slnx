@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Toesig.Agent.Core/Toesig.Agent.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Toesig.Agent.Tests/Toesig.Agent.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,33 @@
+namespace Toesig.Agent.Tests;
+
+/// <summary>
+/// The positive control, run before anything else: a harness that cannot fail proves nothing, so prove it notices a failure
+/// and a skip before trusting any "ok" it prints.
+/// </summary>
+internal static class HarnessSelfTests
+{
+    public static void Run(Harness h)
+    {
+        h.Section("positive control (a harness that cannot fail proves nothing)");
+
+        var nested = new Harness("self-test", quiet: true);
+        nested.Expect(false, "a deliberately false assertion");
+        h.Equal(nested.FailureCount, 1, "the harness records a failed assertion");
+        h.Equal(nested.FinishQuietly(), 1, "and a run with a failure exits non-zero");
+
+        nested.Expect(true, "a true assertion");
+        h.Equal(nested.PassCount, 1, "the harness records a passing assertion");
+
+        // A skipped check is not a passed one.
+        var skipper = new Harness("self-test skip", quiet: true, failOnSkip: false);
+        skipper.Skip("no desktop session");
+        h.Equal(skipper.SkipCount, 1, "the harness records a skip");
+        h.Equal(skipper.PassCount, 0, "and a skip is not counted as a pass");
+        h.Equal(skipper.FinishQuietly(), 0, "a skip is allowed where a desktop may be missing (a terminal with no session)");
+
+        var strict = new Harness("self-test strict", quiet: true, failOnSkip: true);
+        strict.Expect(true, "a true assertion");
+        strict.Skip("no desktop session");
+        h.Equal(strict.FinishQuietly(), 1, "and it fails a run that does not allow skips, as CI does not");
+    }
+}
