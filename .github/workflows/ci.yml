@@ -12,7 +12,6 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# @ac(W35-S1-AC3) Read-only token; actions pinned to full commits; checkout keeps no credentials.
 permissions:
   contents: read
 
@@ -21,8 +20,6 @@ env:
   DOTNET_NOLOGO: "1"
 
 jobs:
-  # @ac(W35-S1-AC2) Restore locked, build with analysers as errors, check formatting and run the tests, on every push to main
-  # and every pull request.
   build:
     name: Build, analysers as errors, format check, tests
     # A named image rather than windows-latest, so the build that will one day be signed does not change under us unannounced.

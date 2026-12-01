@@ -1,17 +1,31 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace Toesig.Agent.Tests;
 
 /// <summary>
-/// @ac(W35-S1-AC7) What must never be in this public repository: an IPv4 address, key or certificate material, or a
-/// <c>.env</c> file; and the protocol schema must be exactly the copy the refresh wrote, so a hand edit or a stale copy fails.
-/// The private server's own names cannot be listed in a public check; the refresh's guard and the review before each push keep
-/// those out.
+/// @ac(W35-S1-AC7) What must never be in this public repository, checked over exactly the files Git tracks: an IPv4 address, key
+/// or certificate material, an email address other than GitHub's no-reply addresses, a URL to a host not on the short public list,
+/// a <c>.env</c>-like file or a key or certificate file. The protocol schema must also be the copy the refresh wrote: an edit of the
+/// schema alone fails (an edit of both files together is for the review to catch). The private server's own names cannot be listed
+/// in a public check; the refresh's guard and the review before each push keep those out.
 /// </summary>
 internal static partial class PublicTreeTests
 {
-    private static readonly string[] _skippedDirectories = ["bin", "obj", ".git", ".vs", ".vscode", ".idea", "TestResults", "artifacts"];
+    // Hosts a URL in this repository may name: all public, and each here for a reason a reader can see.
+    private static readonly string[] _publicHosts =
+    [
+        "github.com",         // links to this repository and GitHub's own pages
+        "api.nuget.org",      // the one package source, in nuget.config
+        "json-schema.org",    // the schema's own $schema
+        "www.apache.org",     // the licence's own text
+        "learn.microsoft.com", // documentation links in comments
+    ];
+
+    // A binary file is refused unless it is one of these kinds.
+    private static readonly string[] _binaryAllowed = [".png", ".ico"];
 
     public static void Run(Harness h)
     {
@@ -21,32 +35,62 @@ internal static partial class PublicTreeTests
         string address = string.Join('.', 10, 0, 0, 7);
         string key = "-----BEGIN " + "PRIVATE KEY-----";
         string certificate = "-----BEGIN " + "CERTIFICATE-----";
+        string email = "someone" + "@" + "example.org";
+        string privateUrl = "https://" + "relay.example.org" + "/ws";
         h.Expect(Refusals(address).Count == 1, "an IPv4 address is found");
+        h.Expect(Refusals($"{address}.1").Count == 1, "and one with a fifth part");
         h.Expect(Refusals(key).Count == 1, "private key material is found");
         h.Expect(Refusals(certificate).Count == 1, "a certificate is found");
-        h.Expect(Refusals("version 10.0.404 and protocol 1.16").Count == 0, "a version number is not an address");
-        h.Expect(IsEnvFile(".env") && IsEnvFile(".env.local"), "a .env file is found by its name");
+        h.Expect(Refusals(email).Count == 1, "an email address is found");
+        h.Expect(Refusals(privateUrl).Count == 1, "a URL to a host not on the list is found");
+        h.Expect(Refusals("version 10.0.404, net10.0-windows10.0.19041.0 and protocol 1.16").Count == 0, "version numbers are not addresses");
+        h.Expect(Refusals("1+name" + "@" + "users.noreply.github.com and https://github.com/toesighq").Count == 0, "a no-reply address and a listed host pass");
+        h.Expect(IsSensitiveName(".env") && IsSensitiveName(".ENV") && IsSensitiveName("prod.env") && IsSensitiveName(".envrc"), "a .env-like file is found by its name, in any case");
+        h.Expect(IsSensitiveName("server.pfx") && IsSensitiveName("id_rsa") && IsSensitiveName("agent.key"), "a key or certificate file is found by its name");
+        h.Expect(!IsSensitiveName("README.md") && !IsSensitiveName("environment.cs"), "an ordinary name is not");
+        byte[] utf16 = [0xFF, 0xFE, .. Encoding.Unicode.GetBytes($"server {address}")];
+        h.Expect(Decode(utf16) is { } text && Refusals(text).Count == 1, "a UTF-16 file is read, not skipped as binary");
+        h.Expect(Decode([0x41, 0x00, 0x42]) is null, "a binary file that is not an allowed kind is not read as text");
 
-        h.Section("the repository's own tree");
+        h.Section("the repository's own tracked files");
 
         string root = RepositoryRoot();
-        var problems = new List<string>();
-        foreach (string file in TrackedLookingFiles(root))
+        List<string>? tracked = TrackedFiles(root);
+        if (tracked is null)
         {
-            string relative = Path.GetRelativePath(root, file);
-            if (IsEnvFile(Path.GetFileName(file)))
-            {
-                problems.Add($"{relative}: a .env file");
-                continue;
-            }
-
-            if (ReadText(file) is { } text)
-            {
-                problems.AddRange(Refusals(text).Select(why => $"{relative}: {why}"));
-            }
+            h.Skip("git could not list the tracked files here");
         }
+        else
+        {
+            h.Expect(tracked.Contains("LICENSE") && tracked.Contains("protocol/schema.json"), $"git lists the tracked files ({tracked.Count})");
+            var problems = new List<string>();
+            foreach (string relative in tracked)
+            {
+                if (IsSensitiveName(Path.GetFileName(relative)))
+                {
+                    problems.Add($"{relative}: a file of a kind that must never be here");
+                    continue;
+                }
 
-        h.Expect(problems.Count == 0, problems.Count == 0 ? "no address, key, certificate or .env file anywhere" : string.Join("; ", problems));
+                string full = Path.Combine(root, relative);
+                if (!File.Exists(full))
+                {
+                    continue; // a deletion not yet committed
+                }
+
+                string? content = Decode(File.ReadAllBytes(full));
+                if (content is null && !_binaryAllowed.Contains(Path.GetExtension(relative).ToLowerInvariant()))
+                {
+                    problems.Add($"{relative}: a binary file of a kind not allowed here");
+                }
+                else if (content is not null)
+                {
+                    problems.AddRange(Refusals(content).Select(why => $"{relative}: {why}"));
+                }
+            }
+
+            h.Expect(problems.Count == 0, problems.Count == 0 ? "nothing that must never be public, in any tracked file" : string.Join("; ", problems));
+        }
 
         h.Section("the schema copy is the one the refresh wrote");
 
@@ -69,10 +113,51 @@ internal static partial class PublicTreeTests
             found.Add("key or certificate material");
         }
 
+        if (Email().Matches(text).Any(m => !m.Value.EndsWith("@users.noreply.github.com", StringComparison.OrdinalIgnoreCase)))
+        {
+            found.Add("an email address");
+        }
+
+        if (Url().Matches(text).Any(m => !IsPublicHost(m.Groups["host"].Value)))
+        {
+            found.Add("a URL to a host not on the public list");
+        }
+
         return found;
     }
 
-    private static bool IsEnvFile(string name) => name == ".env" || name.StartsWith(".env.", StringComparison.Ordinal);
+    private static bool IsPublicHost(string host) =>
+        _publicHosts.Any(listed => host.Equals(listed, StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsSensitiveName(string name)
+    {
+        string lower = name.ToLowerInvariant();
+        return lower is ".env" or ".envrc" or "id_rsa" or "id_dsa" or "id_ecdsa" or "id_ed25519"
+            || lower.StartsWith(".env.", StringComparison.Ordinal)
+            || lower.EndsWith(".env", StringComparison.Ordinal)
+            || new[] { ".pfx", ".p12", ".pem", ".key", ".snk", ".crt", ".cer", ".der", ".jks", ".keystore" }.Contains(Path.GetExtension(lower));
+    }
+
+    // Text by its byte-order mark (UTF-8, UTF-16 either way), else UTF-8; null for anything else with a NUL byte in it.
+    private static string? Decode(byte[] bytes)
+    {
+        if (bytes is [0xFF, 0xFE, ..])
+        {
+            return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+        }
+
+        if (bytes is [0xFE, 0xFF, ..])
+        {
+            return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
+        }
+
+        if (bytes is [0xEF, 0xBB, 0xBF, ..])
+        {
+            return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+        }
+
+        return bytes.AsSpan().Contains((byte)0) ? null : Encoding.UTF8.GetString(bytes);
+    }
 
     private static string RepositoryRoot()
     {
@@ -85,38 +170,39 @@ internal static partial class PublicTreeTests
         return directory?.FullName ?? throw new InvalidOperationException("the repository root (Toesig.Agent.slnx) was not found above the tests");
     }
 
-    private static IEnumerable<string> TrackedLookingFiles(string root)
+    private static List<string>? TrackedFiles(string root)
     {
-        var pending = new Stack<string>([root]);
-        while (pending.Count > 0)
+        try
         {
-            string directory = pending.Pop();
-            foreach (string child in Directory.EnumerateDirectories(directory))
+            var start = new ProcessStartInfo("git", ["-C", root, "ls-files", "-z"])
             {
-                if (!_skippedDirectories.Contains(Path.GetFileName(child)))
-                {
-                    pending.Push(child);
-                }
-            }
-
-            foreach (string file in Directory.EnumerateFiles(directory))
-            {
-                yield return file;
-            }
+                RedirectStandardOutput = true,
+                UseShellExecute = false,
+                StandardOutputEncoding = Encoding.UTF8,
+            };
+            using Process git = Process.Start(start) ?? throw new InvalidOperationException("git did not start");
+            string output = git.StandardOutput.ReadToEnd();
+            git.WaitForExit();
+            return git.ExitCode == 0 ? [.. output.Split('\0', StringSplitOptions.RemoveEmptyEntries)] : null;
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return null;
         }
     }
 
-    // Text files only: a file with a NUL byte in its first 8 KB is treated as binary and skipped.
-    private static string? ReadText(string file)
-    {
-        byte[] bytes = File.ReadAllBytes(file);
-        return bytes.AsSpan(0, Math.Min(bytes.Length, 8192)).Contains((byte)0) ? null : System.Text.Encoding.UTF8.GetString(bytes);
-    }
+    private const string _octet = "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])";
 
-    // Four dotted numbers of up to three digits, not part of a longer dotted run.
-    [GeneratedRegex(@"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9.])")]
+    // Four dotted octets of 0 to 255, so a version such as 10.0.19041.0 is not one.
+    [GeneratedRegex($@"(?<![0-9]){_octet}(?:\.{_octet}){{3}}(?![0-9])")]
     private static partial Regex Ipv4();
 
     [GeneratedRegex(@"BEGIN [A-Z ]*(?:PRIVATE KEY|CERTIFICATE)", RegexOptions.IgnoreCase)]
     private static partial Regex KeyMaterial();
+
+    [GeneratedRegex(@"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")]
+    private static partial Regex Email();
+
+    [GeneratedRegex(@"[A-Za-z][A-Za-z0-9+.-]*://(?<host>[A-Za-z0-9.-]+)")]
+    private static partial Regex Url();
 }
