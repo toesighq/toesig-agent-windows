@@ -15,6 +15,7 @@ namespace Toesig.Agent.Tests;
 internal static partial class PublicTreeTests
 {
     private const string UrlRefusal = "a URL to a host not on the public list";
+    private const string UserPartRefusal = "a URL with a user part, which only a reserved host may carry";
 
     // Hosts a URL in this repository may name: all public, and each here for a reason a reader can see.
     private static readonly string[] _publicHosts =
@@ -46,6 +47,7 @@ internal static partial class PublicTreeTests
         h.Expect(Refusals(email).Count == 1, "an email address is found");
         h.Expect(Refusals(privateUrl).Count == 1, "a URL to a host not on the list is found");
         h.Expect(Refusals("https://" + "github.com" + "@" + "relay.example.org/ws").Contains(UrlRefusal), "and one hiding behind a listed host as its user part");
+        h.Expect(Refusals("https://" + "relay.example.org" + "@" + "github.com/toesighq").Contains(UserPartRefusal), "and a name hidden in the user part of a URL to a listed host");
         h.Expect(Refusals("https://user:secret@api.example.invalid").Count == 0, "while a user part before a reserved host is read past, not taken for the host");
         h.Expect(Refusals("version 10.0.404, net10.0-windows10.0.19041.0 and protocol 1.16").Count == 0, "version numbers are not addresses");
         h.Expect(Refusals("1+name" + "@" + "users.noreply.github.com and https://github.com/toesighq").Count == 0, "a no-reply address and a listed host pass");
@@ -125,18 +127,27 @@ internal static partial class PublicTreeTests
             found.Add("an email address");
         }
 
-        if (Url().Matches(text).Any(m => !IsPublicHost(m.Groups["host"].Value)))
+        MatchCollection urls = Url().Matches(text);
+        if (urls.Any(m => !IsPublicHost(m.Groups["host"].Value)))
         {
             found.Add(UrlRefusal);
+        }
+
+        // A user part names something too, so a private name could sit there in front of a listed host; only a reserved host,
+        // which can never resolve, may carry one.
+        if (urls.Any(m => m.Groups["user"].Success && !IsReservedHost(m.Groups["host"].Value)))
+        {
+            found.Add(UserPartRefusal);
         }
 
         return found;
     }
 
-    // A host under the reserved .invalid domain (RFC 2606, RFC 6761) can never resolve, so tests may name one freely.
     private static bool IsPublicHost(string host) =>
-        _publicHosts.Any(listed => host.Equals(listed, StringComparison.OrdinalIgnoreCase))
-        || host.EndsWith(".invalid", StringComparison.OrdinalIgnoreCase);
+        _publicHosts.Any(listed => host.Equals(listed, StringComparison.OrdinalIgnoreCase)) || IsReservedHost(host);
+
+    // A host under the reserved .invalid domain (RFC 2606, RFC 6761) can never resolve, so tests may name one freely.
+    private static bool IsReservedHost(string host) => host.EndsWith(".invalid", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsSensitiveName(string name)
     {
@@ -212,7 +223,7 @@ internal static partial class PublicTreeTests
     [GeneratedRegex(@"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")]
     private static partial Regex Email();
 
-    // The host is what follows any user part, so a listed host written as the user part before an @ hides nothing.
-    [GeneratedRegex(@"[A-Za-z][A-Za-z0-9+.-]*://(?:[^\s/?#@""'<>]*@)?(?<host>[A-Za-z0-9.-]+)")]
+    // The host is what follows any user part, and the two are captured apart, so neither can hide behind the other.
+    [GeneratedRegex(@"[A-Za-z][A-Za-z0-9+.-]*://(?:(?<user>[^\s/?#@""'<>]*)@)?(?<host>[A-Za-z0-9.-]+)")]
     private static partial Regex Url();
 }

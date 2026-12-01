@@ -47,7 +47,18 @@ internal static partial class WorkflowTests
         string props = File.ReadAllText(Path.Combine(root, "Directory.Build.props"));
         h.Expect(props.Contains("<TreatWarningsAsErrors>true</TreatWarningsAsErrors>", StringComparison.Ordinal), "every analyser warning is an error (Directory.Build.props)");
         h.Expect(props.Contains("<RestoreLockedMode>true</RestoreLockedMode>", StringComparison.Ordinal), "CI's restores are locked (Directory.Build.props)");
+
+        // The build's guard sees only what MSBuild defines; a #define in a source file would get past it, so none may exist.
+        h.Expect(DefinesDevelopment("#define " + "TOESIG_DEVELOPMENT\nnamespace X;") && DefinesDevelopment("  # define " + "TOESIG_DEVELOPMENT"), "a source file defining the development constant is found (planted)");
+        h.Expect(!DefinesDevelopment("#if " + "TOESIG_DEVELOPMENT"), "and one that only tests for it is not");
+        string[] defining = [.. Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
+            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+            .Where(f => DefinesDevelopment(File.ReadAllText(f)))
+            .Select(f => Path.GetRelativePath(root, f))];
+        h.Expect(defining.Length == 0, defining.Length == 0 ? "no source file defines the development constant itself" : "defined in source: " + string.Join(", ", defining));
     }
+
+    private static bool DefinesDevelopment(string source) => DevelopmentDefine().IsMatch(source);
 
     private static List<string> Problems(string workflow)
     {
@@ -129,4 +140,7 @@ internal static partial class WorkflowTests
 
     [GeneratedRegex(@"^[0-9a-f]{40}$")]
     private static partial Regex PinnedToCommit();
+
+    [GeneratedRegex(@"^[ \t]*#[ \t]*define[ \t]+TOESIG_DEVELOPMENT\b", RegexOptions.Multiline)]
+    private static partial Regex DevelopmentDefine();
 }
