@@ -191,10 +191,10 @@ internal static partial class PublicTreeTests
         }
     }
 
-    private const string _octet = "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])";
+    private const string Octet = "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])";
 
     // Four dotted octets of 0 to 255, so a version such as 10.0.19041.0 is not one.
-    [GeneratedRegex($@"(?<![0-9]){_octet}(?:\.{_octet}){{3}}(?![0-9])")]
+    [GeneratedRegex($@"(?<![0-9]){Octet}(?:\.{Octet}){{3}}(?![0-9])")]
     private static partial Regex Ipv4();
 
     [GeneratedRegex(@"BEGIN [A-Z ]*(?:PRIVATE KEY|CERTIFICATE)", RegexOptions.IgnoreCase)]

@@ -48,3 +48,10 @@ jobs:
       # which a skipped check fails the run.
       - name: Test
         run: dotnet run --project tests/Toesig.Agent.Tests --configuration Release --no-build
+
+      # The development configuration too: it is the one that may use the dev stack's plain addresses and trust anchor, so its
+      # tests assert the other side of what the release build refuses (ADR-0076).
+      - name: Build and test the development configuration
+        run: |
+          dotnet build Toesig.Agent.slnx --no-restore --configuration Debug
+          dotnet run --project tests/Toesig.Agent.Tests --configuration Debug --no-build
