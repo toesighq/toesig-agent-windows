@@ -44,9 +44,9 @@ public sealed record LaunchConfiguration
             problems.Add("the server must be an origin (scheme, host and port), with no path");
         }
 
-        if (!Guid.TryParseExact(tenant, "D", out Guid tenantId))
+        if (!Guid.TryParseExact(tenant, "D", out Guid tenantId) || tenantId == Guid.Empty)
         {
-            problems.Add("the tenant is not a UUID");
+            problems.Add("the tenant is not a UUID, written with hyphens and not all zeros");
         }
 
         var cleanPins = new List<string>();
@@ -75,14 +75,14 @@ public sealed record LaunchConfiguration
             {
                 problems.Add("a release build accepts no trust anchor: only a development build may trust the dev stack's own CA");
             }
-            else if (!Path.IsPathFullyQualified(trustAnchor))
+            else if (!IsDrivePath(trustAnchor))
             {
-                problems.Add("the trust anchor must be the absolute path of a certificate file");
+                problems.Add("the trust anchor must be the absolute path of a certificate file on a drive of this computer");
             }
         }
 
         return problems.Count == 0
-            ? new LaunchConfigurationResult(new LaunchConfiguration(serverUri!, relayUri!, tenantId, cleanPins, trustAnchor), [])
+            ? new LaunchConfigurationResult(new LaunchConfiguration(serverUri!, relayUri!, tenantId, cleanPins.AsReadOnly(), trustAnchor), [])
             : new LaunchConfigurationResult(null, problems);
     }
 
@@ -109,13 +109,32 @@ public sealed record LaunchConfiguration
             problems.Add($"the {name} must use {string.Join(" or ", schemes.Select(s => s + "://"))}");
         }
 
-        if (uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0)
+        // An "@" anywhere, even with nothing before it, is a user part; Uri reports an empty one as none at all.
+        if (value.Contains('@', StringComparison.Ordinal) || uri.Query.Length > 0 || uri.Fragment.Length > 0)
         {
             problems.Add($"the {name} may not carry a user name, password, query or fragment");
         }
 
+        // A domain name in ASCII and nothing else: no IP address (Uri turns "1234" and "0x7f.1" into one), no trailing dot, no
+        // character from another script that Windows' name lookup and the certificate check could read differently.
+        if (uri.HostNameType != UriHostNameType.Dns || !string.Equals(uri.Host, uri.IdnHost, StringComparison.Ordinal) || uri.Host.EndsWith('.'))
+        {
+            problems.Add($"the {name} must name its host as a domain name in ASCII, with no trailing dot and no IP address");
+        }
+
+        if (uri.Port == 0)
+        {
+            problems.Add($"the {name} may not use port 0");
+        }
+
         return new Uri(uri.AbsoluteUri);
     }
+
+    // A full path on a drive of this computer (C:\ and the like); a network path is not one.
+    private static bool IsDrivePath(string path) =>
+        path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':'
+        && (path[2] == Path.DirectorySeparatorChar || path[2] == Path.AltDirectorySeparatorChar)
+        && Path.IsPathFullyQualified(path);
 
     // The pin as base64 of exactly 32 bytes, in the one canonical spelling; anything else (whitespace, missing padding, URL-safe
     // characters, a different length) is refused rather than stored in a form that could never match.

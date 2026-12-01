@@ -51,5 +51,44 @@ internal static class HarnessSelfTests
         h.Equal(crashing.FailureCount, 1, "a suite that throws is recorded as a failure");
         h.Expect(laterRan, "and the suites after it still run");
         h.Equal(crashing.FinishQuietly(), 1, "and the run fails");
+
+        var midSection = new Harness("self-test throw in a section", quiet: true, failOnSkip: false);
+        midSection.RunSuite("a suite that throws in a section", inner =>
+        {
+            inner.Section("a section the throw interrupts");
+            throw new InvalidOperationException("planted");
+        });
+        midSection.RunSuite("a later suite", inner =>
+        {
+            inner.Section("after the crash");
+            inner.Expect(true, "a true assertion");
+        });
+        h.Equal(midSection.FailureCount, 1, "a throw inside a section is one failure, not a second for the section it interrupted");
+
+        // A suite that records nothing proved nothing, whether it returned early or had every check deleted.
+        var silent = new Harness("self-test silent suite", quiet: true, failOnSkip: false);
+        silent.RunSuite("a suite that checks nothing", _ => { });
+        h.Equal(silent.FailureCount, 1, "a suite that runs no checks is recorded as a failure");
+
+        // A class named for tests that the run cannot call is reported, not dropped; one not named for tests is left alone.
+        (List<System.Reflection.MethodInfo> runnable, List<string> broken) =
+            Suites.Find([typeof(PlantedSuites.CallableTests), typeof(PlantedSuites.MistypedTests), typeof(PlantedSuites.Helper)]);
+        h.Expect(runnable.Count == 1 && broken.SequenceEqual(["MistypedTests"]), "a class named for tests with no callable Run is reported as broken");
+    }
+
+    // Planted for the discovery check above. Nested, so the real run, which looks only at top-level classes, never sees them.
+    private static class PlantedSuites
+    {
+        public static class CallableTests
+        {
+            public static void Run(Harness h) => h.Expect(true, "planted");
+        }
+
+        public static class MistypedTests
+        {
+            public static void Run(string notAHarness) => _ = notAHarness;
+        }
+
+        public static class Helper;
     }
 }

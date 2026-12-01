@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -7,15 +6,16 @@ namespace Toesig.Agent.Tests;
 
 /// <summary>
 /// @ac(W35-S1-AC7) What must never be in this public repository, checked over exactly the files Git tracks: an IPv4 address, key
-/// or certificate material, an email address other than GitHub's no-reply addresses, a URL to a host not on the short public list,
-/// a <c>.env</c>-like file or a key or certificate file. The protocol schema must also be the copy the refresh wrote: an edit of the
-/// schema alone fails (an edit of both files together is for the review to catch). The private server's own names cannot be listed
-/// in a public check; the refresh's guard and the review before each push keep those out.
+/// or certificate material, an email address other than GitHub's no-reply addresses, a URL to a host not on the short public list
+/// (or to an IP address), a <c>.env</c>-like file or a key or certificate file. The protocol schema must also be the copy the refresh
+/// wrote: an edit of the schema alone fails (an edit of both files together is for the review to catch). The private server's own
+/// names cannot be listed in a public check; the refresh's guard and the review before each push keep those out.
 /// </summary>
 internal static partial class PublicTreeTests
 {
     private const string UrlRefusal = "a URL to a host not on the public list";
-    private const string UserPartRefusal = "a URL with a user part, which only a reserved host may carry";
+    private const string UserPartRefusal = "a URL with a user part other than the tests' reserved one";
+    private const string IpUrlRefusal = "a URL to an IP address";
 
     // Hosts a URL in this repository may name: all public, and each here for a reason a reader can see.
     private static readonly string[] _publicHosts =
@@ -26,6 +26,13 @@ internal static partial class PublicTreeTests
         "www.apache.org",     // the licence's own text
         "learn.microsoft.com", // documentation links in comments
     ];
+
+    // The tests' made-up server, under the reserved .invalid domain (RFC 2606, RFC 6761), which can never resolve. Named exactly,
+    // not as "anything under .invalid", so a real name cannot pass by having .invalid put after it; the same for the one user part
+    // and the one address the tests use.
+    private static readonly string[] _reservedHosts = ["api.example.invalid"];
+    private const string ReservedUserPart = "user";
+    private const string ReservedAddress = "user@api.example.invalid";
 
     // A binary file is refused unless it is one of these kinds.
     private static readonly string[] _binaryAllowed = [".png", ".ico"];
@@ -48,10 +55,17 @@ internal static partial class PublicTreeTests
         h.Expect(Refusals(privateUrl).Count == 1, "a URL to a host not on the list is found");
         h.Expect(Refusals("https://" + "github.com" + "@" + "relay.example.org/ws").Contains(UrlRefusal), "and one hiding behind a listed host as its user part");
         h.Expect(Refusals("https://" + "relay.example.org" + "@" + "github.com/toesighq").Contains(UserPartRefusal), "and a name hidden in the user part of a URL to a listed host");
-        h.Expect(Refusals("https://user:secret@api.example.invalid").Count == 0, "while a user part before a reserved host is read past, not taken for the host");
+        h.Expect(Refusals("https://" + "github.com%2eprivate.example/").Contains(UrlRefusal), "and a listed host with more after it, escaped");
+        h.Expect(Refusals("https://" + "github.com。private.example/").Contains(UrlRefusal), "or joined by a full stop from another script");
+        h.Expect(Refusals("https://" + "[fd00::1]/ws").Contains(IpUrlRefusal), "a URL to an IPv6 address is found");
+        h.Expect(Refusals("https://" + "private-name.invalid/ws").Contains(UrlRefusal), "a name made to look reserved by putting .invalid after it is found");
+        h.Expect(Refusals("https://" + "secret-name" + "@" + "api.example.invalid").Contains(UserPartRefusal), "and a name in the user part before the reserved host");
+        h.Expect(Refusals("someone" + "@" + "private.invalid").Contains("an email address"), "and an address at a name made to look reserved");
+        h.Expect(Refusals("https://user@api.example.invalid").Count == 0, "while the tests' own user part before the reserved host passes");
         h.Expect(Refusals("version 10.0.404, net10.0-windows10.0.19041.0 and protocol 1.16").Count == 0, "version numbers are not addresses");
         h.Expect(Refusals("1+name" + "@" + "users.noreply.github.com and https://github.com/toesighq").Count == 0, "a no-reply address and a listed host pass");
-        h.Expect(Refusals("https://api.example.invalid/ws and user" + "@" + "api.example.invalid").Count == 0, "the reserved .invalid domain, which can never resolve, passes");
+        h.Expect(Refusals("see https://github.com. Or (https://github.com), or https://github.com, and so on").Count == 0, "and a listed host followed by ordinary punctuation");
+        h.Expect(Refusals("https://api.example.invalid/ws and user" + "@" + "api.example.invalid").Count == 0, "the tests' reserved host and address pass");
         h.Expect(IsSensitiveName(".env") && IsSensitiveName(".ENV") && IsSensitiveName("prod.env") && IsSensitiveName(".envrc"), "a .env-like file is found by its name, in any case");
         h.Expect(IsSensitiveName("server.pfx") && IsSensitiveName("id_rsa") && IsSensitiveName("agent.key"), "a key or certificate file is found by its name");
         h.Expect(!IsSensitiveName("README.md") && !IsSensitiveName("environment.cs"), "an ordinary name is not");
@@ -61,8 +75,8 @@ internal static partial class PublicTreeTests
 
         h.Section("the repository's own tracked files");
 
-        string root = RepositoryRoot();
-        List<string>? tracked = TrackedFiles(root);
+        string root = Repository.Root();
+        List<string>? tracked = Repository.TrackedFiles(root);
         if (tracked is null)
         {
             h.Skip("git could not list the tracked files here");
@@ -122,20 +136,25 @@ internal static partial class PublicTreeTests
 
         if (Email().Matches(text).Any(m =>
             !m.Value.EndsWith("@users.noreply.github.com", StringComparison.OrdinalIgnoreCase)
-            && !m.Value.EndsWith(".invalid", StringComparison.OrdinalIgnoreCase)))
+            && !m.Value.Equals(ReservedAddress, StringComparison.OrdinalIgnoreCase)))
         {
             found.Add("an email address");
         }
 
         MatchCollection urls = Url().Matches(text);
-        if (urls.Any(m => !IsPublicHost(m.Groups["host"].Value)))
+        if (urls.Any(m => m.Groups["host"].Value.StartsWith('[')))
+        {
+            found.Add(IpUrlRefusal);
+        }
+
+        if (urls.Any(m => !m.Groups["host"].Value.StartsWith('[') && !IsPublicHost(Host(m))))
         {
             found.Add(UrlRefusal);
         }
 
-        // A user part names something too, so a private name could sit there in front of a listed host; only a reserved host,
-        // which can never resolve, may carry one.
-        if (urls.Any(m => m.Groups["user"].Success && !IsReservedHost(m.Groups["host"].Value)))
+        // A user part names something too, so a private name could sit there in front of a listed host: only the tests' one,
+        // before their reserved host, may appear.
+        if (urls.Any(m => m.Groups["user"].Success && !(m.Groups["user"].Value == ReservedUserPart && IsReservedHost(Host(m)))))
         {
             found.Add(UserPartRefusal);
         }
@@ -143,11 +162,13 @@ internal static partial class PublicTreeTests
         return found;
     }
 
+    // The host as written, up to the first character that ends it, less any full stop that ends the sentence around it.
+    private static string Host(Match url) => url.Groups["host"].Value.TrimEnd('.');
+
     private static bool IsPublicHost(string host) =>
         _publicHosts.Any(listed => host.Equals(listed, StringComparison.OrdinalIgnoreCase)) || IsReservedHost(host);
 
-    // A host under the reserved .invalid domain (RFC 2606, RFC 6761) can never resolve, so tests may name one freely.
-    private static bool IsReservedHost(string host) => host.EndsWith(".invalid", StringComparison.OrdinalIgnoreCase);
+    private static bool IsReservedHost(string host) => _reservedHosts.Any(reserved => host.Equals(reserved, StringComparison.OrdinalIgnoreCase));
 
     private static bool IsSensitiveName(string name)
     {
@@ -179,38 +200,6 @@ internal static partial class PublicTreeTests
         return bytes.AsSpan().Contains((byte)0) ? null : Encoding.UTF8.GetString(bytes);
     }
 
-    private static string RepositoryRoot()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Toesig.Agent.slnx")))
-        {
-            directory = directory.Parent;
-        }
-
-        return directory?.FullName ?? throw new InvalidOperationException("the repository root (Toesig.Agent.slnx) was not found above the tests");
-    }
-
-    private static List<string>? TrackedFiles(string root)
-    {
-        try
-        {
-            var start = new ProcessStartInfo("git", ["-C", root, "ls-files", "-z"])
-            {
-                RedirectStandardOutput = true,
-                UseShellExecute = false,
-                StandardOutputEncoding = Encoding.UTF8,
-            };
-            using Process git = Process.Start(start) ?? throw new InvalidOperationException("git did not start");
-            string output = git.StandardOutput.ReadToEnd();
-            git.WaitForExit();
-            return git.ExitCode == 0 ? [.. output.Split('\0', StringSplitOptions.RemoveEmptyEntries)] : null;
-        }
-        catch (System.ComponentModel.Win32Exception)
-        {
-            return null;
-        }
-    }
-
     private const string Octet = "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])";
 
     // Four dotted octets of 0 to 255, so a version such as 10.0.19041.0 is not one.
@@ -223,7 +212,9 @@ internal static partial class PublicTreeTests
     [GeneratedRegex(@"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")]
     private static partial Regex Email();
 
-    // The host is what follows any user part, and the two are captured apart, so neither can hide behind the other.
-    [GeneratedRegex(@"[A-Za-z][A-Za-z0-9+.-]*://(?:(?<user>[^\s/?#@""'<>]*)@)?(?<host>[A-Za-z0-9.-]+)")]
+    // The user part and the host are captured apart, so neither can hide behind the other. The host runs to the first character
+    // that ends a host in a URL or in the prose around one, so anything joined to a listed host is part of what is compared; a
+    // bracketed host is an IPv6 address.
+    [GeneratedRegex(@"[A-Za-z][A-Za-z0-9+.-]*://(?:(?<user>[^\s/?#@""'<>]*)@)?(?<host>\[[^\]\s]*\]?|[^\s/?#:@""'<>()\[\]{}|\\^`,;!*]+)")]
     private static partial Regex Url();
 }

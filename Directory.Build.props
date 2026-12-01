@@ -20,6 +20,12 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
 
+  <!-- The configuration this build will use, settled before anything below asks. A project built with no configuration named is
+       a Debug build, but this file is read before the SDK says so; without this line such a build would lack the constant below. -->
+  <PropertyGroup>
+    <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
+  </PropertyGroup>
+
   <!-- A development build may use the dev stack's plain addresses and trust anchor; a release build refuses both (ADR-0076). -->
   <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
     <DefineConstants>$(DefineConstants);TOESIG_DEVELOPMENT</DefineConstants>

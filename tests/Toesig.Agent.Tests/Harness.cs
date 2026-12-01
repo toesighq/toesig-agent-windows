@@ -83,10 +83,12 @@ internal sealed class Harness
 
     /// <summary>
     /// Runs one suite. A suite that throws is a failure, named with what it threw, and the run goes on: one crash must not hide
-    /// what the suites after it would have found.
+    /// what the suites after it would have found. A suite that records no check at all is a failure too: it returned early, or its
+    /// checks were deleted, and either way it proved nothing.
     /// </summary>
     public void RunSuite(string name, Action<Harness> suite)
     {
+        int before = PassCount + _failures.Count + _skips.Count;
         try
         {
             suite(this);
@@ -95,6 +97,15 @@ internal sealed class Harness
         {
             Exception cause = thrown is TargetInvocationException { InnerException: { } inner } ? inner : thrown;
             Fail($"{name} threw {cause.GetType().Name}: {cause.Message}");
+
+            // The throw is the failure; the section it interrupted is not reported a second time as one that ran no checks.
+            _section = null;
+            return;
+        }
+
+        if (PassCount + _failures.Count + _skips.Count == before)
+        {
+            Fail($"{name} ran no checks");
         }
     }
 

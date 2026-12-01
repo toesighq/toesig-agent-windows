@@ -59,24 +59,42 @@ internal static class PinnedCertificateValidatorTests
         using X509Chain lookalikeChain = Validated(lookalikeLeaf, attackerRoot, lookalike, realIntermediate);
         h.Expect(Holds(lookalikeChain, lookalike) && !Holds(lookalikeChain, realIntermediate), "an intermediate copying the real one's name is told apart by its key");
         h.Expect(!PinnedCertificateValidator.Validate(lookalikeLeaf, lookalikeChain, SslPolicyErrors.None, [intermediatePin], null), "so a lookalike intermediate with the real one appended is refused too");
+        h.Expect(!PinnedCertificateValidator.Validate(attackerLeaf, realChain, SslPolicyErrors.None, [intermediatePin], null), "and a validated chain whose first element is not the certificate being judged is refused");
 
         h.Section("a trust anchor: never in a release build; alone, and with the right name, in a development one");
 
         // What the platform hands the callback when it could not validate: its own attempt over what the server presented.
         using X509Chain presented = Presented(realLeaf, realIntermediate);
         using X509Chain attackerPresented = Presented(attackerLeaf, realIntermediate);
+
+        // The same attempt with the platform's extra store emptied afterwards, so the intermediate is only in the chain it built.
+        using X509Chain builtOnly = Presented(realLeaf, realIntermediate);
+        builtOnly.ChainPolicy.ExtraStore.Clear();
+
         var anchor = new X509Certificate2Collection { realRoot };
-        bool anchored = PinnedCertificateValidator.Validate(realLeaf, presented, SslPolicyErrors.RemoteCertificateChainErrors, [intermediatePin], anchor);
-        bool wrongName = PinnedCertificateValidator.Validate(realLeaf, presented, SslPolicyErrors.RemoteCertificateChainErrors | SslPolicyErrors.RemoteCertificateNameMismatch, [intermediatePin], anchor);
-        bool otherAnchor = PinnedCertificateValidator.Validate(realLeaf, presented, SslPolicyErrors.RemoteCertificateChainErrors, [intermediatePin], [attackerRoot]);
-        bool attackerAnchored = PinnedCertificateValidator.Validate(attackerLeaf, attackerPresented, SslPolicyErrors.RemoteCertificateChainErrors, [intermediatePin], [attackerRoot]);
+        const SslPolicyErrors ChainErrors = SslPolicyErrors.RemoteCertificateChainErrors;
+        bool anchored = PinnedCertificateValidator.Validate(realLeaf, presented, ChainErrors, [intermediatePin], anchor);
+        bool anchoredFromBuilt = PinnedCertificateValidator.Validate(realLeaf, builtOnly, ChainErrors, [intermediatePin], anchor);
+        bool anchoredValid = PinnedCertificateValidator.Validate(realLeaf, realChain, SslPolicyErrors.None, [intermediatePin], anchor);
+        bool wrongName = PinnedCertificateValidator.Validate(realLeaf, presented, ChainErrors | SslPolicyErrors.RemoteCertificateNameMismatch, [intermediatePin], anchor);
+        bool otherAnchor = PinnedCertificateValidator.Validate(realLeaf, presented, ChainErrors, [intermediatePin], [attackerRoot]);
+        bool attackerAnchored = PinnedCertificateValidator.Validate(attackerLeaf, attackerPresented, ChainErrors, [intermediatePin], [attackerRoot]);
+
+        // The attacker's leaf judged with the real chain beside it: a pin found in that chain must not count for the anchored path,
+        // which pins only the chain it built to its anchor.
+        bool attackerBesideReal = PinnedCertificateValidator.Validate(attackerLeaf, realChain, ChainErrors, [intermediatePin], [attackerRoot]);
+        h.Expect(!PinnedCertificateValidator.Validate(realLeaf, realChain, SslPolicyErrors.None, [intermediatePin], []), "an anchor configured but yielding no certificate refuses, never falling back to the system's roots");
 #if TOESIG_DEVELOPMENT
-        h.Expect(anchored, "a development build accepts the dev stack's chain against its anchor, the presented intermediate used, the system store ignored");
+        h.Expect(anchored, "a development build accepts the dev stack's chain against its anchor, the presented intermediate used");
+        h.Expect(anchoredFromBuilt, "and finds the intermediate in the chain the platform built when its extra store does not hold it");
+        h.Expect(anchoredValid, "and a chain the platform validated, checked again against the anchor alone");
         h.Expect(!wrongName, "but never excuses a wrong name");
         h.Expect(!otherAnchor, "and refuses a chain that does not run to its anchor");
         h.Expect(!attackerAnchored, "and still demands a pin on the anchored chain, the appended intermediate not counting");
+        h.Expect(!attackerBesideReal, "and a pin in the chain passed beside the certificate does not count, only one in the chain built to the anchor");
 #else
-        h.Expect(!anchored && !wrongName && !otherAnchor && !attackerAnchored, "a release build refuses any trust anchor, whatever else is true");
+        h.Expect(!anchored && !anchoredFromBuilt && !wrongName && !otherAnchor && !attackerAnchored && !attackerBesideReal, "a release build refuses any trust anchor, whatever else is true");
+        h.Expect(!anchoredValid, "even beside a chain Windows validated with a pinned certificate: the anchor refuses, it is not ignored");
 #endif
     }
 
@@ -111,7 +129,7 @@ internal static class PinnedCertificateValidatorTests
     }
 
     // The chain the platform builds once the server presented `extra` beside its certificate, with `root` trusted, so the test
-    // needs no root installed on this computer.
+    // needs no root installed on this computer. Nothing is downloaded, so a runner with a network behaves as one without.
     private static X509Chain Validated(X509Certificate2 leaf, X509Certificate2 root, params X509Certificate2[] extra)
     {
         var chain = new X509Chain();
@@ -119,6 +137,7 @@ internal static class PinnedCertificateValidatorTests
         chain.ChainPolicy.CustomTrustStore.Add(root);
         chain.ChainPolicy.ExtraStore.AddRange(extra);
         chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        chain.ChainPolicy.DisableCertificateDownloads = true;
         _ = chain.Build(leaf);
         return chain;
     }
@@ -128,6 +147,7 @@ internal static class PinnedCertificateValidatorTests
         var chain = new X509Chain();
         chain.ChainPolicy.ExtraStore.AddRange(extra);
         chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        chain.ChainPolicy.DisableCertificateDownloads = true;
         _ = chain.Build(leaf);
         return chain;
     }

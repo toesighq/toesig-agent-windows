@@ -7,17 +7,16 @@ var h = new Harness("toesig agent for windows");
 HarnessSelfTests.Run(h);
 
 // Then every other suite in this assembly, found rather than listed, so a suite cannot be dropped from the run by forgetting a
-// line here: any static class whose name ends in "Tests" and has `static void Run(Harness)` is run, in name order.
-var suites = typeof(Harness).Assembly.GetTypes()
-    .Where(t => t is { IsClass: true, IsAbstract: true, IsSealed: true } && t.Name.EndsWith("Tests", StringComparison.Ordinal))
-    .Where(t => t != typeof(HarnessSelfTests))
-    .OrderBy(t => t.Name, StringComparer.Ordinal)
-    .Select(t => t.GetMethod("Run", BindingFlags.Public | BindingFlags.Static, [typeof(Harness)]))
-    .OfType<MethodInfo>()
-    .ToList();
+// line here: every top-level class whose name ends in "Tests" is run, in name order, and one the run cannot call (no
+// `public static void Run(Harness)`) is a failure rather than a silent omission.
+(List<MethodInfo> suites, List<string> broken) = Suites.Find(
+    typeof(Harness).Assembly.GetTypes().Where(t => !t.IsNested && t != typeof(HarnessSelfTests)));
 
 h.Section("suites found");
 h.Expect(suites.Count > 0, $"at least one suite besides the positive control ({suites.Count} found)");
+h.Expect(broken.Count == 0, broken.Count == 0
+    ? "every class named for tests can be run"
+    : "named for tests but with no public static void Run(Harness): " + string.Join(", ", broken));
 
 foreach (MethodInfo run in suites)
 {

@@ -15,11 +15,20 @@ public static class LaunchConfigurationFile
     // Far larger than any real configuration; a bigger file is refused, so a hostile one cannot exhaust memory.
     private const int MaximumBytes = 16 * 1024;
 
+    private const string TemporaryPrefix = ".launch-";
+
+    // A write takes milliseconds; a temporary file this old belongs to a write that will never finish.
+    private static readonly TimeSpan _staleAfter = TimeSpan.FromMinutes(10);
+
     /// <summary>Where the agent keeps it: %LOCALAPPDATA%\Toesig\launch.json for the user it runs as.</summary>
     public static string DefaultPath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Toesig", "launch.json");
 
-    /// <summary>Writes the file atomically: a uniquely named temporary file beside it, flushed to disk, then moved over it.</summary>
+    /// <summary>
+    /// Writes the file atomically: a uniquely named temporary file beside it, flushed to disk, then moved over it, and removed if
+    /// anything fails. A temporary file an earlier write left behind (the computer lost power between the two steps) is swept away
+    /// first, once it is old enough that no write can still be using it.
+    /// </summary>
     public static void Write(string path, LaunchConfiguration configuration)
     {
         var record = new LaunchFile(
@@ -31,7 +40,8 @@ public static class LaunchConfigurationFile
             configuration.TrustAnchor);
         string directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
         Directory.CreateDirectory(directory);
-        string temporary = Path.Combine(directory, $".launch-{Guid.NewGuid():N}.tmp");
+        SweepStale(directory);
+        string temporary = Path.Combine(directory, $"{TemporaryPrefix}{Guid.NewGuid():N}.tmp");
         try
         {
             using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -63,10 +73,11 @@ public static class LaunchConfigurationFile
             }
 
             // One handle, and never more than one byte past the limit read from it: a file that grows after its size was looked
-            // at is still refused, not read whole.
+            // at is still refused, not read whole. Shared for writing and deleting too, so setup replacing the file at the same
+            // moment is not refused because the agent is reading it.
             byte[] buffer = new byte[MaximumBytes + 1];
             int length;
-            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             {
                 length = stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
             }
@@ -91,6 +102,29 @@ public static class LaunchConfigurationFile
         }
 
         return LaunchConfiguration.Create(record.Server, record.Relay, record.Tenant, record.Pins, record.TrustAnchor);
+    }
+
+    private static void SweepStale(string directory)
+    {
+        DateTime cutoff = DateTime.UtcNow - _staleAfter;
+        foreach (string stale in Directory.EnumerateFiles(directory, $"{TemporaryPrefix}*.tmp"))
+        {
+            try
+            {
+                if (File.GetLastWriteTimeUtc(stale) < cutoff)
+                {
+                    File.Delete(stale);
+                }
+            }
+            catch (IOException)
+            {
+                // In use or already gone: the next write tries again.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Not this user's to remove; it does not stop the write.
+            }
+        }
     }
 }
 
