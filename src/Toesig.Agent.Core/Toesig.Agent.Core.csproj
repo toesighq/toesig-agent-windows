@@ -2,6 +2,8 @@
   <!-- The agent's logic, free of any window, kept testable on its own. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <!-- Capture calls DirectX and Windows Imaging Component through COM's own tables, with no package (ADR-0073, ADR-0082). -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

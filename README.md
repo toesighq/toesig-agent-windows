@@ -59,6 +59,23 @@ starts again from a second once a relay has acknowledged a beat, so computers th
 come back at once, and a relay that greets and closes at once is not tried again and again without pause. Picking up a room's
 membership after a reconnect comes with the membership itself.
 
+## How it captures
+
+Only while the agent holds a room membership a teacher admitted it to: nothing else can start capture, and once the membership
+is released nothing more is captured, even in the middle of a picture. The screen is captured with Windows' Desktop Duplication,
+which a program running as the signed-in user may use with no extra permission and which draws no border. The agent asks Windows
+for a picture only when one is due, at most every two seconds for each display (every second for a display a teacher is looking
+at closely), and Windows says whether anything changed meanwhile, so a still screen costs almost nothing. A picture is made
+smaller on the graphics card, brought to no wider than it is sent at (800 pixels, or 1,600 when a teacher is looking closely,
+never wider than the display), compared with the last one sent, and sent only when enough of it changed, or at least every thirty
+seconds so a quiet screen is told from a lost one. It is a JPEG made by Windows' own codec, in memory, and never written to disk. Up to
+four displays, each on its own. A locked screen or Windows' secure desktop stops capture for as long as it lasts, and no earlier
+picture is ever sent as current. Windows gives no picture of a screen until something on it is drawn, so a screen on which
+nothing at all moves after capture begins, or resumes after a failure, has no picture until something does; the agent never draws on it to get one. A
+rotated display is not captured yet rather than sent on its side. In a study room only the study browsers' windows may be captured; until that is built, a study
+room is captured not at all, never as the whole desktop. Nothing in the agent starts capture yet: admission to a room, which
+does, comes next.
+
 ## How it runs
 
 Two small programs, both running as the signed-in Windows user with no console window, and neither ever asking for
