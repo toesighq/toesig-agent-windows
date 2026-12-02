@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Toesig.Agent.Core.Protocol;
 
 namespace Toesig.Agent.Core.Connection;
 
@@ -33,18 +32,5 @@ public static class AgentHello
     }
 
     /// <summary>Why a hello does not meet the schema copy, or null when it does.</summary>
-    public static string? Problem(ReadOnlyMemory<byte> hello)
-    {
-        try
-        {
-            using JsonDocument document = JsonDocument.Parse(hello);
-            return ProtocolSchema.Embedded.Messages.TryGetValue("AgentHello", out SchemaNode? schema)
-                ? schema.Validate(document.RootElement)?.ToString()
-                : "the schema copy has no AgentHello";
-        }
-        catch (JsonException)
-        {
-            return "it is not JSON";
-        }
-    }
+    public static string? Problem(ReadOnlyMemory<byte> hello) => Outbound.Problem(hello, "AgentHello");
 }

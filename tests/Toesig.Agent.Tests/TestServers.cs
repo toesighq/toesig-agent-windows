@@ -256,10 +256,10 @@ internal sealed class TestHttpsServer : IDisposable
     /// <summary>A way to open the socket that reaches this server, whatever the request names.</summary>
     public Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>> Connect => (_, cancel) => Open(Port, cancel);
 
-    /// <summary>Opens a socket to a port on this computer's loopback.</summary>
+    /// <summary>Opens a socket to a port on this computer's loopback, small writes sent at once, as the agent's own handler sends them.</summary>
     public static async ValueTask<Stream> Open(int port, CancellationToken cancel)
     {
-        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
+        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         try
         {
             await socket.ConnectAsync(IPAddress.Loopback, port, cancel).ConfigureAwait(false);
@@ -311,6 +311,9 @@ internal sealed class TestHttpsServer : IDisposable
     {
         using (client)
         {
+            // Small writes sent at once, so a relay's answer is never held back waiting for the agent's acknowledgement of the last.
+            client.NoDelay = true;
+
             // Ten seconds for each connection, so a client that stalls, the test's own or any other, cannot hold the server.
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             try

@@ -4,8 +4,8 @@ namespace Toesig.Agent.Tests;
 
 /// <summary>
 /// @ac(W35-S4-AC3) Reconnect backoff with full jitter, as the macOS agent's: each delay drawn evenly from zero to min(cap, first times
-/// 2^attempt), one second first and a minute at most, with no overflow however long the retrying lasts. The reset of the attempt
-/// count by serverHello belongs to the connection, which is not built yet.
+/// 2^attempt), one second first and a minute at most, with no overflow however long the retrying lasts. The link's use of it, the
+/// attempt count reset by a greeting, is RelayLinkTests'.
 /// </summary>
 internal static class BackoffTests
 {

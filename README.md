@@ -48,7 +48,14 @@ from the server's protocol package, with the protocol version it was copied at b
 for byte, with a check that refuses any message that fails it and ignores, and counts, a kind of message it does not know
 from a newer server. The connection to the relay feeds that check: it opens only with a credential kept for this school's
 server and relay, the relay greets first and the agent answers with a hello the same file describes, and nothing acts on a
-message before it passes. Heartbeats, and reconnecting where a connection left off, come next.
+message before it passes.
+
+Once it has answered the greeting, the agent sends a heartbeat at the cadence the relay names, held between five seconds and
+a minute, each one checked against the same file. A relay that does not greet a connection within thirty seconds, or says
+nothing at all for its grace period, is sent a close and given up on. After any ending but a stop, the agent tries again
+after a random delay that doubles with each failure, up to a minute, and starts again from a second once a relay has greeted
+it, so computers that lost their connection together do not all come back at once. Picking up a room's membership after a
+reconnect comes with the membership itself.
 
 ## How it runs
 

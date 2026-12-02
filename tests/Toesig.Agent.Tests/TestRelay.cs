@@ -1,0 +1,134 @@
+using System.Collections.Concurrent;
+using System.Net.Http;
+using System.Net.WebSockets;
+using System.Runtime.Versioning;
+using System.Text;
+
+namespace Toesig.Agent.Tests;
+
+/// <summary>
+/// A relay inside the test, under the reserved name, for the heartbeat and the link (ADR-0080): it greets each connection with the
+/// greeting it is given (or with none), hands the test each message the agent sends, answers each as the test says, and keeps how
+/// the agent closed. A connection can also be closed by the relay as soon as the agent's hello arrives.
+/// </summary>
+[SupportedOSPlatform("windows")]
+internal sealed class TestRelay : IDisposable
+{
+    private readonly BlockingCollection<string> _heard = [];
+    private readonly TestHttpsServer _server;
+    private readonly Lock _gate = new();
+    private (int? Status, string? Reason)? _closed;
+
+    /// <param name="answer">Given each message the agent sends, the text the relay sends back, or null for none.</param>
+    /// <param name="closeAfterHello">Whether the relay closes each connection (1000) as soon as the agent's hello arrives.</param>
+    /// <param name="holdAfterClose">Whether the relay, once it has read the agent's close, never answers it and holds the connection
+    /// open for twenty seconds, as a relay that has gone would.</param>
+    public TestRelay(TestAuthority authority, string? greeting, Func<string, string?>? answer = null, bool closeAfterHello = false, bool holdAfterClose = false)
+    {
+        _server = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: async (socket, _) =>
+        {
+            if (greeting is not null)
+            {
+                await Send(socket, greeting);
+            }
+
+            while (await Receive(socket, TimeSpan.FromSeconds(60)) is { } text)
+            {
+                _heard.Add(text);
+                if (closeAfterHello && text.Contains("\"type\":\"hello\"", StringComparison.Ordinal))
+                {
+                    await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "goodbye", CancellationToken.None);
+                    return;
+                }
+
+                if (answer?.Invoke(text) is { } reply)
+                {
+                    await Send(socket, reply);
+                }
+            }
+
+            lock (_gate)
+            {
+                _closed = ((int?)socket.CloseStatus, socket.CloseStatusDescription);
+            }
+
+            if (holdAfterClose)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(20));
+            }
+        });
+    }
+
+    public Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>> Connect => _server.Connect;
+
+    public int Connections => _server.Connections;
+
+    /// <summary>The close the agent sent on the last connection that ended, once the relay has read it.</summary>
+    public (int? Status, string? Reason)? Closed
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _closed;
+            }
+        }
+    }
+
+    /// <summary>The next message the agent sent, or null when none comes within the wait (five seconds unless given).</summary>
+    public string? Next(TimeSpan? wait = null) => _heard.TryTake(out string? text, wait ?? TimeSpan.FromSeconds(5)) ? text : null;
+
+    /// <summary>Waits in real time, ten seconds at most, for the agent's close to reach the relay.</summary>
+    public (int? Status, string? Reason)? WaitClosed()
+    {
+        var waiting = System.Diagnostics.Stopwatch.StartNew();
+        while (Closed is null && waiting.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            Thread.Sleep(10);
+        }
+
+        return Closed;
+    }
+
+    public void Dispose()
+    {
+        _server.Dispose();
+        _heard.Dispose();
+    }
+
+    /// <summary>A greeting as the relay sends it, with the timings given as JSON numbers.</summary>
+    public static string Greeting(string heartbeatSeconds, string graceSeconds, string nonce = "abcdefghijklmnop0123") =>
+        "{\"type\":\"serverHello\",\"protocolVersion\":\"1.16\",\"nonce\":\"" + nonce + "\",\"serverTime\":\"2026-12-02T10:00:00Z\","
+        + "\"heartbeatSeconds\":" + heartbeatSeconds + ",\"graceSeconds\":" + graceSeconds + ",\"updateAvailable\":false}";
+
+    private static Task Send(WebSocket socket, string text) =>
+        socket.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, endOfMessage: true, CancellationToken.None);
+
+    // The next text message, or null when none comes in time or the socket closes.
+    private static async Task<string?> Receive(WebSocket socket, TimeSpan wait)
+    {
+        using var limit = new CancellationTokenSource(wait);
+        var message = new MemoryStream();
+        byte[] chunk = new byte[16 * 1024];
+        try
+        {
+            WebSocketReceiveResult received;
+            do
+            {
+                received = await socket.ReceiveAsync(chunk, limit.Token);
+                if (received.MessageType == WebSocketMessageType.Close)
+                {
+                    return null;
+                }
+
+                message.Write(chunk, 0, received.Count);
+            }
+            while (!received.EndOfMessage);
+            return Encoding.UTF8.GetString(message.ToArray());
+        }
+        catch (Exception error) when (error is OperationCanceledException or WebSocketException)
+        {
+            return null;
+        }
+    }
+}
