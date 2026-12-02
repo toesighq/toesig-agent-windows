@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -215,16 +216,23 @@ internal sealed class TestHttpsServer : IDisposable
     private readonly X509Certificate2 _certificate;
     private readonly X509Certificate2Collection? _presented;
     private readonly Func<ServedRequest, ServedAnswer> _answer;
+    private readonly Func<WebSocket, ServedRequest, Task>? _webSocket;
     private readonly List<ServedRequest> _requests = [];
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _serving;
     private int _connections;
 
-    public TestHttpsServer(X509Certificate2 certificate, Func<ServedRequest, ServedAnswer> answer, X509Certificate2Collection? presented = null)
+    /// <param name="webSocket">When given, a request to upgrade to a WebSocket is accepted and this runs on the server's end of it.</param>
+    public TestHttpsServer(
+        X509Certificate2 certificate,
+        Func<ServedRequest, ServedAnswer> answer,
+        X509Certificate2Collection? presented = null,
+        Func<WebSocket, ServedRequest, Task>? webSocket = null)
     {
         _certificate = certificate;
         _presented = presented;
         _answer = answer;
+        _webSocket = webSocket;
         _listener.Start();
         Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
         _serving = Task.Run(ServeAsync);
@@ -321,6 +329,13 @@ internal sealed class TestHttpsServer : IDisposable
                     _requests.Add(request);
                 }
 
+                if (_webSocket is not null && request.Headers.TryGetValue("Upgrade", out string? upgrade) && upgrade.Equals("websocket", StringComparison.OrdinalIgnoreCase)
+                    && _answer(request) is { Status: 101 })
+                {
+                    await AcceptWebSocketAsync(tls, request).ConfigureAwait(false);
+                    return;
+                }
+
                 ServedAnswer answer = _answer(request);
                 byte[] body = Encoding.UTF8.GetBytes(answer.Body);
                 var head = new StringBuilder();
@@ -335,11 +350,23 @@ internal sealed class TestHttpsServer : IDisposable
                 await tls.WriteAsync(body, limit.Token).ConfigureAwait(false);
                 await tls.FlushAsync(limit.Token).ConfigureAwait(false);
             }
-            catch (Exception error) when (error is IOException or System.Security.Authentication.AuthenticationException or ObjectDisposedException or OperationCanceledException)
+            catch (Exception error) when (error is IOException or System.Security.Authentication.AuthenticationException or ObjectDisposedException or OperationCanceledException or WebSocketException)
             {
                 // The client refused the handshake, or went away: recorded as a connection with no request.
             }
         }
+    }
+
+    // RFC 6455's handshake, then the test's script on the server's end of the socket.
+    private async Task AcceptWebSocketAsync(Stream tls, ServedRequest request)
+    {
+        string key = request.Headers.TryGetValue("Sec-WebSocket-Key", out string? sent) ? sent : "";
+#pragma warning disable CA5350 // The WebSocket handshake names SHA-1 for its accept key; it protects nothing here.
+        string accept = Convert.ToBase64String(SHA1.HashData(Encoding.ASCII.GetBytes(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
+#pragma warning restore CA5350
+        await tls.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n")).ConfigureAwait(false);
+        using WebSocket socket = WebSocket.CreateFromStream(tls, new WebSocketCreationOptions { IsServer = true, KeepAliveInterval = TimeSpan.Zero });
+        await _webSocket!(socket, request).ConfigureAwait(false);
     }
 
     private static async Task<ServedRequest?> ReadRequestAsync(Stream stream, CancellationToken cancel)

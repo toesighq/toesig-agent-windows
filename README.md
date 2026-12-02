@@ -46,7 +46,9 @@ server inside the tests; setup's window, which takes the code, comes later.
 Every message on that connection is described by [`protocol/schema.json`](protocol/schema.json), a JSON Schema generated
 from the server's protocol package, with the protocol version it was copied at beside it. The agent carries that file byte
 for byte, with a check that refuses any message that fails it and ignores, and counts, a kind of message it does not know
-from a newer server; the connection that feeds that check comes next.
+from a newer server. The connection to the relay feeds that check: it opens only with a credential kept for this school's
+server and relay, the relay greets first and the agent answers with a hello the same file describes, and nothing acts on a
+message before it passes. Heartbeats, and reconnecting where a connection left off, come next.
 
 ## How it runs
 
@@ -66,7 +68,7 @@ uninstalling removes, and never writes the secret itself to any file. It is kept
 and an agent whose configuration is changed afterwards to name another sends it nowhere. To tell the school's server which
 computer it is, the agent sends the computer's name and an identifier made from Windows' own for this installation of Windows
 and the school's id: the same every time for that school, unrelated for any other school and never Windows' identifier itself.
-Enrolment sends them; the connection that will carry the credential comes next.
+Enrolment sends them, and the credential goes only to the relay and the server it was kept for.
 
 ## Building
 
