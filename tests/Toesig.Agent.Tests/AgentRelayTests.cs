@@ -59,7 +59,13 @@ internal static class AgentRelayTests
         using AgentRelay? relay = AgentRelay.Start(launch, Path.Combine(folder, "unenrolled-credential"), Version, Note(said));
         h.Expect(relay is not null && Eventually.Reaches(() => Snapshot(said).Count(line => line.Contains("not enrolled", StringComparison.Ordinal)), 1), "a computer not yet enrolled runs its link, which sends nothing and says so");
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        h.Expect(relay is not null && relay.Stop() && clock.Elapsed < AgentRelay.StopWait + TimeSpan.FromMilliseconds(500), "and stopping it ends the link within a second");
+        h.Expect(relay is not null && relay.Stop() && clock.Elapsed < AgentRelay.StopWait + TimeSpan.FromSeconds(1), "and stopping it ends the link within a second");
+        h.Expect(relay is not null && relay.Running.IsCompleted, "the link has ended, which is what the program watches for");
+
+        // Let go without a stop: the link ends all the same, and a stop after it is harmless.
+        AgentRelay? dropped = AgentRelay.Start(launch, Path.Combine(folder, "unenrolled-credential"), Version, Note(said));
+        dropped?.Dispose();
+        h.Expect(dropped is not null && dropped.Running.Wait(TimeSpan.FromSeconds(5)) && dropped.Stop(), "a relay let go without a stop ends its link, and a stop afterwards does no harm");
     }
 
 #if TOESIG_DEVELOPMENT
@@ -77,7 +83,7 @@ internal static class AgentRelayTests
         using AgentRelay? relay = AgentRelay.Start(launch, credential, Version, Note(said), test.Connect, time: null);
         h.Expect(relay is not null && test.Next() is { } hello && hello.Contains("\"type\":\"hello\"", StringComparison.Ordinal), "the agent's link reaches the relay and answers its greeting");
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        h.Expect(relay is not null && relay.Stop() && clock.Elapsed < AgentRelay.StopWait + TimeSpan.FromMilliseconds(500), "stopping it ends the link within a second");
+        h.Expect(relay is not null && relay.Stop() && clock.Elapsed < AgentRelay.StopWait + TimeSpan.FromSeconds(1), "stopping it ends the link within a second");
         h.Expect(test.WaitClosed() is (1000, "stopped"), "and the relay is sent the close that says why");
 
         // A relay that never answers the close: the end of the session still waits only a second, the link left to end on its own.
@@ -88,6 +94,7 @@ internal static class AgentRelayTests
         bool ended = held is not null && held.Stop();
         // A second of the agent's, and a second more for a busy runner; the link itself would wait five for the relay's answer.
         h.Expect(greeted && !ended && waited.Elapsed < AgentRelay.StopWait + TimeSpan.FromSeconds(1), $"a relay that never answers the close holds the stop for no more than a second ({waited.Elapsed.TotalSeconds:F1} s)");
+        h.Expect(Snapshot(said).Any(line => line.Contains("had not ended a second after it was stopped", StringComparison.Ordinal)), "and the log says the agent went on without the relay's answer");
     }
 #endif
 

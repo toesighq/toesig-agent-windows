@@ -59,7 +59,14 @@ using (mutex)
 
         // Only the end of the session ends this wait. An agent ended without the notice leaves its lock abandoned, and the next one takes
         // it over (RunModelTests). At the end the link is stopped first, its close sent, waiting at most a second.
-        endOfSession.Ending.WaitHandle.WaitOne();
+        // A link that ends on its own, which nothing should ever cause, ends the agent with a crash's code, for the supervisor to start
+        // it again in ten seconds rather than leave it waiting with no connection.
+        if (WaitHandle.WaitAny([endOfSession.Ending.WaitHandle, ((IAsyncResult)relay.Running).AsyncWaitHandle]) == 1)
+        {
+            log.Write($"the link to the relay ended without being stopped{(relay.Running.Exception?.InnerException is { } error ? $" ({error.GetType().Name})" : "")}, so the agent stops for the supervisor to start it again");
+            return 1;
+        }
+
         relay.Stop();
     }
     finally

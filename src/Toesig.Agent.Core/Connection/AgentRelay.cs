@@ -20,12 +20,22 @@ public sealed class AgentRelay : IDisposable
 
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _running;
+    private readonly Action<string> _log;
+    private int _disposed;
 
-    private AgentRelay(RelayLink link)
+    private AgentRelay(RelayLink link, Action<string> log)
     {
         Link = link;
-        _running = link.RunAsync(_stop.Token);
+        _log = log;
+        // Off the program's own thread, so the first read of the credential store never holds the start up.
+        _running = Task.Run(() => link.RunAsync(_stop.Token));
     }
+
+    /// <summary>
+    /// Ends only once the link has ended: after a stop, or, which nothing should ever cause, on its own, which the program answers by
+    /// ending for the supervisor to start it again rather than waiting on with no connection (the eleventh milestone's security review).
+    /// </summary>
+    public Task Running => _running;
 
     /// <summary>The link the agent runs, whose connection's handlers are the agent's.</summary>
     public RelayLink Link { get; }
@@ -54,7 +64,7 @@ public sealed class AgentRelay : IDisposable
         }
 
         var connection = new RelayConnection(where, new CredentialStore(credentialPath), agentVersion, log, connect, time);
-        return new AgentRelay(new RelayLink(connection, log, time: time));
+        return new AgentRelay(new RelayLink(connection, log, time: time), log);
     }
 
     /// <summary>
@@ -63,23 +73,39 @@ public sealed class AgentRelay : IDisposable
     /// </summary>
     public bool Stop()
     {
-        _stop.Cancel();
+        bool ended;
         try
         {
-            return _running.Wait(StopWait);
+            if (Volatile.Read(ref _disposed) == 0)
+            {
+                _stop.Cancel();
+            }
+
+            ended = _running.Wait(StopWait);
         }
-        catch (AggregateException)
+        catch (Exception error) when (error is AggregateException or ObjectDisposedException)
         {
             // The link never throws for what a run does; whatever ended it, it has ended.
-            return true;
+            ended = true;
         }
+
+        if (!ended)
+        {
+            _log("the link to the relay had not ended a second after it was stopped, so the agent goes on without the relay's answer to its close");
+        }
+
+        return ended;
     }
 
+    /// <summary>Stops the link if it was not stopped, and lets its token go once the link has ended.</summary>
     public void Dispose()
     {
-        if (_running.IsCompleted)
+        if (Interlocked.Exchange(ref _disposed, 1) == 1)
         {
-            _stop.Dispose();
+            return;
         }
+
+        _stop.Cancel();
+        _running.ContinueWith(_ => _stop.Dispose(), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 }
