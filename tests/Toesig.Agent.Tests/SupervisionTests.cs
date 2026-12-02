@@ -62,6 +62,21 @@ internal static class SupervisionTests
         Driven bug = Drive(_ => throw new FormatException("a fault of the supervisor's own"));
         h.Expect(bug.Thrown is FormatException && bug.Runs == 1, "and a fault of the supervisor's own is not hidden behind a retry");
 
+        h.Section("the session ending: the supervisor asks Windows before every start, and starts nothing into a sign-out (ADR-0072 item 6)");
+
+        h.Expect(!SupervisorPolicy.SessionEnding.Restart && SupervisorPolicy.SessionEnding.Why.Contains("the session is ending", StringComparison.Ordinal), "while the session is ending, an exit is followed by no start");
+        Driven crashWhileEnding = Drive([1, 1, ExitCodes.Clean], sessionEnding: () => true);
+        h.Expect(crashWhileEnding.Thrown is null && crashWhileEnding.Runs == 1 && crashWhileEnding.Waits.Count == 0, "an agent that crashes while the session ends is not started again");
+        h.Expect(crashWhileEnding.Log.Count == 1 && crashWhileEnding.Log[0].Contains("the session is ending", StringComparison.Ordinal), "and the supervisor's log says why");
+        Driven lockWhileEnding = Drive([ExitCodes.LockHeld], sessionEnding: () => true);
+        Driven unstartableWhileEnding = Drive([Unstartable], sessionEnding: () => true);
+        h.Expect(lockWhileEnding.Runs == 1 && lockWhileEnding.Waits.Count == 0 && unstartableWhileEnding.Runs == 1 && unstartableWhileEnding.Waits.Count == 0, "nor is one that found its lock held, or that could not be started");
+        int asked = 0;
+        Driven askedEachTime = Drive([1, 1, ExitCodes.Clean], sessionEnding: () => ++asked > 1);
+        h.Expect(askedEachTime.Runs == 2 && asked == 2, "Windows is asked again before every start, not once for all");
+        Driven cleanWhileEnding = Drive([ExitCodes.Clean], sessionEnding: () => true);
+        h.Expect(cleanWhileEnding.Runs == 1 && cleanWhileEnding.Log.Count == 1 && cleanWhileEnding.Log[0].Contains("stopped cleanly", StringComparison.Ordinal), "and a clean stop is still a clean stop");
+
         h.Section("a stop request ends the supervisor, whether it comes during a wait or while the agent runs");
 
         using var duringWait = new CancellationTokenSource();
@@ -113,15 +128,17 @@ internal static class SupervisionTests
         }
     }
 
-    private static Driven Drive(int[] exits) => Drive(run =>
-    {
-        int exit = exits[Math.Min(run, exits.Length - 1)];
-        return exit == Unstartable ? throw new AgentNotStartedException(new Win32Exception(2)) : Task.FromResult(exit);
-    });
+    private static Driven Drive(int[] exits, Func<bool>? sessionEnding = null) => Drive(
+        run =>
+        {
+            int exit = exits[Math.Min(run, exits.Length - 1)];
+            return exit == Unstartable ? throw new AgentNotStartedException(new Win32Exception(2)) : Task.FromResult(exit);
+        },
+        sessionEnding);
 
     // The agent is a function of the run's number, from zero. Whatever the loop throws is caught and handed back, so a check names
     // what went wrong instead of the whole suite stopping on it.
-    private static Driven Drive(Func<int, Task<int>> agent)
+    private static Driven Drive(Func<int, Task<int>> agent, Func<bool>? sessionEnding = null)
     {
         var log = new List<string>();
         var waits = new List<TimeSpan>();
@@ -144,7 +161,8 @@ internal static class SupervisionTests
                 waits.Add(delay);
                 return Task.CompletedTask;
             },
-            log.Add);
+            log.Add,
+            sessionEnding);
         try
         {
             loop.RunAsync(enough.Token).GetAwaiter().GetResult();

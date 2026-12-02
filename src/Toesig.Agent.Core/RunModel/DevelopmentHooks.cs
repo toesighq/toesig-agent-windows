@@ -3,7 +3,8 @@ namespace Toesig.Agent.Core.RunModel;
 /// <summary>
 /// What the run model's end-to-end test may change, in a development build only: where the logs go, a suffix on the session locks
 /// so a test run cannot collide with a real agent or another run, the agent's path, the supervisor's waits shortened, a planted
-/// sequence of exit codes for the agent, a file the agent waits for before it stops, and a planted crash. A release build compiles
+/// sequence of exit codes for the agent, a file the agent waits for before it stops, a planted crash, and a session said to be ending,
+/// so a planted end-of-session notice is taken as confirmed. A release build compiles
 /// every one of these to its default and reads no environment variable at all, so nothing set on a family's computer can change how
 /// the shipped agent runs; its tests look for the variables' names in the release binaries and find none.
 /// </summary>
@@ -21,6 +22,9 @@ public static class DevelopmentHooks
 
     /// <summary>Whether the test planted a crash in this program ("agent" or "supervisor").</summary>
     public static bool CrashIn(string program) => Read("TOESIG_TEST_CRASH") == program;
+
+    /// <summary>Whether the test says the session is ending, so a planted end-of-session notice is taken as confirmed.</summary>
+    public static bool SessionEnding => Read("TOESIG_TEST_SESSION_ENDING") is not null;
 
     public static TimeSpan Wait(TimeSpan normal) =>
         int.TryParse(Read("TOESIG_TEST_WAIT_MS"), out int milliseconds) ? TimeSpan.FromMilliseconds(milliseconds) : normal;
@@ -66,6 +70,8 @@ public static class DevelopmentHooks
     public static string? AgentPath => null;
 
     public static bool CrashIn(string program) => false;
+
+    public static bool SessionEnding => false;
 
     public static TimeSpan Wait(TimeSpan normal) => normal;
 

@@ -152,7 +152,7 @@ internal static class RunModelTests
 #else
         h.Section("a release build reads none of the development hooks, and its binaries do not name them");
 
-        string[] hooks = ["TOESIG_TEST_LOG_DIRECTORY", "TOESIG_TEST_LOCK_SUFFIX", "TOESIG_TEST_AGENT_PATH", "TOESIG_TEST_WAIT_MS", "TOESIG_TEST_RELEASE_FILE", "TOESIG_TEST_EXIT_CODES", "TOESIG_TEST_COUNTER", "TOESIG_TEST_CRASH"];
+        string[] hooks = ["TOESIG_TEST_LOG_DIRECTORY", "TOESIG_TEST_LOCK_SUFFIX", "TOESIG_TEST_AGENT_PATH", "TOESIG_TEST_WAIT_MS", "TOESIG_TEST_RELEASE_FILE", "TOESIG_TEST_EXIT_CODES", "TOESIG_TEST_COUNTER", "TOESIG_TEST_CRASH", "TOESIG_TEST_SESSION_ENDING"];
         try
         {
             foreach (string hook in hooks)
@@ -161,7 +161,7 @@ internal static class RunModelTests
             }
 
             h.Expect(DevelopmentHooks.LogDirectory is null && DevelopmentHooks.LockSuffix.Length == 0 && DevelopmentHooks.AgentPath is null
-                && DevelopmentHooks.Wait(TimeSpan.FromSeconds(10)) == TimeSpan.FromSeconds(10) && !DevelopmentHooks.CrashIn("agent")
+                && DevelopmentHooks.Wait(TimeSpan.FromSeconds(10)) == TimeSpan.FromSeconds(10) && !DevelopmentHooks.CrashIn("agent") && !DevelopmentHooks.SessionEnding
                 && DevelopmentHooks.NextExitCode() is null, "even with every hook set, a release build reads none of them");
         }
         finally
@@ -213,7 +213,8 @@ internal static class RunModelTests
 
         string Counted(string name) => Path.Combine(directory, name);
 
-        Dictionary<string, string> With(string agentPath, string counter, string codes, string? release = null, string? logs = null)
+        // No codes means an agent that waits as the shipped one does, for Windows' end-of-session notice.
+        Dictionary<string, string> With(string agentPath, string counter, string? codes, string? release = null, string? logs = null)
         {
             var hooks = new Dictionary<string, string>
             {
@@ -221,9 +222,13 @@ internal static class RunModelTests
                 ["TOESIG_TEST_LOCK_SUFFIX"] = suffix,
                 ["TOESIG_TEST_AGENT_PATH"] = agentPath,
                 ["TOESIG_TEST_WAIT_MS"] = "100",
-                ["TOESIG_TEST_EXIT_CODES"] = codes,
-                ["TOESIG_TEST_COUNTER"] = Counted(counter),
             };
+            if (codes is not null)
+            {
+                hooks["TOESIG_TEST_EXIT_CODES"] = codes;
+                hooks["TOESIG_TEST_COUNTER"] = Counted(counter);
+            }
+
             if (release is not null)
             {
                 hooks["TOESIG_TEST_RELEASE_FILE"] = Counted(release);
@@ -353,6 +358,49 @@ internal static class RunModelTests
             string supervisorSaid = Shared(Path.Combine(supervisorCrashLogs, "supervisor.log"));
             h.Expect(supervisorSaid.Contains("the supervisor stopped on an unexpected error: InvalidOperationException in ", StringComparison.Ordinal) && !supervisorSaid.Contains("planted by", StringComparison.Ordinal) && Lines(Counted("supervisor-crash.count")) == 0, "and the supervisor's log says what kind of error stopped it and where, never its message");
 
+            // Windows' end-of-session notice (ADR-0072 item 6), planted as Windows sends it: to each program's hidden top-level window.
+            // A development build takes a notice as confirmed only when the test says so; otherwise the programs see Windows' real
+            // answer, that this session is not ending.
+            string agentClass = "Toesig.EndOfSession.agent" + suffix;
+            string supervisorClass = "Toesig.EndOfSession.supervisor" + suffix;
+
+            string confirmedLogs = Counted("ending-confirmed");
+            Dictionary<string, string> confirming = With(agent, "unused", codes: null, logs: confirmedLogs);
+            confirming["TOESIG_TEST_SESSION_ENDING"] = "1";
+            Process listening = Start(agent, confirming);
+            nint agentWindow = WaitForWindow(agentClass);
+            h.Expect(WindowMessages.TopLevelAndHidden(agentWindow), "the agent keeps a hidden top-level window to hear Windows' end-of-session notice");
+            h.Equal(WindowMessages.Send(agentWindow, EndOfSession.QueryEndSession, 0, EndOfSession.LogOff, 5_000), (nint?)1, "and answers Windows' question at once, never refusing it");
+            WindowMessages.Send(agentWindow, EndOfSession.EndSession, 1, EndOfSession.LogOff, 10_000);
+            h.Expect(Ended(listening, 10_000) && listening.ExitCode == ExitCodes.Clean, "an agent that hears a notice Windows confirms stops with code 0, so the supervisor never restarts it into a sign-out");
+            h.Expect(Shared(Path.Combine(confirmedLogs, "agent.log")).Contains("the session is ending", StringComparison.Ordinal), "saying so in its log");
+
+            string forgedLogs = Counted("ending-forged");
+            Process doubting = Start(agent, With(agent, "unused", codes: null, logs: forgedLogs));
+            nint doubtingWindow = WaitForWindow(agentClass);
+            WindowMessages.Send(doubtingWindow, EndOfSession.EndSession, 1, EndOfSession.LogOff, 5_000);
+            h.Expect(doubtingWindow != 0 && !doubting.WaitForExit(1_000) && Shared(Path.Combine(forgedLogs, "agent.log")).Contains("ignored", StringComparison.Ordinal), "an agent sent a notice Windows does not confirm, as any program could send, goes on, and logs it");
+            Ended(doubting, 0);
+
+            string supervisedLogs = Counted("ending-supervised");
+            Dictionary<string, string> supervised = With(agent, "unused", codes: null, logs: supervisedLogs);
+            supervised["TOESIG_TEST_SESSION_ENDING"] = "1";
+            Process chiefEnding = Start(supervisor, supervised);
+            nint supervisorWindow = WaitForWindow(supervisorClass);
+            nint itsAgentWindow = WaitForWindow(agentClass);
+            // The supervisor hears it first and stops at once, while its agent is still running: it does not wait for the agent.
+            WindowMessages.Send(supervisorWindow, EndOfSession.EndSession, 1, EndOfSession.LogOff, 10_000);
+            h.Expect(Ended(chiefEnding, 10_000) && chiefEnding.ExitCode == ExitCodes.Clean && WindowMessages.Find(agentClass) != 0 && Shared(Path.Combine(supervisedLogs, "supervisor.log")).Contains("the session is ending, so the supervisor stops", StringComparison.Ordinal), "a supervisor that hears a notice Windows confirms stops with code 0 at once, its agent still running, saying so");
+            WindowMessages.Send(itsAgentWindow, EndOfSession.EndSession, 1, EndOfSession.LogOff, 10_000);
+            h.Expect(itsAgentWindow != 0 && WaitFor(() => WindowMessages.Find(agentClass) == 0, TimeSpan.FromSeconds(10)) && Occurrences(Shared(Path.Combine(supervisedLogs, "agent.log")), "started, version") == 1, "and its agent, hearing its own notice, stops too and is never started again");
+
+            string askingLogs = Counted("ending-crash");
+            Dictionary<string, string> crashingWhileEnding = With(agent, "ending-crash.count", codes: "1", logs: askingLogs);
+            crashingWhileEnding["TOESIG_TEST_SESSION_ENDING"] = "1";
+            Process asking = Start(supervisor, crashingWhileEnding);
+            h.Expect(Ended(asking, 15_000) && asking.ExitCode == ExitCodes.Clean && Lines(Counted("ending-crash.count")) == 1, "an agent that crashes while the session ends is not started again: the supervisor asks Windows first");
+            h.Expect(Shared(Path.Combine(askingLogs, "supervisor.log")).Contains("the session is ending, so the agent is not started again", StringComparison.Ordinal), "and the supervisor's log says why");
+
             // An agent the supervisor cannot start (no such file): it says so in its log and keeps trying. It is left running, for the
             // closing of the job to end.
             Process trying = Start(supervisor, With(Counted("no-such-agent.exe"), "never.count", "0"));
@@ -427,6 +475,14 @@ internal static class RunModelTests
         {
             return null;
         }
+    }
+
+    // The hidden window of this class once the program has made it, or zero after ten seconds.
+    private static nint WaitForWindow(string className)
+    {
+        nint window = 0;
+        WaitFor(() => (window = WindowMessages.Find(className)) != 0, TimeSpan.FromSeconds(10));
+        return window;
     }
 
     private static bool WaitFor(Func<bool> condition, TimeSpan limit)

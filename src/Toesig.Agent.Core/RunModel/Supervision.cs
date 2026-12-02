@@ -39,6 +39,12 @@ public static class SupervisorPolicy
 
     public static readonly TimeSpan LockRetryDelay = TimeSpan.FromMinutes(1);
 
+    /// <summary>
+    /// While the session is ending (ADR-0072 item 6), an exit is followed by no start: the supervisor asks Windows before every
+    /// restart, so an agent ended before it heard Windows' notice is not restarted into a sign-out.
+    /// </summary>
+    public static readonly SupervisorDecision SessionEnding = new(false, TimeSpan.Zero, "the session is ending, so the agent is not started again");
+
     public static SupervisorDecision AfterExit(int exitCode) => exitCode switch
     {
         ExitCodes.Clean => new SupervisorDecision(false, TimeSpan.Zero, "the agent stopped cleanly, so it is not started again"),
@@ -92,7 +98,7 @@ public sealed class AgentNotStartedException : Exception
 /// network, holds no credential and draws no window (ADR-0072 item 3). The agent's start and the wait are given to it, so the tests
 /// drive it without processes or real time.
 /// </summary>
-public sealed class SupervisorLoop(Func<CancellationToken, Task<int>> runAgent, Func<TimeSpan, CancellationToken, Task> wait, Action<string> log)
+public sealed class SupervisorLoop(Func<CancellationToken, Task<int>> runAgent, Func<TimeSpan, CancellationToken, Task> wait, Action<string> log, Func<bool>? sessionEnding = null)
 {
     /// <summary>Runs until the agent stops cleanly or the supervisor is told to stop (a sign-out, a shutdown).</summary>
     public async Task RunAsync(CancellationToken stop)
@@ -113,6 +119,11 @@ public sealed class SupervisorLoop(Func<CancellationToken, Task<int>> runAgent, 
             catch (OperationCanceledException) when (stop.IsCancellationRequested)
             {
                 return;
+            }
+
+            if (decision.Restart && sessionEnding is not null && sessionEnding())
+            {
+                decision = SupervisorPolicy.SessionEnding;
             }
 
             log(decision.Why);

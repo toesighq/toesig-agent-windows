@@ -4,8 +4,9 @@ using Toesig.Agent.Core.RunModel;
 
 // The agent (ADR-0072): one per user session, held by its session-local lock. Another agent already holding it, or something that is
 // not a lock holding its name, means this one exits with a code of its own, which the supervisor answers by trying again in a minute.
-// A crash is logged and ends the process at once. Until the connection exists (W35-S2) the agent holds its lock and waits; a
-// development build's test hooks can make it stop with a chosen code, or crash.
+// A crash is logged and ends the process at once. Until the connection exists (W35-S2) the agent holds its lock and waits for the
+// session to end, which Windows' notice, confirmed, says (ADR-0072 item 6); a development build's test hooks can make it stop with a
+// chosen code, or crash.
 var log = new AgentLog(Path.Combine(DevelopmentHooks.LogDirectory ?? AgentLog.Folder, "agent.log"));
 Crashes.Quietly(log, "the agent");
 LockAttempt attempt = SessionLock.Take(SessionLocks.Agent + DevelopmentHooks.LockSuffix);
@@ -21,6 +22,7 @@ using (mutex)
 {
     try
     {
+        using var endOfSession = new EndOfSession("agent", log.Write);
         string version = Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
         log.Started(version);
         if (DevelopmentHooks.CrashIn("agent"))
@@ -35,10 +37,9 @@ using (mutex)
             return planted;
         }
 
-        // Nothing ends this wait yet. Sign-out and shutdown handling (W35-S4-AC9) will end it and stop the agent cleanly; until then
-        // Windows ends the process, its lock is left abandoned, and the next agent takes it over (RunModelTests).
-        using var stop = new ManualResetEventSlim();
-        stop.Wait();
+        // Only the end of the session ends this wait yet, and the agent stops with code 0, so the supervisor does not start it again.
+        // An agent ended without the notice leaves its lock abandoned, and the next one takes it over (RunModelTests).
+        endOfSession.Ending.WaitHandle.WaitOne();
         return ExitCodes.Clean;
     }
     finally
