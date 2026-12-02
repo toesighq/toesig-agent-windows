@@ -233,7 +233,7 @@ internal static class EnrolmentTests
         h.Expect(_redirects.All(status => Given(new ServedAnswer(status, ""), out _).Outcome == EnrolmentOutcome.Redirected), "any answer from 300 to 399 is a redirect, never followed");
 
         // Answers the server never gives a well-formed enrolment: the agent's own mistake, never a refusal of the code.
-        h.Expect(Given(new ServedAnswer(400, "{\"error\":\"invalid_request\"}"), out List<string> invalid).Outcome == EnrolmentOutcome.ProtocolError && invalid.Any(line => line.Contains("never answers a well-formed one (400)", StringComparison.Ordinal)), "the server finding the request itself malformed is the agent's own mistake, logged by its status");
+        h.Expect(Given(new ServedAnswer(400, "{\"error\":\"invalid_request\"}"), out List<string> invalid).Outcome == EnrolmentOutcome.ProtocolError && invalid.Any(line => line.Contains("an unexpected answer (400)", StringComparison.Ordinal)), "the server finding the request itself malformed is the agent's own mistake, logged by its status");
         h.Expect(Given(new ServedAnswer(400, "{\"error\":\"other\",\"reason\":\"machine_already_enrolled\"}"), out _).Outcome == EnrolmentOutcome.ProtocolError, "a reason the server tells apart counts only on its refusal of a code");
         h.Expect(Given(new ServedAnswer(409, "{\"error\":\"enrolment_failed\",\"reason\":\"machine_already_enrolled\"}"), out _).Outcome == EnrolmentOutcome.ProtocolError, "and only with the status 400");
         string answer = Encoding.UTF8.GetString(Answer(Guid.NewGuid(), Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32)), again: false));

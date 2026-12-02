@@ -42,7 +42,7 @@ public enum EnrolmentOutcome
     /// <summary>The server answered with a failure of its own.</summary>
     ServerError,
 
-    /// <summary>The server answered as it never answers a well-formed enrolment: the agent's own mistake, logged by its status.</summary>
+    /// <summary>An answer the server never gives a well-formed enrolment: the agent's own mistake, or something between it and the server, logged by its status.</summary>
     ProtocolError,
 
     /// <summary>The server's answer to an enrolment was not as the protocol says, so nothing was kept.</summary>
@@ -260,7 +260,7 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
             return new EnrolmentResult(EnrolmentOutcome.ServerError);
         }
 
-        log?.Invoke($"the school's server answered the enrolment as it never answers a well-formed one ({status}), which is the agent's own mistake");
+        log?.Invoke($"the school's server gave the enrolment an unexpected answer ({status}): the agent's own mistake, or something between it and the server");
         return new EnrolmentResult(EnrolmentOutcome.ProtocolError);
     }
 
@@ -305,23 +305,32 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
         }
     }
 
-    // At most the largest answer the agent takes; null for a longer one, read no further.
+    // At most the largest answer the agent takes; null for a longer one, read no further. The buffers it was read through are wiped,
+    // as far as the agent holds them: a copy the network stack or the collector made is beyond it, so this is a best effort.
     private static async Task<byte[]?> Read(HttpContent content, CancellationToken cancel)
     {
         using Stream stream = await content.ReadAsStreamAsync(cancel).ConfigureAwait(false);
         using var kept = new MemoryStream();
         byte[] buffer = new byte[8192];
-        int read;
-        while ((read = await stream.ReadAsync(buffer, cancel).ConfigureAwait(false)) > 0)
+        try
         {
-            if (kept.Length + read > LargestAnswer)
+            int read;
+            while ((read = await stream.ReadAsync(buffer, cancel).ConfigureAwait(false)) > 0)
             {
-                return null;
+                if (kept.Length + read > LargestAnswer)
+                {
+                    return null;
+                }
+
+                kept.Write(buffer, 0, read);
             }
 
-            kept.Write(buffer, 0, read);
+            return kept.ToArray();
         }
-
-        return kept.ToArray();
+        finally
+        {
+            CryptographicOperations.ZeroMemory(buffer);
+            CryptographicOperations.ZeroMemory(kept.GetBuffer());
+        }
     }
 }
