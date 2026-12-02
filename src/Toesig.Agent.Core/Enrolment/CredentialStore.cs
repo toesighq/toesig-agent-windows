@@ -1,55 +1,130 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
+using Toesig.Agent.Core.Configuration;
 using Toesig.Agent.Core.Diagnostics;
 
 namespace Toesig.Agent.Core.Enrolment;
 
+/// <summary>What reading the kept credential found (ADR-0078 decision 4). Only <see cref="None"/> sends the agent to enrolment.</summary>
+public enum CredentialState
+{
+    /// <summary>No credential is kept: the agent is not enrolled.</summary>
+    None,
+
+    /// <summary>The credential kept for this configuration's server and relay.</summary>
+    Kept,
+
+    /// <summary>A credential is kept for another server or relay: the configuration changed after enrolment, so none is sent.</summary>
+    ForOtherDestinations,
+
+    /// <summary>The kept credential will not open: damaged, too large, not in this format, another user's or a key DPAPI has lost.</summary>
+    WillNotOpen,
+
+    /// <summary>The kept credential could not be read just now (held open or refused): tried again later, never a reason to enrol.</summary>
+    Unreadable,
+}
+
 /// <summary>
-/// The device credential (ADR-0032), kept with DPAPI for the current user and bound to the server it was enrolled with (ADR-0078).
-/// Only the protected blob is kept, never the secret itself. What is protected is the server's origin with the secret, and the origin
-/// is also DPAPI's extra entropy, so the blob opens only for the origin it was saved for: asked for any other, the store gives nothing.
-/// A new credential replaces the old one whole, through a file of its own beside it. A blob that will not open is no credential at
-/// all: never thrown, and logged by its kind, never its contents.
+/// The device credential (ADR-0032), kept with DPAPI for the current user and bound to its destinations, the origins of the
+/// configuration's server and relay (ADR-0078). Only the protected blob is kept, never the secret itself. The destinations are written
+/// beside the blob and are DPAPI's extra entropy, so the blob opens only for the destinations it was saved for. A new credential
+/// replaces the old one whole, through a file of its own beside it, and a save either keeps it or throws. Reading never throws: it
+/// gives the credential or why there is none, logged by its kind and never with the secret.
 /// </summary>
+[SupportedOSPlatform("windows")]
 public sealed class CredentialStore(string path, Action<string>? log = null)
 {
-    // The record's own format: a version, then the origin and the secret, each after its length.
+    /// <summary>The length of a device credential (ADR-0032).</summary>
+    public const int SecretLength = 32;
+
+    // The file's own format, and the record's inside the blob: see ADR-0078 decision 5.
     private const byte Format = 1;
+    private const int LongestDestinations = 1024;
+    private const int LargestFile = 16 * 1024;
 
     // CRYPTPROTECT_UI_FORBIDDEN: never ask the user anything.
     private const uint UiForbidden = 0x1;
+
+    // What a save that stopped left behind is cleared once it is this old, never sooner, so a save in flight keeps its file.
+    private static readonly TimeSpan _leftoverAge = TimeSpan.FromMinutes(10);
+
+    // Windows refuses to rename over a file another program has open, so the rename is tried again for about a second; a read that
+    // meets a file held open, as another session's rename holds it for a moment, is tried again for about half a second.
+    private const int RenameTries = 10;
+    private const int ReadTries = 10;
+    private static readonly TimeSpan _renamePause = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan _readPause = TimeSpan.FromMilliseconds(50);
 
     /// <summary>Where the agent keeps its credential: credential in its own folder, which uninstall removes (ADR-0072).</summary>
     public static string DefaultPath => System.IO.Path.Combine(AgentLog.Folder, "credential");
 
     public string Path { get; } = path;
 
-    /// <summary>Keeps the credential for this server, whole or not at all, replacing any earlier one.</summary>
-    public void Save(string origin, ReadOnlySpan<byte> secret)
+    /// <summary>
+    /// The origins the credential may be sent to, and no other: the server's and the relay's, each its scheme, host and port in the one
+    /// spelling a validated configuration gives (ADR-0076), so a server typed in capitals or with a trailing slash is the same server.
+    /// </summary>
+    public static string DestinationsOf(LaunchConfiguration where)
     {
-        byte[] originBytes = Encoding.UTF8.GetBytes(origin);
-        byte[] record = new byte[1 + 4 + originBytes.Length + 4 + secret.Length];
+        ArgumentNullException.ThrowIfNull(where);
+        return where.Server.GetLeftPart(UriPartial.Authority) + " " + where.Relay.GetLeftPart(UriPartial.Authority);
+    }
+
+    /// <summary>
+    /// Keeps the credential for this configuration's destinations, whole or not at all, replacing any earlier one. Throws when it could
+    /// not, leaving the earlier one as it was: the server returns a credential once, so the caller says so plainly.
+    /// </summary>
+    public void Save(LaunchConfiguration where, ReadOnlySpan<byte> secret)
+    {
+        if (secret.Length != SecretLength)
+        {
+            throw new ArgumentException($"a device credential is {SecretLength} bytes (ADR-0032)", nameof(secret));
+        }
+
+        byte[] destinations = Encoding.UTF8.GetBytes(DestinationsOf(where));
+
+        // Pinned, so no copy of the secret is left behind where the collector moved it.
+        byte[] record = GC.AllocateArray<byte>(1 + SecretLength, pinned: true);
         try
         {
             record[0] = Format;
-            BinaryPrimitives.WriteInt32LittleEndian(record.AsSpan(1), originBytes.Length);
-            originBytes.CopyTo(record, 5);
-            BinaryPrimitives.WriteInt32LittleEndian(record.AsSpan(5 + originBytes.Length), secret.Length);
-            secret.CopyTo(record.AsSpan(9 + originBytes.Length));
-            byte[] blob = Protect(record, originBytes);
+            secret.CopyTo(record.AsSpan(1));
+            byte[] blob = Protect(record, destinations);
 
-            SweepLeftovers();
+            byte[] file = new byte[5 + destinations.Length + blob.Length];
+            file[0] = Format;
+            BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(1), destinations.Length);
+            destinations.CopyTo(file, 5);
+            blob.CopyTo(file, 5 + destinations.Length);
+
+            string folder = FolderOf(Path);
+            Directory.CreateDirectory(folder);
+            SweepLeftovers(folder, _leftoverAge);
+
             string kept = $"{Path}.{Guid.NewGuid():N}.new";
-            using (var file = new FileStream(kept, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            bool replaced = false;
+            try
             {
-                file.Write(blob);
-                file.Flush(flushToDisk: true);
-            }
+                using (var stream = new FileStream(kept, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    stream.Write(file);
+                    stream.Flush(flushToDisk: true);
+                }
 
-            // A rename over the old blob: the old one or the new one is kept, never half of either, and the old one is gone after.
-            File.Move(kept, Path, overwrite: true);
+                // A rename over the old file: the old one or the new one is kept, never half of either; the old one is gone after.
+                Replace(kept, Path);
+                replaced = true;
+            }
+            finally
+            {
+                if (!replaced)
+                {
+                    TryDelete(kept);
+                }
+            }
         }
         finally
         {
@@ -57,58 +132,88 @@ public sealed class CredentialStore(string path, Action<string>? log = null)
         }
     }
 
-    /// <summary>The credential kept for this server, or null when there is none, it is for another server, or it will not open.</summary>
-    public byte[]? Load(string origin)
+    /// <summary>What is kept for this configuration's destinations: the credential, or why there is none. Never throws on what it finds.</summary>
+    public CredentialState Load(LaunchConfiguration where, out byte[]? secret)
     {
-        byte[] blob;
-        try
+        string destinations = DestinationsOf(where);
+        secret = null;
+        if (Read(out CredentialState unread) is not { } file)
         {
-            blob = File.ReadAllBytes(Path);
-        }
-        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return null;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            log?.Invoke($"the kept credential could not be read ({error.GetType().Name}), so there is none");
-            return null;
+            return unread;
         }
 
-        byte[]? secret = Opens(blob, origin);
-        if (secret is null)
+        CredentialState state = Open(file, destinations, out secret, out string why);
+        if (state == CredentialState.ForOtherDestinations)
         {
-            log?.Invoke("the kept credential is not for this server, or will not open, so there is none");
+            log?.Invoke("the kept credential is for another server or relay, so none is sent: the launch configuration changed after enrolment");
+        }
+        else if (state == CredentialState.WillNotOpen)
+        {
+            log?.Invoke($"the kept credential will not open ({why}), so there is none until the school enrols this computer again");
         }
 
-        return secret;
+        return state;
     }
 
-    /// <summary>The secret this blob holds for this origin; null when it is for another origin, or will not open.</summary>
-    public static byte[]? Opens(byte[] blob, string origin)
+    /// <summary>What a credential file's bytes hold for this configuration's destinations: the credential, or why there is none.</summary>
+    public static CredentialState Open(byte[] file, LaunchConfiguration where, out byte[]? secret) => Open(file, DestinationsOf(where), out secret, out _);
+
+    /// <summary>Forgets the credential, with anything a save left beside it (unenrolment, revocation).</summary>
+    public void Delete()
     {
-        ArgumentNullException.ThrowIfNull(blob);
-        byte[] originBytes = Encoding.UTF8.GetBytes(origin);
-        if (Unprotect(blob, originBytes) is not { } record)
+        string folder = FolderOf(Path);
+        if (!Directory.Exists(folder))
         {
-            return null;
+            return;
+        }
+
+        File.Delete(Path);
+        SweepLeftovers(folder, TimeSpan.Zero);
+    }
+
+    private static CredentialState Open(byte[] file, string destinations, out byte[]? secret, out string why)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        secret = null;
+        if (file.Length < 5 || file[0] != Format)
+        {
+            why = "it is not in the agent's format";
+            return CredentialState.WillNotOpen;
+        }
+
+        // The destinations, then at least one byte of blob after them.
+        int length = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(1));
+        if (length < 1 || length > LongestDestinations || length > file.Length - 6)
+        {
+            why = "its destinations are not in the agent's format";
+            return CredentialState.WillNotOpen;
+        }
+
+        byte[] asked = Encoding.UTF8.GetBytes(destinations);
+        if (!file.AsSpan(5, length).SequenceEqual(asked))
+        {
+            why = "it is for another server or relay";
+            return CredentialState.ForOtherDestinations;
+        }
+
+        // The entropy is the destinations asked for, never the ones the file names, so a file edited to name them still will not open.
+        if (Unprotect(file, 5 + length, asked, out int error) is not { } record)
+        {
+            why = $"DPAPI will not open it, Windows error 0x{error:X8}";
+            return CredentialState.WillNotOpen;
         }
 
         try
         {
-            if (record.Length < 9 || record[0] != Format)
+            if (record.Length != 1 + SecretLength || record[0] != Format)
             {
-                return null;
+                why = "what it holds is not in the agent's format";
+                return CredentialState.WillNotOpen;
             }
 
-            int originLength = BinaryPrimitives.ReadInt32LittleEndian(record.AsSpan(1));
-            if (originLength < 0 || originLength > record.Length - 9 || !record.AsSpan(5, originLength).SequenceEqual(originBytes))
-            {
-                return null;
-            }
-
-            int secretLength = BinaryPrimitives.ReadInt32LittleEndian(record.AsSpan(5 + originLength));
-            return secretLength >= 0 && secretLength == record.Length - 9 - originLength ? record.AsSpan(9 + originLength, secretLength).ToArray() : null;
+            secret = record.AsSpan(1).ToArray();
+            why = "";
+            return CredentialState.Kept;
         }
         finally
         {
@@ -116,20 +221,95 @@ public sealed class CredentialStore(string path, Action<string>? log = null)
         }
     }
 
-    // A save that stopped before its rename leaves a protected blob beside the credential, never the secret; the next save clears it.
-    private void SweepLeftovers()
+    // The file's bytes, or why there are none: none at all, larger than any credential or not readable just now. The file is shared
+    // for reading and deleting while it is read, and held only as long as a read of a few hundred bytes takes.
+    private byte[]? Read(out CredentialState why)
     {
-        string folder = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(Path))!;
+        for (int tried = 1; ; tried++)
+        {
+            try
+            {
+                using var stream = new FileStream(Path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                if (stream.Length > LargestFile)
+                {
+                    log?.Invoke($"the kept credential is larger than any credential ({stream.Length} bytes), so it will not open");
+                    why = CredentialState.WillNotOpen;
+                    return null;
+                }
+
+                byte[] file = new byte[stream.Length];
+                stream.ReadExactly(file);
+                why = CredentialState.Kept;
+                return file;
+            }
+            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+            {
+                why = CredentialState.None;
+                return null;
+            }
+            catch (Exception error) when (tried < ReadTries && error is IOException or UnauthorizedAccessException)
+            {
+                Thread.Sleep(_readPause);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                log?.Invoke($"the kept credential could not be read just now ({error.GetType().Name}), so the agent tries again later rather than enrolling");
+                why = CredentialState.Unreadable;
+                return null;
+            }
+        }
+    }
+
+    private static void Replace(string from, string to)
+    {
+        for (int tried = 1; ; tried++)
+        {
+            try
+            {
+                File.Move(from, to, overwrite: true);
+                return;
+            }
+            catch (Exception error) when (tried < RenameTries && error is IOException or UnauthorizedAccessException)
+            {
+                Thread.Sleep(_renamePause);
+            }
+        }
+    }
+
+    // A save that stopped before its rename leaves a protected blob beside the credential, never the secret. Only files named as a
+    // save names them are cleared, and only once they are old enough that no save can still be writing one; one that will not go is
+    // left for a later sweep.
+    private void SweepLeftovers(string folder, TimeSpan olderThan)
+    {
         string prefix = System.IO.Path.GetFileName(Path) + ".";
         foreach (string leftover in Directory.EnumerateFiles(folder, prefix + "*.new"))
         {
             string name = System.IO.Path.GetFileName(leftover);
-            if (name.Length == prefix.Length + 32 + ".new".Length && Guid.TryParseExact(name.AsSpan(prefix.Length, 32), "N", out _))
+            if (name.Length != prefix.Length + 32 + ".new".Length || !Guid.TryParseExact(name.AsSpan(prefix.Length, 32), "N", out _))
             {
-                File.Delete(leftover);
+                continue;
+            }
+
+            if (DateTime.UtcNow - File.GetLastWriteTimeUtc(leftover) >= olderThan)
+            {
+                TryDelete(leftover);
             }
         }
     }
+
+    private static void TryDelete(string file)
+    {
+        try
+        {
+            File.Delete(file);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // Held by another save, or refused: a later sweep clears it.
+        }
+    }
+
+    private static string FolderOf(string file) => System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(file))!;
 
     private static byte[] Protect(byte[] data, byte[] entropy)
     {
@@ -142,7 +322,7 @@ public sealed class CredentialStore(string path, Action<string>? log = null)
             var extra = new Blob { Length = entropy.Length, Data = pinnedEntropy.AddrOfPinnedObject() };
             if (!CryptProtectData(ref input, 0, ref extra, 0, 0, UiForbidden, ref output))
             {
-                throw new CryptographicException($"DPAPI would not protect the credential (Windows error {Marshal.GetLastPInvokeError()})");
+                throw new CryptographicException($"DPAPI would not protect the credential, Windows error 0x{Marshal.GetLastPInvokeError():X8}");
             }
 
             byte[] blob = new byte[output.Length];
@@ -160,27 +340,30 @@ public sealed class CredentialStore(string path, Action<string>? log = null)
         }
     }
 
-    private static byte[]? Unprotect(byte[] blob, byte[] entropy)
+    // The record in the blob that starts at offset in file, or null with DPAPI's error number when it will not open.
+    private static byte[]? Unprotect(byte[] file, int offset, byte[] entropy, out int error)
     {
-        GCHandle pinnedBlob = GCHandle.Alloc(blob, GCHandleType.Pinned);
+        GCHandle pinnedFile = GCHandle.Alloc(file, GCHandleType.Pinned);
         GCHandle pinnedEntropy = GCHandle.Alloc(entropy, GCHandleType.Pinned);
         var output = default(Blob);
         try
         {
-            var input = new Blob { Length = blob.Length, Data = pinnedBlob.AddrOfPinnedObject() };
+            var input = new Blob { Length = file.Length - offset, Data = pinnedFile.AddrOfPinnedObject() + offset };
             var extra = new Blob { Length = entropy.Length, Data = pinnedEntropy.AddrOfPinnedObject() };
             if (!CryptUnprotectData(ref input, 0, ref extra, 0, 0, UiForbidden, ref output))
             {
+                error = Marshal.GetLastPInvokeError();
                 return null;
             }
 
-            byte[] record = new byte[output.Length];
+            error = 0;
+            byte[] record = GC.AllocateArray<byte>(output.Length, pinned: true);
             Marshal.Copy(output.Data, record, 0, output.Length);
             return record;
         }
         finally
         {
-            pinnedBlob.Free();
+            pinnedFile.Free();
             pinnedEntropy.Free();
             if (output.Data != 0)
             {

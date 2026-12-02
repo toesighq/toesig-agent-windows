@@ -50,6 +50,16 @@ small log under
 `%LOCALAPPDATA%\Toesig`, held to a few megabytes, which says why it stopped. Both programs are built, and the development build's
 tests start them on the computer that runs them; nothing installs them yet or starts them when someone signs in.
 
+## What it keeps
+
+When a parent completes setup, the school's server gives the agent a secret of its own, its device credential. The agent keeps
+it encrypted with Windows' data protection (DPAPI) for the signed-in user, in `%LOCALAPPDATA%\Toesig\credential`, which
+uninstalling removes, and never writes the secret itself to any file. It is kept for the server and relay it was enrolled with,
+and an agent whose configuration is changed afterwards to name another sends it nowhere. To tell the school's server which
+computer it is, the agent sends the computer's name and a code made from Windows' identifier for this installation of Windows
+and the school's id: the same every time for that school, unrelated for any other school and never the identifier itself. Both
+are built and tested; nothing sends them yet.
+
 ## Building
 
 You need Windows and the .NET SDK named in [`global.json`](global.json) (10.0).
