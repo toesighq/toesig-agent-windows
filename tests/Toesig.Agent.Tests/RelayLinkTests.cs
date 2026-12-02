@@ -65,7 +65,7 @@ internal static class RelayLinkTests
         }
 
         h.Expect(waited, "after each ending the link waits a full-jitter delay, here the highest draw: a second, then two, four and on to a minute, and a minute after that");
-        h.Expect(Settled(said, line => line.Contains("not enrolled", StringComparison.Ordinal), 9), "a computer not enrolled is tried again each time, since the store is read on every run, and sends nothing meanwhile");
+        h.Expect(Eventually.Reaches(() => Snapshot(said).Count(line => line.Contains("not enrolled", StringComparison.Ordinal)), 9), "a computer not enrolled is tried again each time, since the store is read on every run, and sends nothing meanwhile");
         h.Expect(Snapshot(said).Any(line => line.Contains("trying the relay again in 1.0 s", StringComparison.Ordinal)) && Snapshot(said).Any(line => line.Contains("trying the relay again in 60.0 s", StringComparison.Ordinal)), "each retry is logged with its delay");
         h.Expect(!running.IsCompleted, "and the link goes on for as long as it is not stopped");
 
@@ -96,28 +96,35 @@ internal static class RelayLinkTests
         LaunchConfiguration where = Unpinned();
         var store = new CredentialStore(Path.Combine(folder, "failures", "credential"));
 
-        // A connection whose log fails once, so its first run throws.
+        // A connection already running elsewhere, held in its attempt to connect, so that every run the link starts throws.
         var clock = new TestClock();
-        int calls = 0;
-        var connectionSaid = new List<string>();
-        var fragile = new RelayConnection(where, store, Version, line =>
-        {
-            if (Interlocked.Increment(ref calls) == 1)
-            {
-                throw new IOException("a log that failed once");
-            }
-
-            Note(connectionSaid)(line);
-        });
-        var said = new List<string>();
-        var link = new RelayLink(fragile, Note(said), new Backoff(random: () => 1.0), clock);
+        var kept = new CredentialStore(Path.Combine(folder, "failures", "kept"));
+        kept.Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
+        var held = new RelayConnection(where, kept, Version, null, (_, cancel) => new ValueTask<Stream>(Hang(cancel)), clock);
+        using (var holding = new CancellationTokenSource())
         using (var stop = new CancellationTokenSource())
         {
-            Task running = link.RunAsync(stop.Token);
-            h.Expect(clock.AdvanceTo(TimeSpan.FromSeconds(1)) && clock.WaitFor(TimeSpan.FromSeconds(3)), "a run that throws, here because its log failed, is followed by the delay and another run, as any ending is");
-            h.Expect(Snapshot(said).Any(line => line.Contains("failed (IOException)", StringComparison.Ordinal)) && Settled(connectionSaid, line => line.Contains("not enrolled", StringComparison.Ordinal), 1), "said by its kind, and the next run goes ahead");
+            Task<RelayResult> elsewhere = held.RunAsync(holding.Token);
+            var said = new List<string>();
+            Task running = new RelayLink(held, Note(said), new Backoff(random: () => 1.0), clock).RunAsync(stop.Token);
+            h.Expect(clock.AdvanceTo(TimeSpan.FromSeconds(1)) && clock.AdvanceTo(TimeSpan.FromSeconds(3)) && clock.WaitFor(TimeSpan.FromSeconds(7)), "a run that throws, here because the connection is already running elsewhere, is followed by the delay and another run, the delay growing as for any failure");
+            h.Expect(Snapshot(said).Count(line => line.Contains("failed (InvalidOperationException)", StringComparison.Ordinal)) == 3, "each said by its kind");
             stop.Cancel();
             h.Expect(running.Wait(TimeSpan.FromSeconds(5)), "and a stop still ends the link");
+            holding.Cancel();
+            elsewhere.Wait(TimeSpan.FromSeconds(5));
+        }
+
+        // A connection whose log always fails: its runs go on, and so does the link.
+        clock = new TestClock();
+        var mutedSaid = new List<string>();
+        var muted = new RelayLink(new RelayConnection(where, store, Version, _ => throw new IOException("a log that always fails")), Note(mutedSaid), new Backoff(random: () => 1.0), clock);
+        using (var stop = new CancellationTokenSource())
+        {
+            Task running = muted.RunAsync(stop.Token);
+            h.Expect(clock.AdvanceTo(TimeSpan.FromSeconds(1)) && clock.AdvanceTo(TimeSpan.FromSeconds(3)) && !Snapshot(mutedSaid).Any(line => line.Contains("failed", StringComparison.Ordinal)), "a connection whose log fails runs as before, each ending an ordinary one");
+            stop.Cancel();
+            running.Wait(TimeSpan.FromSeconds(5));
         }
 
         // A link whose own log always fails.
@@ -142,7 +149,7 @@ internal static class RelayLinkTests
         var store = new CredentialStore(Path.Combine(folder, "reset", "credential"));
         store.Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
         // The relay acknowledges the first beat, then closes the connection.
-        using var relay = new TestRelay(authority, TestRelay.Greeting("10", "45"), answer: Acknowledge, closeAfter: text => text.Contains("\"type\":\"heartbeat\"", StringComparison.Ordinal));
+        using var relay = new TestRelay(authority, TestRelay.Greeting("10", "45"), answer: TestRelay.Acknowledge, closeAfter: text => text.Contains("\"type\":\"heartbeat\"", StringComparison.Ordinal));
         int closed = new Uri(TestFileServer.Nowhere()).Port;
         int reachable = 0;
         var clock = new TestClock();
@@ -190,44 +197,21 @@ internal static class RelayLinkTests
         running.Wait(TimeSpan.FromSeconds(5));
     }
 
-    private static string? Acknowledge(string text)
-    {
-        const string marker = "\"sequence\":";
-        int at = text.IndexOf(marker, StringComparison.Ordinal);
-        if (!text.Contains("\"type\":\"heartbeat\"", StringComparison.Ordinal) || at < 0)
-        {
-            return null;
-        }
-
-        string sequence = string.Concat(text[(at + marker.Length)..].TakeWhile(char.IsAsciiDigit));
-        return "{\"type\":\"heartbeatAck\",\"sequence\":" + sequence + ",\"lock\":null}";
-    }
-
     private static LaunchConfiguration Pinned(TestAuthority authority, string folder) =>
         LaunchConfiguration.Create("https://" + TestAuthority.Host, "wss://" + TestAuthority.Host + "/ws", _tenant.ToString("D"), [TestAuthority.PinOf(authority.Server)], authority.WriteRoot(folder)).Configuration
         ?? throw new InvalidOperationException("the test's configuration is refused");
 #endif
 
+    // An attempt to connect that never completes until it is cancelled.
+    private static async Task<Stream> Hang(CancellationToken cancel)
+    {
+        await Task.Delay(Timeout.Infinite, cancel);
+        throw new OperationCanceledException(cancel);
+    }
+
     private static LaunchConfiguration Unpinned() =>
         LaunchConfiguration.Create("https://" + TestAuthority.Host, "wss://" + TestAuthority.Host + "/ws", _tenant.ToString("D"), [Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))], null).Configuration
         ?? throw new InvalidOperationException("the test's configuration is refused");
-
-    // Whether as many lines as wanted match, given five seconds of real time for the last run to finish.
-    private static bool Settled(List<string> said, Func<string, bool> match, int count)
-    {
-        var waiting = System.Diagnostics.Stopwatch.StartNew();
-        while (waiting.Elapsed < TimeSpan.FromSeconds(5))
-        {
-            if (Snapshot(said).Count(match) >= count)
-            {
-                return true;
-            }
-
-            Thread.Sleep(10);
-        }
-
-        return false;
-    }
 
     // The log as it stands, read under the lock its writer takes, so a check never races a line being written.
     private static List<string> Snapshot(List<string> said)

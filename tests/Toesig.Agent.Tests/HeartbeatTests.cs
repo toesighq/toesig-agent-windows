@@ -108,7 +108,7 @@ internal static class HeartbeatTests
         store.Save(where, device, RandomNumberGenerator.GetBytes(32));
         var clock = new TestClock();
         // A grace of five minutes, so that silence plays no part here; it is tested below.
-        using var relay = new TestRelay(authority, TestRelay.Greeting("10", "300"), answer: Acknowledge);
+        using var relay = new TestRelay(authority, TestRelay.Greeting("10", "300"), answer: TestRelay.Acknowledge);
         using var stop = new CancellationTokenSource();
         var said = new List<string>();
         var connection = new RelayConnection(where, store, Version, Note(said), relay.Connect, clock);
@@ -157,7 +157,7 @@ internal static class HeartbeatTests
 
         // A connection run again starts its sequence again, with the new greeting's nonce.
         var again = new TestClock();
-        using var second = new TestRelay(authority, TestRelay.Greeting("10", "300", nonce: "qrstuvwxyz9876543210"), answer: Acknowledge);
+        using var second = new TestRelay(authority, TestRelay.Greeting("10", "300", nonce: "qrstuvwxyz9876543210"), answer: TestRelay.Acknowledge);
         using var stopAgain = new CancellationTokenSource();
         var rerun = new RelayConnection(where, store, Version, null, second.Connect, again);
         Task<RelayResult> runningAgain = rerun.RunAsync(stopAgain.Token);
@@ -178,7 +178,7 @@ internal static class HeartbeatTests
         store.Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
 
         var clock = new TestClock();
-        using (var hasty = new TestRelay(authority, TestRelay.Greeting("1", "45"), answer: Acknowledge))
+        using (var hasty = new TestRelay(authority, TestRelay.Greeting("1", "45"), answer: TestRelay.Acknowledge))
         using (var stop = new CancellationTokenSource())
         {
             var said = new List<string>();
@@ -192,7 +192,7 @@ internal static class HeartbeatTests
         }
 
         clock = new TestClock();
-        using (var tardy = new TestRelay(authority, TestRelay.Greeting("4000000000", "45"), answer: Acknowledge))
+        using (var tardy = new TestRelay(authority, TestRelay.Greeting("4000000000", "45"), answer: TestRelay.Acknowledge))
         using (var stop = new CancellationTokenSource())
         {
             var said = new List<string>();
@@ -221,7 +221,7 @@ internal static class HeartbeatTests
         {
             var said = new List<string>();
             Task<RelayResult> running = new RelayConnection(where, store, Version, Note(said), stalling.Connect, clock).RunAsync(limit.Token);
-            h.Expect(Settled(() => stalling.Requests.Count, 1) && clock.WaitFor(TimeSpan.FromSeconds(30)), "the upgrade is asked for, with a deadline thirty seconds from the start");
+            h.Expect(Eventually.Reaches(() => stalling.Requests.Count, 1) && clock.WaitFor(TimeSpan.FromSeconds(30)), "the upgrade is asked for, with a deadline thirty seconds from the start");
             clock.Advance(TimeSpan.FromSeconds(29));
             h.Expect(!running.Wait(TimeSpan.FromMilliseconds(300)), "nothing happens before it");
             clock.Advance(TimeSpan.FromSeconds(1));
@@ -308,7 +308,7 @@ internal static class HeartbeatTests
         // as it would in the ten seconds a real beat leaves it, so what is shown is the agent's rule and not how quickly this computer passes
         // a message on.
         clock = new TestClock();
-        using (var answering = new TestRelay(authority, TestRelay.Greeting("10", "45"), answer: Acknowledge))
+        using (var answering = new TestRelay(authority, TestRelay.Greeting("10", "45"), answer: TestRelay.Acknowledge))
         using (var stop = new CancellationTokenSource())
         {
             var connection = new RelayConnection(where, store, Version, null, answering.Connect, clock);
@@ -325,7 +325,7 @@ internal static class HeartbeatTests
             bool kept = clock.WaitFor(TimeSpan.FromSeconds(45));
             for (int at = 10; at <= 120 && kept; at += 10)
             {
-                kept = clock.AdvanceTo(TimeSpan.FromSeconds(at)) && Kind(answering.Next()) == "heartbeat" && Settled(() => Interlocked.Read(ref acknowledged[0]), at / 10);
+                kept = clock.AdvanceTo(TimeSpan.FromSeconds(at)) && Kind(answering.Next()) == "heartbeat" && Eventually.Reaches(() => Interlocked.Read(ref acknowledged[0]), at / 10);
             }
 
             h.Expect(kept && !running.IsCompleted, "a relay that acknowledges each beat keeps the connection for two minutes and more");
@@ -336,6 +336,74 @@ internal static class HeartbeatTests
         SilentDespite(h, authority, where, store, "a message that fails the schema", text => Kind(text) == "heartbeat" ? "{\"type\":\"heartbeatAck\",\"sequence\":\"one\",\"lock\":null}" : null);
         SilentDespite(h, authority, where, store, "a kind of message this agent does not know", text => Kind(text) == "heartbeat" ? "{\"type\":\"somethingNewer\"}" : null);
         SilentDespite(h, authority, where, store, "an acknowledgement of a beat it was never sent", text => Kind(text) == "heartbeat" ? "{\"type\":\"heartbeatAck\",\"sequence\":999,\"lock\":null}" : null);
+
+        // A relay that answers every beat with the acknowledgement of the first: one acknowledgement counts once.
+        clock = new TestClock();
+        using (var stuck = new TestRelay(authority, TestRelay.Greeting("10", "45"), answer: text => Kind(text) == "heartbeat" ? "{\"type\":\"heartbeatAck\",\"sequence\":1,\"lock\":null}" : null, holdAfterClose: true))
+        using (var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+        {
+            var connection = new RelayConnection(where, store, Version, null, stuck.Connect, clock);
+            long[] heard = [0];
+            connection.Received += message =>
+            {
+                if (message.Type == "heartbeatAck")
+                {
+                    Interlocked.Increment(ref heard[0]);
+                }
+            };
+            Task<RelayResult> running = connection.RunAsync(limit.Token);
+            stuck.Next();
+            bool repeated = clock.WaitFor(TimeSpan.FromSeconds(45)) && clock.AdvanceTo(TimeSpan.FromSeconds(10)) && Kind(stuck.Next()) == "heartbeat" && Eventually.Reaches(() => Interlocked.Read(ref heard[0]), 1);
+            for (int at = 20; at <= 40 && repeated; at += 10)
+            {
+                repeated = clock.AdvanceTo(TimeSpan.FromSeconds(at)) && Kind(stuck.Next()) == "heartbeat" && Eventually.Reaches(() => Interlocked.Read(ref heard[0]), at / 10);
+            }
+
+            // The watch wakes at forty-five, finds the one acknowledgement that counted at ten, and sets its limit from it.
+            repeated = repeated && clock.AdvanceTo(TimeSpan.FromSeconds(45)) && clock.WaitFor(TimeSpan.FromSeconds(55)) && clock.AdvanceTo(TimeSpan.FromSeconds(50)) && Kind(stuck.Next()) == "heartbeat";
+            h.Expect(repeated && clock.AdvanceTo(TimeSpan.FromSeconds(55)) && Wait(running) is { End: RelayEnd.Silent, Answered: true }, "a relay that answers every beat with the acknowledgement of the first counts it once: the connection is taken as silent a grace after that first acknowledgement, at fifty-five seconds");
+        }
+
+        // One connection run three times: each run counts its silence from its own greeting, and what an earlier run was acknowledged
+        // carries nothing over, neither the answer nor the sequences acknowledged.
+        clock = new TestClock();
+        int quiet = 0;
+        using (var acknowledging = new TestRelay(authority, TestRelay.Greeting("10", "45"), answer: TestRelay.Acknowledge))
+        using (var silent = new TestRelay(authority, TestRelay.Greeting("10", "45"), holdAfterClose: true))
+        using (var firstStop = new CancellationTokenSource())
+        using (var thirdStop = new CancellationTokenSource())
+        using (var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+        {
+            var connection = new RelayConnection(where, store, Version, null, (context, cancel) =>
+                Volatile.Read(ref quiet) == 1 ? silent.Connect(context, cancel) : acknowledging.Connect(context, cancel), clock);
+            long[] heard = [0];
+            connection.Received += message =>
+            {
+                if (message.Type == "heartbeatAck")
+                {
+                    Interlocked.Increment(ref heard[0]);
+                }
+            };
+
+            Task<RelayResult> first = connection.RunAsync(firstStop.Token);
+            acknowledging.Next();
+            bool answered = clock.WaitFor(TimeSpan.FromSeconds(45)) && clock.AdvanceTo(TimeSpan.FromSeconds(10)) && Kind(acknowledging.Next()) == "heartbeat" && Eventually.Reaches(() => Interlocked.Read(ref heard[0]), 1);
+            firstStop.Cancel();
+            answered = answered && Wait(first) is { End: RelayEnd.Stopped, Answered: true };
+
+            clock.Advance(TimeSpan.FromSeconds(90));
+            Volatile.Write(ref quiet, 1);
+            Task<RelayResult> second = connection.RunAsync(limit.Token);
+            silent.Next();
+            h.Expect(answered && clock.WaitFor(TimeSpan.FromSeconds(145)) && clock.AdvanceTo(TimeSpan.FromSeconds(145)) && Wait(second) is { End: RelayEnd.Silent, Answered: false }, "a connection run again counts its silence from its own greeting, a hundred seconds in, and its first run's acknowledgement carries nothing over");
+
+            Volatile.Write(ref quiet, 0);
+            Task<RelayResult> third = connection.RunAsync(thirdStop.Token);
+            acknowledging.Next();
+            bool again = clock.WaitFor(TimeSpan.FromSeconds(190)) && clock.AdvanceTo(TimeSpan.FromSeconds(155)) && Kind(acknowledging.Next()) == "heartbeat" && Eventually.Reaches(() => Interlocked.Read(ref heard[0]), 2);
+            thirdStop.Cancel();
+            h.Expect(again && Wait(third) is { End: RelayEnd.Stopped, Answered: true }, "and a third run's first beat, acknowledged as the first run's was, counts as an answer: the sequences an earlier run had acknowledged are its own");
+        }
     }
 
     // Only an acknowledgement of a beat the agent sent shows the relay took it: a relay that answers each beat with anything else is taken
@@ -365,7 +433,7 @@ internal static class HeartbeatTests
         var store = new CredentialStore(Path.Combine(folder, "stopping", "credential"));
         store.Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
         var clock = new TestClock();
-        using var relay = new TestRelay(authority, TestRelay.Greeting("10", "45"), answer: Acknowledge);
+        using var relay = new TestRelay(authority, TestRelay.Greeting("10", "45"), answer: TestRelay.Acknowledge);
         using var stop = new CancellationTokenSource();
         Task<RelayResult> running = new RelayConnection(where, store, Version, null, relay.Connect, clock).RunAsync(stop.Token);
         relay.Next();
@@ -386,7 +454,7 @@ internal static class HeartbeatTests
         var store = new CredentialStore(Path.Combine(folder, "checked", "credential"));
         store.Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
         var clock = new TestClock();
-        using var relay = new TestRelay(authority, TestRelay.Greeting("10", "300"), answer: Acknowledge);
+        using var relay = new TestRelay(authority, TestRelay.Greeting("10", "300"), answer: TestRelay.Acknowledge);
         using var stop = new CancellationTokenSource();
         var said = new List<string>();
         var connection = new RelayConnection(where, store, Version, Note(said), relay.Connect, clock) { FirstSequence = int.MaxValue };
@@ -394,15 +462,12 @@ internal static class HeartbeatTests
         relay.Next();
         Func<long> refusals = () => Snapshot(said).Count(line => line.Contains("beat does not meet the schema", StringComparison.Ordinal));
         h.Expect(clock.AdvanceTo(TimeSpan.FromSeconds(10)) && Sequence(relay.Next()) == int.MaxValue, "a beat at the schema's ceiling for the sequence is sent");
-        h.Expect(clock.AdvanceTo(TimeSpan.FromSeconds(20)) && relay.Next(TimeSpan.FromMilliseconds(300)) is null && Settled(refusals, 1), "the next, past it, fails the agent's own check and is not sent, the count never wrapping to a number the relay has seen, and it is said");
+        h.Expect(clock.AdvanceTo(TimeSpan.FromSeconds(20)) && relay.Next(TimeSpan.FromMilliseconds(300)) is null && Eventually.Reaches(refusals, 1), "the next, past it, fails the agent's own check and is not sent, the count never wrapping to a number the relay has seen, and it is said");
         h.Expect(clock.AdvanceTo(TimeSpan.FromSeconds(30)) && relay.Next(TimeSpan.FromMilliseconds(300)) is null, "nor is any after it");
         h.Expect(refusals() == 1, "which is said once");
         stop.Cancel();
         Wait(running);
     }
-
-    private static string? Acknowledge(string text) =>
-        Kind(text) == "heartbeat" ? "{\"type\":\"heartbeatAck\",\"sequence\":" + Sequence(text) + ",\"lock\":null}" : null;
 
     private static string? Kind(string? text)
     {
@@ -433,23 +498,6 @@ internal static class HeartbeatTests
 
     private static string? Field(JsonElement root, string name) =>
         root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-
-    // Whether a count reaches what is wanted within five seconds of real time.
-    private static bool Settled(Func<long> count, long wanted)
-    {
-        var waiting = System.Diagnostics.Stopwatch.StartNew();
-        while (count() < wanted)
-        {
-            if (waiting.Elapsed > TimeSpan.FromSeconds(5))
-            {
-                return false;
-            }
-
-            Thread.Sleep(2);
-        }
-
-        return true;
-    }
 
     // The log as it stands, read under the lock its writer takes, so a check never races a line being written.
     private static List<string> Snapshot(List<string> said)

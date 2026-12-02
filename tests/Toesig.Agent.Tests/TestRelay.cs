@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Net.WebSockets;
 using System.Runtime.Versioning;
 using System.Text;
+using System.Text.Json;
 
 namespace Toesig.Agent.Tests;
 
@@ -101,6 +102,24 @@ internal sealed class TestRelay : IDisposable
     public static string Greeting(string heartbeatSeconds, string graceSeconds, string nonce = "abcdefghijklmnop0123") =>
         "{\"type\":\"serverHello\",\"protocolVersion\":\"1.16\",\"nonce\":\"" + nonce + "\",\"serverTime\":\"2026-12-02T10:00:00Z\","
         + "\"heartbeatSeconds\":" + heartbeatSeconds + ",\"graceSeconds\":" + graceSeconds + ",\"updateAvailable\":false}";
+
+    /// <summary>The relay's answer to a beat, as the real relay gives it once it has recorded presence: its acknowledgement, naming the beat.</summary>
+    public static string? Acknowledge(string text)
+    {
+        try
+        {
+            using JsonDocument message = JsonDocument.Parse(text);
+            JsonElement root = message.RootElement;
+            return root.ValueKind == JsonValueKind.Object && root.TryGetProperty("type", out JsonElement type) && type.ValueKind == JsonValueKind.String
+                && type.GetString() == "heartbeat" && root.TryGetProperty("sequence", out JsonElement sequence) && sequence.TryGetInt64(out long number)
+                ? "{\"type\":\"heartbeatAck\",\"sequence\":" + number.ToString(System.Globalization.CultureInfo.InvariantCulture) + ",\"lock\":null}"
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 
     private static Task Send(WebSocket socket, string text) =>
         socket.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, endOfMessage: true, CancellationToken.None);

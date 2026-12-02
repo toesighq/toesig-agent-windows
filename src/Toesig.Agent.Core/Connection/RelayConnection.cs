@@ -98,11 +98,13 @@ public sealed class RelayConnection
     private volatile object? _greeting;
 
     // The run's timings, once greeted; when the relay last acknowledged a beat (the greeting until the first), on the time provider's
-    // clock; whether it has acknowledged one; and the sequence of the last beat put on the wire, which an acknowledgement must not pass.
+    // clock; whether it has acknowledged one; the sequence of the last beat put on the wire, which an acknowledgement must not pass;
+    // and the highest it has acknowledged, which the next must pass, so one acknowledgement counts once.
     private volatile RelayTimings? _timings;
     private long _lastAnswered;
     private volatile bool _answered;
     private long _lastSent;
+    private long _lastAcknowledged;
 
     // Why the run gave the relay up, once it has (ADR-0080 decisions 3 and 4); what wakes the watch when the greeting comes, so the
     // silence limit takes over at once; the run's beat, once it beats; and whether a beat of the agent's own that failed the schema has
@@ -196,6 +198,7 @@ public sealed class RelayConnection
         _timings = null;
         _answered = false;
         Volatile.Write(ref _lastSent, 0);
+        _lastAcknowledged = 0;
         _gaveUp = null;
         _beating = null;
         _beatSaid = false;
@@ -211,7 +214,7 @@ public sealed class RelayConnection
         try
         {
             using ClientWebSocket socket = NewSocket(secret);
-            using var invoker = new HttpMessageInvoker(AgentConnections.Handler(_where, _log, _connect));
+            using var invoker = new HttpMessageInvoker(AgentConnections.Handler(_where, Say, _connect));
             if (await ConnectAsync(socket, invoker, cancel).ConfigureAwait(false) is { } failed)
             {
                 return failed;
@@ -237,7 +240,7 @@ public sealed class RelayConnection
             CredentialState.WillNotOpen => RelayEnd.CredentialWillNotOpen,
             _ => RelayEnd.CredentialUnreadable,
         };
-        _log?.Invoke(end switch
+        Say(end switch
         {
             RelayEnd.NotEnrolled => "no connection to the relay: this computer is not enrolled",
             RelayEnd.CredentialUnreadable => "no connection to the relay: the credential could not be read just now, so the agent tries again later",
@@ -263,7 +266,7 @@ public sealed class RelayConnection
         }
         catch (Exception error) when (upgrade.IsCancellationRequested && error is OperationCanceledException or WebSocketException or HttpRequestException)
         {
-            _log?.Invoke($"the relay did not answer the connection within {Number(RelayTimings.UpgradeDeadline.TotalSeconds)} s");
+            Say($"the relay did not answer the connection within {Number(RelayTimings.UpgradeDeadline.TotalSeconds)} s");
             return new RelayResult(RelayEnd.Unreachable);
         }
         catch (Exception error) when (error is WebSocketException or HttpRequestException or InvalidOperationException)
@@ -271,23 +274,23 @@ public sealed class RelayConnection
             int status = (int)socket.HttpStatusCode;
             if (status is >= 300 and < 400)
             {
-                _log?.Invoke($"the relay answered the connection with a redirect ({status}), which is never followed");
+                Say($"the relay answered the connection with a redirect ({status}), which is never followed");
                 return new RelayResult(RelayEnd.Redirected, UpgradeStatus: status);
             }
 
             if (status != 0)
             {
-                _log?.Invoke($"the relay refused the connection ({status})");
+                Say($"the relay refused the connection ({status})");
                 return new RelayResult(RelayEnd.Refused, UpgradeStatus: status);
             }
 
             if (Found<AuthenticationException>(error))
             {
-                _log?.Invoke("the connection to the relay was refused because the relay could not be trusted");
+                Say("the connection to the relay was refused because the relay could not be trusted");
                 return new RelayResult(RelayEnd.CertificateRefused);
             }
 
-            _log?.Invoke($"the relay could not be reached ({error.GetType().Name})");
+            Say($"the relay could not be reached ({error.GetType().Name})");
             return new RelayResult(RelayEnd.Unreachable);
         }
     }
@@ -322,16 +325,9 @@ public sealed class RelayConnection
             await stopping.DisposeAsync().ConfigureAwait(false);
             await ending.CancelAsync().ConfigureAwait(false);
             await abandon.CancelAsync().ConfigureAwait(false);
-            await watching.ConfigureAwait(false);
-            if (_beating is { } beating)
-            {
-                await beating.ConfigureAwait(false);
-            }
-
-            if (stopClose is not null)
-            {
-                await stopClose.ConfigureAwait(false);
-            }
+            await Quietly(watching, "watch").ConfigureAwait(false);
+            await Quietly(_beating, "beat").ConfigureAwait(false);
+            await Quietly(stopClose, "close").ConfigureAwait(false);
 
             _greetedWake = null;
             Summarise();
@@ -372,14 +368,14 @@ public sealed class RelayConnection
 
                         int? status = (int?)socket.CloseStatus;
                         string? reason = Plain(socket.CloseStatusDescription);
-                        _log?.Invoke($"the relay closed the connection ({status?.ToString(CultureInfo.InvariantCulture) ?? "no status"}{(string.IsNullOrEmpty(reason) ? "" : ": " + reason)})");
+                        Say($"the relay closed the connection ({status?.ToString(CultureInfo.InvariantCulture) ?? "no status"}{(string.IsNullOrEmpty(reason) ? "" : ": " + reason)})");
                         await CloseAsync(socket, sending, WebSocketCloseStatus.NormalClosure, null).ConfigureAwait(false);
                         return new RelayResult(RelayEnd.Closed, status, reason);
                     }
 
                     if (message.Length + received.Count > InboundMessages.MaximumBytes)
                     {
-                        _log?.Invoke($"the relay sent a message larger than the {InboundMessages.MaximumBytes} bytes the agent takes, so the connection was closed");
+                        Say($"the relay sent a message larger than the {InboundMessages.MaximumBytes} bytes the agent takes, so the connection was closed");
                         await CloseAsync(socket, sending, WebSocketCloseStatus.MessageTooBig, null).ConfigureAwait(false);
                         await DrainAsync(socket, chunk).ConfigureAwait(false);
                         return new RelayResult(RelayEnd.MessageTooLarge);
@@ -420,7 +416,7 @@ public sealed class RelayConnection
                 return new RelayResult(gaveUp);
             }
 
-            _log?.Invoke($"the connection to the relay broke ({error.GetType().Name})");
+            Say($"the connection to the relay broke ({error.GetType().Name})");
             return new RelayResult(RelayEnd.Unreachable);
         }
     }
@@ -435,8 +431,9 @@ public sealed class RelayConnection
         CancellationToken ending)
     {
         // An acknowledgement of a beat this connection sent is what shows the relay has recorded presence (ADR-0080 decisions 4 and 5).
-        if (_greeted && result is AcceptedMessage { Schema: "HeartbeatAck" } acknowledgement && Acknowledges(acknowledgement.Body))
+        if (_greeted && result is AcceptedMessage { Schema: "HeartbeatAck" } acknowledgement && Acknowledged(acknowledgement.Body) is { } number)
         {
+            _lastAcknowledged = number;
             Volatile.Write(ref _lastAnswered, _time.GetTimestamp());
             _answered = true;
         }
@@ -447,7 +444,7 @@ public sealed class RelayConnection
                 // A second greeting on one connection is ignored: answering it would restart the connection's timers on demand (W4).
                 if (!_secondGreetingSaid)
                 {
-                    _log?.Invoke("the relay greeted this connection a second time, which is ignored");
+                    Say("the relay greeted this connection a second time, which is ignored");
                     _secondGreetingSaid = true;
                 }
 
@@ -456,7 +453,7 @@ public sealed class RelayConnection
                 byte[] hello = AgentHello.Build(_where.Tenant, device, _agentVersion);
                 if (AgentHello.Problem(hello) is { } problem)
                 {
-                    _log?.Invoke($"the agent's own hello does not meet the schema ({problem}), so it was not sent");
+                    Say($"the agent's own hello does not meet the schema ({problem}), so it was not sent");
                     break;
                 }
 
@@ -496,10 +493,11 @@ public sealed class RelayConnection
         }
     }
 
-    // Whether an acknowledgement names a beat this connection has put on the wire: one naming any other is not an answer to the agent.
-    private bool Acknowledges(JsonElement acknowledgement) =>
+    // The beat an acknowledgement answers, when it names one this connection has put on the wire and none acknowledged before it: one
+    // naming any other, or repeating one, is not an answer to the agent.
+    private long? Acknowledged(JsonElement acknowledgement) =>
         acknowledgement.TryGetProperty("sequence", out JsonElement sequence) && sequence.TryGetInt64(out long number)
-        && number >= FirstSequence && number <= Volatile.Read(ref _lastSent);
+        && number >= FirstSequence && number > _lastAcknowledged && number <= Volatile.Read(ref _lastSent) ? number : null;
 
     // A beat at the interval, the first an interval after the hello, each due an interval after the one before was due, so the beats
     // do not drift; one sent a whole interval or more late starts the cadence again from itself, so a computer that slept makes up
@@ -537,7 +535,7 @@ public sealed class RelayConnection
                     if (!_beatSaid)
                     {
                         _beatSaid = true;
-                        _log?.Invoke($"the agent's own beat does not meet the schema ({problem}), so it was not sent");
+                        Say($"the agent's own beat does not meet the schema ({problem}), so it was not sent");
                     }
                 }
                 else if (!await SendIfOpenAsync(socket, beat, sending, () => Volatile.Write(ref _lastSent, number), stop, abandon).ConfigureAwait(false))
@@ -604,7 +602,7 @@ public sealed class RelayConnection
                 if (left <= TimeSpan.Zero)
                 {
                     _gaveUp = timings is null ? RelayEnd.NotGreeted : RelayEnd.Silent;
-                    _log?.Invoke(timings is null
+                    Say(timings is null
                         ? $"the relay did not greet the connection within {Number(RelayTimings.GreetingDeadline.TotalSeconds)} s, so it was closed"
                         : $"the relay acknowledged no beat for {Number(timings.Silence.TotalSeconds)} s, so the connection was taken as dead and closed");
                     await CloseAsync(socket, sending, WebSocketCloseStatus.NormalClosure, timings is null ? "no greeting" : "silent").ConfigureAwait(false);
@@ -641,12 +639,12 @@ public sealed class RelayConnection
     {
         if (timings.BeatAdjusted)
         {
-            _log?.Invoke($"the relay asked for a beat every {Number(timings.AskedBeat)} s, so the agent beats every {Number(timings.Beat.TotalSeconds)} s, the nearest it takes");
+            Say($"the relay asked for a beat every {Number(timings.AskedBeat)} s, so the agent beats every {Number(timings.Beat.TotalSeconds)} s, the nearest it takes");
         }
 
         if (timings.SilenceAdjusted)
         {
-            _log?.Invoke($"the relay named a grace of {Number(timings.AskedGrace)} s, so the agent takes it as silent after {Number(timings.Silence.TotalSeconds)} s, the nearest it takes");
+            Say($"the relay named a grace of {Number(timings.AskedGrace)} s, so the agent takes it as silent after {Number(timings.Silence.TotalSeconds)} s, the nearest it takes");
         }
     }
 
@@ -656,11 +654,43 @@ public sealed class RelayConnection
 
     private static string Number(double value) => value.ToString("G", CultureInfo.InvariantCulture);
 
+    // The connection's own lines: a log that fails takes nothing with it, least of all the run's machinery.
+    private void Say(string line)
+    {
+        try
+        {
+            _log?.Invoke(line);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            // Nowhere left to say it.
+        }
+    }
+
+    // What the run started is waited for at its end, each apart, and a fault in it, which would be the agent's own, is said by its kind
+    // rather than left to cut the rest of the run's end short.
+    private async Task Quietly(Task? task, string what)
+    {
+        if (task is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await task.ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            Say($"the connection's {what} failed ({error.GetType().Name})");
+        }
+    }
+
     private void Once(ref int count, string line)
     {
         if (++count == 1)
         {
-            _log?.Invoke(line);
+            Say(line);
         }
     }
 
@@ -677,7 +707,7 @@ public sealed class RelayConnection
         {
             if (count > 1)
             {
-                _log?.Invoke($"and {count - 1} more {what}");
+                Say($"and {count - 1} more {what}");
             }
         }
     }
