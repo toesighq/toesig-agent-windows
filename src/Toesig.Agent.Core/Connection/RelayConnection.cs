@@ -5,6 +5,7 @@ using System.Net.WebSockets;
 using System.Runtime.Versioning;
 using System.Security.Authentication;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Toesig.Agent.Core.Configuration;
 using Toesig.Agent.Core.Enrolment;
 using Toesig.Agent.Core.Protocol;
@@ -45,7 +46,7 @@ public enum RelayEnd
     /// <summary>The relay sent a message larger than any the agent takes, so the agent closed the connection.</summary>
     MessageTooLarge,
 
-    /// <summary>The caller stopped the connection.</summary>
+    /// <summary>The caller stopped the connection, and the relay was sent a close.</summary>
     Stopped,
 }
 
@@ -57,18 +58,27 @@ public sealed record RelayResult(RelayEnd End, int? CloseStatus = null, string? 
 /// this configuration, so a repointed configuration sends nothing (W35-S3-AC5). With one, the relay's address is opened through the
 /// agent's one handler (decision 1), the credential as a bearer token. The relay greets first; the agent answers with its hello,
 /// checked against the schema copy before it is sent, and a second greeting on one connection is ignored. Every message is checked
-/// against the schema copy before anything acts on it (ADR-0077); those that pass, after the greeting, go to <see cref="Received"/>.
-/// Heartbeats, resuming and reconnecting are W35-S4's.
+/// against the schema copy before anything acts on it (ADR-0077); those that pass, after the greeting, go to <see cref="Received"/>,
+/// and a handler that fails is logged and the connection goes on. One run at a time; each starts afresh. Stopping sends the relay a
+/// close. Heartbeats, resuming and reconnecting are W35-S4's.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class RelayConnection
 {
+    // How long a stopped connection waits for the relay to answer its close before giving up on it.
+    private static readonly TimeSpan _closeWait = TimeSpan.FromSeconds(5);
+
     private readonly LaunchConfiguration _where;
     private readonly CredentialStore _store;
     private readonly string _agentVersion;
     private readonly Action<string>? _log;
     private readonly Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? _connect;
     private bool _secondGreetingSaid;
+
+    // What each run did not act on, by kind: the first of each is logged, the rest counted, so a relay cannot flood the log.
+    private int _binary;
+    private int _refused;
+    private int _early;
 
     public RelayConnection(LaunchConfiguration where, CredentialStore store, string agentVersion, Action<string>? log = null)
         : this(where, store, agentVersion, log, connect: null)
@@ -92,8 +102,11 @@ public sealed class RelayConnection
     /// <summary>The check every message from the relay passes through, with its counts of refused and unknown messages.</summary>
     public InboundMessages Inbound { get; } = InboundMessages.ForThisAgent();
 
-    /// <summary>Whether the relay greeted this connection and the agent answered it.</summary>
+    /// <summary>Whether the relay greeted the current run's connection and the agent answered it.</summary>
     public bool Greeted { get; private set; }
+
+    /// <summary>The relay's greeting on the current run's connection, as the schema took it: W35-S4 needs its timings.</summary>
+    public JsonElement? Greeting { get; private set; }
 
     /// <summary>Each message the relay sent after its greeting that passed the schema and is one the agent acts on.</summary>
     public event Action<AcceptedMessage>? Received;
@@ -101,6 +114,12 @@ public sealed class RelayConnection
     /// <summary>Connects, answers the relay's greeting and reads until the connection ends. Never throws for what the relay or the network does.</summary>
     public async Task<RelayResult> RunAsync(CancellationToken cancel = default)
     {
+        // Each run starts afresh: nothing a previous connection saw is carried into this one.
+        Greeted = false;
+        Greeting = null;
+        _secondGreetingSaid = false;
+        _binary = _refused = _early = 0;
+
         CredentialState state = _store.Load(_where, out Guid device, out byte[]? secret);
         if (state != CredentialState.Kept)
         {
@@ -118,7 +137,9 @@ public sealed class RelayConnection
                 return failed;
             }
 
-            return await ReadAsync(socket, device, cancel).ConfigureAwait(false);
+            // One send at a time, as the socket allows: the hello now, a stop's close, and W35-S4's heartbeats later.
+            using var sending = new SemaphoreSlim(1, 1);
+            return await ReadAsync(socket, device, sending, cancel).ConfigureAwait(false);
         }
         finally
         {
@@ -155,7 +176,7 @@ public sealed class RelayConnection
         {
             return new RelayResult(RelayEnd.Stopped);
         }
-        catch (Exception error) when (error is WebSocketException or HttpRequestException)
+        catch (Exception error) when (error is WebSocketException or HttpRequestException or InvalidOperationException)
         {
             int status = (int)socket.HttpStatusCode;
             if (status is >= 300 and < 400)
@@ -181,9 +202,30 @@ public sealed class RelayConnection
         }
     }
 
-    private async Task<RelayResult> ReadAsync(ClientWebSocket socket, Guid device, CancellationToken cancel)
+    private async Task<RelayResult> ReadAsync(ClientWebSocket socket, Guid device, SemaphoreSlim sending, CancellationToken cancel)
     {
+        // A read is never cancelled by the stop itself, which would abort the socket: the stop sends the relay a close, and the read
+        // ends with the relay's answer, or is given up on after a few seconds if none comes.
+        using var abandon = new CancellationTokenSource();
+        using CancellationTokenRegistration stopping = cancel.Register(() =>
+        {
+            _ = CloseAsync(socket, sending, WebSocketCloseStatus.NormalClosure, "stopped");
+            abandon.CancelAfter(_closeWait);
+        });
+
         byte[] chunk = new byte[16 * 1024];
+        try
+        {
+            return await ReadUntilEndAsync(socket, device, sending, chunk, cancel, abandon.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            Summarise();
+        }
+    }
+
+    private async Task<RelayResult> ReadUntilEndAsync(ClientWebSocket socket, Guid device, SemaphoreSlim sending, byte[] chunk, CancellationToken cancel, CancellationToken abandon)
+    {
         try
         {
             while (true)
@@ -192,20 +234,26 @@ public sealed class RelayConnection
                 WebSocketReceiveResult received;
                 do
                 {
-                    received = await socket.ReceiveAsync(chunk, cancel).ConfigureAwait(false);
+                    received = await socket.ReceiveAsync(chunk, abandon).ConfigureAwait(false);
                     if (received.MessageType == WebSocketMessageType.Close)
                     {
+                        if (cancel.IsCancellationRequested)
+                        {
+                            return new RelayResult(RelayEnd.Stopped);
+                        }
+
                         int? status = (int?)socket.CloseStatus;
-                        string? reason = socket.CloseStatusDescription;
+                        string? reason = Plain(socket.CloseStatusDescription);
                         _log?.Invoke($"the relay closed the connection ({status?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "no status"}{(string.IsNullOrEmpty(reason) ? "" : ": " + reason)})");
-                        await CloseQuietly(socket, WebSocketCloseStatus.NormalClosure).ConfigureAwait(false);
+                        await CloseAsync(socket, sending, WebSocketCloseStatus.NormalClosure, null).ConfigureAwait(false);
                         return new RelayResult(RelayEnd.Closed, status, reason);
                     }
 
                     if (message.Length + received.Count > InboundMessages.MaximumBytes)
                     {
                         _log?.Invoke($"the relay sent a message larger than the {InboundMessages.MaximumBytes} bytes the agent takes, so the connection was closed");
-                        await CloseQuietly(socket, WebSocketCloseStatus.MessageTooBig).ConfigureAwait(false);
+                        await CloseAsync(socket, sending, WebSocketCloseStatus.MessageTooBig, null).ConfigureAwait(false);
+                        await DrainAsync(socket, chunk).ConfigureAwait(false);
                         return new RelayResult(RelayEnd.MessageTooLarge);
                     }
 
@@ -215,26 +263,31 @@ public sealed class RelayConnection
 
                 if (received.MessageType != WebSocketMessageType.Text)
                 {
-                    _log?.Invoke("the relay sent a binary message, which it never sends the agent; it was not acted on");
+                    Once(ref _binary, "the relay sent a binary message, which it never sends the agent; it was not acted on");
                     continue;
                 }
 
-                await Handle(socket, device, Inbound.Accept(message.ToArray()), cancel).ConfigureAwait(false);
+                await Handle(socket, device, sending, Inbound.Accept(message.ToArray()), abandon).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
-            await CloseQuietly(socket, WebSocketCloseStatus.NormalClosure).ConfigureAwait(false);
+            // The relay never answered the stop's close in time.
             return new RelayResult(RelayEnd.Stopped);
         }
-        catch (Exception error) when (error is WebSocketException or IOException)
+        catch (Exception error) when (error is WebSocketException or IOException or ObjectDisposedException or InvalidOperationException)
         {
+            if (cancel.IsCancellationRequested)
+            {
+                return new RelayResult(RelayEnd.Stopped);
+            }
+
             _log?.Invoke($"the connection to the relay broke ({error.GetType().Name})");
             return new RelayResult(RelayEnd.Unreachable);
         }
     }
 
-    private async Task Handle(ClientWebSocket socket, Guid device, InboundResult result, CancellationToken cancel)
+    private async Task Handle(ClientWebSocket socket, Guid device, SemaphoreSlim sending, InboundResult result, CancellationToken abandon)
     {
         switch (result)
         {
@@ -247,7 +300,7 @@ public sealed class RelayConnection
                 }
 
                 break;
-            case AcceptedMessage { Schema: "ServerHello" }:
+            case AcceptedMessage { Schema: "ServerHello" } greeting:
                 byte[] hello = AgentHello.Build(_where.Tenant, device, _agentVersion);
                 if (AgentHello.Problem(hello) is { } problem)
                 {
@@ -255,17 +308,27 @@ public sealed class RelayConnection
                     break;
                 }
 
-                await socket.SendAsync(hello, WebSocketMessageType.Text, endOfMessage: true, cancel).ConfigureAwait(false);
+                await sending.WaitAsync(abandon).ConfigureAwait(false);
+                try
+                {
+                    await socket.SendAsync(hello, WebSocketMessageType.Text, endOfMessage: true, abandon).ConfigureAwait(false);
+                }
+                finally
+                {
+                    sending.Release();
+                }
+
                 Greeted = true;
+                Greeting = greeting.Body;
                 break;
             case AcceptedMessage accepted when Greeted:
-                Received?.Invoke(accepted);
+                Hand(accepted);
                 break;
             case AcceptedMessage accepted:
-                _log?.Invoke($"the relay sent {accepted.Type} before its greeting; it was not acted on");
+                Once(ref _early, $"the relay sent {accepted.Type} before its greeting; it was not acted on");
                 break;
             case RefusedMessage refused:
-                _log?.Invoke($"the relay sent {refused.Reason}; it was refused and not acted on");
+                Once(ref _refused, $"the relay sent {refused.Reason}; it was refused and not acted on");
                 break;
             default:
                 // A kind of message this agent does not know, from a newer relay: ignored and counted (ADR-0012).
@@ -273,21 +336,88 @@ public sealed class RelayConnection
         }
     }
 
-    private static async Task CloseQuietly(ClientWebSocket socket, WebSocketCloseStatus status)
+    private void Once(ref int count, string line)
+    {
+        if (++count == 1)
+        {
+            _log?.Invoke(line);
+        }
+    }
+
+    // One line for the rest of each kind a run did not act on, when the connection ends.
+    private void Summarise()
+    {
+        foreach ((int count, string kind) in new[] { (_binary, "binary"), (_refused, "refused"), (_early, "early") })
+        {
+            if (count > 1)
+            {
+                _log?.Invoke($"and {count - 1} more {kind} messages from the relay, none of them acted on");
+            }
+        }
+    }
+
+    // A handler that fails is the agent's own fault, never the relay's: logged by its kind, and the connection goes on.
+    private void Hand(AcceptedMessage accepted)
     {
         try
         {
-            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+            Received?.Invoke(accepted);
+        }
+        catch (Exception error)
+        {
+            _log?.Invoke($"the agent's handler for {accepted.Type} failed ({error.GetType().Name}); the connection goes on");
+        }
+    }
+
+    // After the agent's own close, what the relay is still sending is read and dropped until it answers the close, a few seconds at
+    // most, so the relay can finish and hear why rather than have the connection cut under it.
+    private static async Task DrainAsync(ClientWebSocket socket, byte[] chunk)
+    {
+        using var limit = new CancellationTokenSource(_closeWait);
+        try
+        {
+            while (socket.State == WebSocketState.CloseSent)
             {
-                await socket.CloseOutputAsync(status, null, limit.Token).ConfigureAwait(false);
+                if ((await socket.ReceiveAsync(chunk, limit.Token).ConfigureAwait(false)).MessageType == WebSocketMessageType.Close)
+                {
+                    return;
+                }
             }
         }
         catch (Exception error) when (error is WebSocketException or IOException or OperationCanceledException or ObjectDisposedException)
         {
+            // The relay never answered, or went: the connection is ending either way.
+        }
+    }
+
+    // A close sent once the socket can still send; a socket that cannot is ending anyway.
+    private static async Task CloseAsync(ClientWebSocket socket, SemaphoreSlim sending, WebSocketCloseStatus status, string? reason)
+    {
+        try
+        {
+            using var limit = new CancellationTokenSource(_closeWait);
+            await sending.WaitAsync(limit.Token).ConfigureAwait(false);
+            try
+            {
+                if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                {
+                    await socket.CloseOutputAsync(status, reason, limit.Token).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                sending.Release();
+            }
+        }
+        catch (Exception error) when (error is WebSocketException or IOException or OperationCanceledException or ObjectDisposedException or InvalidOperationException)
+        {
             // The connection is ending either way.
         }
     }
+
+    // The relay's own words, as plain text: its control characters replaced, so a reason can put nothing but text in a log line.
+    private static string? Plain(string? text) =>
+        text is null ? null : string.Concat(text.Take(123).Select(c => char.IsControl(c) ? '?' : c));
 
     private static bool Found<T>(Exception error)
         where T : Exception

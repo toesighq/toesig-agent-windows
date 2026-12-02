@@ -19,15 +19,17 @@ namespace Toesig.Agent.Tests;
 /// a configuration whose relay or server was repointed after enrolment, send nothing at all (W35-S3-AC5's half that the store could
 /// not show). With one, the upgrade carries the credential as a bearer token to the relay's address; the relay greets first and the
 /// agent answers with a hello that meets the schema copy, naming the tenant and the device the store kept; a second greeting is
-/// ignored; a greeting that fails the schema is refused and never answered; an unknown kind of message is ignored and counted; and
-/// what passes after the greeting reaches the agent's handlers. A redirect or a refusal of the upgrade is never followed, and the log
-/// never holds the credential. The live half, against the dev stack, needs virtualisation.
+/// ignored; each run starts afresh; a message that fails the schema is refused and never acted on, and an unknown kind is ignored and
+/// counted; what passes after the greeting reaches the agent's handlers, and a handler that fails does not end the connection. A
+/// redirect or a refusal of the upgrade is never followed, a stop sends the relay a close, and the log never holds the credential.
+/// The live half, against the dev stack, needs virtualisation.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static class RelayConnectionTests
 {
     private const string Version = "0.1.0";
     private const string Greeting = "{\"type\":\"serverHello\",\"protocolVersion\":\"1.16\",\"nonce\":\"abcdefghijklmnop0123\",\"serverTime\":\"2026-12-02T10:00:00Z\",\"heartbeatSeconds\":15,\"graceSeconds\":45,\"updateAvailable\":false}";
+    private const string Ack = "{\"type\":\"heartbeatAck\",\"sequence\":1,\"lock\":null}";
     private static readonly Guid _tenant = Guid.NewGuid();
 
     public static void Run(Harness h)
@@ -40,6 +42,7 @@ internal static class RelayConnectionTests
 #if TOESIG_DEVELOPMENT
             Greeted(h, folder);
             Messages(h, folder);
+            Ending(h, folder);
             Refusals(h, folder);
 #endif
         }
@@ -58,34 +61,38 @@ internal static class RelayConnectionTests
         LaunchConfiguration where = Configure(authority, anchor: null);
         var store = new CredentialStore(Path.Combine(folder, "nothing-sent", "credential"));
 
-        h.Expect(Run(where, store, relay, out _).End == RelayEnd.NotEnrolled && relay.Connections == 0, "a computer not enrolled opens no connection to the relay");
+        h.Expect(Run(where, store, relay.Connect, out _).End == RelayEnd.NotEnrolled && relay.Connections == 0, "a computer not enrolled opens no connection to the relay");
 
         byte[] secret = RandomNumberGenerator.GetBytes(32);
         store.Save(where, Guid.NewGuid(), secret);
         LaunchConfiguration otherRelay = Configure(authority, anchor: null, relay: "wss://" + TestAuthority.Host + ":8443/ws");
         LaunchConfiguration otherServer = Configure(authority, anchor: null, server: "https://" + TestAuthority.Host + ":8443");
-        h.Expect(Run(otherRelay, store, relay, out List<string> said).End == RelayEnd.ForOtherDestinations && relay.Connections == 0, "a configuration whose relay was repointed after enrolment sends nothing: no connection is even opened");
-        h.Expect(Run(otherServer, store, relay, out _).End == RelayEnd.ForOtherDestinations && relay.Connections == 0, "and nor does one whose server was repointed");
+        h.Expect(Run(otherRelay, store, relay.Connect, out List<string> said).End == RelayEnd.ForOtherDestinations && relay.Connections == 0, "a configuration whose relay was repointed after enrolment sends nothing: no connection is even opened");
+        h.Expect(Run(otherServer, store, relay.Connect, out _).End == RelayEnd.ForOtherDestinations && relay.Connections == 0, "and nor does one whose server was repointed");
         h.Expect(said.Any(line => line.Contains("needs enrolling again", StringComparison.Ordinal)), "saying the computer needs enrolling again");
 
-        h.Expect(Run(where, store, relay, out List<string> refused).End == RelayEnd.CertificateRefused && relay.Requests.Count == 0, "a relay whose chain this computer does not trust is refused at the handshake, and is sent no request, so the credential never leaves");
+        h.Expect(Run(where, store, relay.Connect, out List<string> refused).End == RelayEnd.CertificateRefused && relay.Requests.Count == 0, "a relay whose chain this computer does not trust is refused at the handshake, and is sent no request, so the credential never leaves");
         h.Expect(refused.Any(line => line.Contains("could not be trusted", StringComparison.Ordinal)) && !Mentions(said.Concat(refused), secret), "saying so, and the log never holds the credential");
+
+        int closed = new Uri(TestFileServer.Nowhere()).Port;
+        h.Expect(Run(where, store, (_, cancel) => TestHttpsServer.Open(closed, cancel), out _).End == RelayEnd.Unreachable, "a relay with nothing listening is unreachable");
     }
 
 #if TOESIG_DEVELOPMENT
     private static void Greeted(Harness h, string folder)
     {
-        h.Section("the relay greets first and the agent answers it (W35-S2-AC1, development build)");
+        h.Section("the relay greets first and the agent answers it, once (W35-S2-AC1, development build)");
 
         using var authority = new TestAuthority();
         string? hello = null;
-        string? second = null;
+        string? more = null;
         using var relay = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: async (socket, _) =>
         {
             await Send(socket, Greeting);
             hello = await Receive(socket, TimeSpan.FromSeconds(5));
             await Send(socket, Greeting);
-            second = await CloseAfter(socket, TimeSpan.FromMilliseconds(500), (WebSocketCloseStatus)4003, "identity mismatch");
+            await Send(socket, Greeting);
+            more = await CloseAfter(socket, TimeSpan.FromMilliseconds(500), (WebSocketCloseStatus)4003, "identity mismatch");
         });
         LaunchConfiguration where = Configure(authority, authority.WriteRoot(folder));
         var store = new CredentialStore(Path.Combine(folder, "greeted", "credential"));
@@ -93,7 +100,7 @@ internal static class RelayConnectionTests
         Guid device = Guid.NewGuid();
         store.Save(where, device, secret);
 
-        RelayResult result = Run(where, store, relay, out List<string> said, out RelayConnection connection);
+        RelayResult result = Run(where, store, relay.Connect, out List<string> said, out RelayConnection connection);
         ServedRequest? upgrade = relay.Requests.SingleOrDefault();
         h.Expect(upgrade is { Method: "GET", Path: "/ws" }, "the connection is the relay's own address");
         h.Expect(upgrade is not null && upgrade.Headers.TryGetValue("Authorization", out string? bearer) && bearer == "Bearer " + Base64Url.EncodeToString(secret), "carrying the credential as a bearer token, in the one spelling it travels in");
@@ -103,11 +110,35 @@ internal static class RelayConnectionTests
         h.Expect(hello is not null && ProtocolSchema.Embedded.Messages["AgentHello"].Validate(sent) is null, "the agent answers the greeting with a hello that meets the schema copy, checked here apart from the agent's own check");
         h.Expect(Field(sent, "tenantId") == _tenant.ToString("D") && Field(sent, "deviceId") == device.ToString("D"), "naming the configuration's tenant and the device the store kept");
         h.Expect(Field(sent, "protocolVersion") == ProtocolVersion.Current && Field(sent, "agentVersion") == Version && Field(sent, "platform") == "windows", "with the protocol version, the agent's version and the platform");
-        h.Expect(Field(sent, "signatureStatus") == "unknown" && sent.TryGetProperty("activeMembershipId", out JsonElement held) && held.ValueKind == JsonValueKind.Null, "the signature unknown and no membership held, since a start holds nothing");
-        h.Expect(second is null && connection.Greeted, "a second greeting on one connection is ignored, never answered with a second hello");
-        h.Expect(said.Any(line => line.Contains("a second time", StringComparison.Ordinal)), "and said once in the log");
+        h.Expect(Field(sent, "signatureStatus") == "unknown" && IsNull(sent, "activeMembershipId") && IsNull(sent, "activeExamSessionId"), "the signature unknown and no membership or exam held, since a start holds nothing");
+        h.Expect(more is null && connection.Greeted && connection.Greeting is { } kept && kept.GetProperty("heartbeatSeconds").GetInt32() == 15, "a second and a third greeting are ignored, never answered, and the first is kept for the heartbeat");
+        h.Expect(said.Count(line => line.Contains("a second time", StringComparison.Ordinal)) == 1, "said once in the log, however many come");
         h.Expect(result is { End: RelayEnd.Closed, CloseStatus: 4003, CloseReason: "identity mismatch" }, $"when the relay closes, the agent reports its status and reason ({result.End} {result.CloseStatus})");
         h.Expect(!Mentions(said, secret), "and the log never holds the credential");
+
+        // The same connection run again: nothing the first run saw is carried into the second.
+        var hellos = new List<string>();
+        using var twice = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: async (socket, _) =>
+        {
+            await Send(socket, Greeting);
+            if (await Receive(socket, TimeSpan.FromSeconds(5)) is { } answer)
+            {
+                lock (hellos)
+                {
+                    hellos.Add(answer);
+                }
+            }
+
+            await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
+        });
+        var again = new RelayConnection(where, store, Version, null, twice.Connect);
+        using (var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
+        {
+            again.RunAsync(limit.Token).GetAwaiter().GetResult();
+            again.RunAsync(limit.Token).GetAwaiter().GetResult();
+        }
+
+        h.Expect(hellos.Count == 2, "a connection run twice answers each run's greeting, so a reconnect starts afresh");
     }
 
     private static void Messages(Harness h, string folder)
@@ -126,7 +157,7 @@ internal static class RelayConnectionTests
             answered = await CloseAfter(socket, TimeSpan.FromMilliseconds(800), WebSocketCloseStatus.NormalClosure, null);
         }))
         {
-            RelayResult result = Run(where, store, malformed, out List<string> said, out RelayConnection connection);
+            RelayResult result = Run(where, store, malformed.Connect, out List<string> said, out RelayConnection connection);
             h.Expect(answered is null && !connection.Greeted && connection.Inbound.Refused == 1, "a greeting that fails the schema is refused and never answered");
             h.Expect(said.Any(line => line.Contains("refused and not acted on", StringComparison.Ordinal)) && result.End == RelayEnd.Closed, "saying so");
         }
@@ -135,22 +166,87 @@ internal static class RelayConnectionTests
         string? helloAfterNewer = null;
         using (var newer = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: async (socket, _) =>
         {
-            await Send(socket, "{\"type\":\"heartbeatAck\",\"sequence\":1,\"lock\":null}");
+            await Send(socket, Ack);
             await Send(socket, "{\"type\":\"somethingNewer\",\"detail\":1}");
             await Send(socket, Greeting);
             helloAfterNewer = await Receive(socket, TimeSpan.FromSeconds(5));
-            await Send(socket, "{\"type\":\"heartbeatAck\",\"sequence\":2,\"lock\":null}");
-            await socket.SendAsync(Encoding.UTF8.GetBytes("{\"type\":\"heartbeatAck\",\"sequence\":3,\"lock\":null}"), WebSocketMessageType.Binary, endOfMessage: true, CancellationToken.None);
-            await Task.Delay(300);
+            await Send(socket, Ack.Replace("\"sequence\":1", "\"sequence\":2", StringComparison.Ordinal));
+            await Send(socket, "{\"type\":\"heartbeatAck\",\"sequence\":3}");
+            await socket.SendAsync(Encoding.UTF8.GetBytes(Ack), WebSocketMessageType.Binary, endOfMessage: true, CancellationToken.None);
             await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
         }))
         {
-            RelayResult result = Run(where, store, newer, out List<string> said, out RelayConnection connection, onReceived: message => received.Add(message.Body.GetRawText()));
+            RelayResult result = Run(where, store, newer.Connect, out List<string> said, out RelayConnection connection, onReceived: message => received.Add(message.Body.GetRawText()));
             h.Expect(helloAfterNewer is not null && connection.Inbound.UnknownTypes == 1, "a kind of message from a newer relay is ignored and counted, and the connection goes on");
             h.Expect(said.Any(line => line.Contains("before its greeting", StringComparison.Ordinal)), "a message before the greeting is not acted on");
             h.Expect(received.Count == 1 && received[0].Contains("\"sequence\":2", StringComparison.Ordinal), "while one after it that passes the schema reaches the agent's handlers");
+            h.Expect(connection.Inbound.Refused == 1 && said.Any(line => line.Contains("heartbeatAck message that fails its schema", StringComparison.Ordinal)), "and one after it that fails the schema is refused, never handed on");
             h.Expect(said.Any(line => line.Contains("binary message", StringComparison.Ordinal)), "and a binary message, which the relay never sends the agent, is not acted on, though it holds a message that would pass");
             h.Expect(result.End == RelayEnd.Closed, "and the relay's close ends the connection");
+        }
+
+        using (var flooding = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: async (socket, _) =>
+        {
+            await Send(socket, Greeting);
+            await Receive(socket, TimeSpan.FromSeconds(5));
+            for (int i = 0; i < 50; i++)
+            {
+                await Send(socket, "{\"type\":\"heartbeatAck\"}");
+            }
+
+            await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
+        }))
+        {
+            Run(where, store, flooding.Connect, out List<string> said, out RelayConnection connection);
+            h.Expect(connection.Inbound.Refused == 50 && said.Count(line => line.Contains("refused and not acted on", StringComparison.Ordinal)) == 1 && said.Any(line => line.Contains("and 49 more refused messages", StringComparison.Ordinal)), "fifty refused messages make one line and a count, so a relay cannot flood the log");
+        }
+
+        var handled = new List<string>();
+        using (var failing = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: async (socket, _) =>
+        {
+            await Send(socket, Greeting);
+            await Receive(socket, TimeSpan.FromSeconds(5));
+            await Send(socket, Ack);
+            await Send(socket, Ack.Replace("\"sequence\":1", "\"sequence\":2", StringComparison.Ordinal));
+            await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
+        }))
+        {
+            RelayResult result = Run(where, store, failing.Connect, out List<string> said, out _, onReceived: message =>
+            {
+                handled.Add(message.Body.GetRawText());
+                if (handled.Count == 1)
+                {
+                    throw new InvalidOperationException("a handler's own fault");
+                }
+            });
+            h.Expect(handled.Count == 2 && result.End == RelayEnd.Closed && said.Any(line => line.Contains("handler for heartbeatAck failed (InvalidOperationException)", StringComparison.Ordinal)), "a handler that fails is logged by its kind, and the connection goes on to the next message");
+        }
+
+        int? capClose = null;
+        using (var enormous = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: async (socket, _) =>
+        {
+            await Send(socket, Greeting);
+            await Receive(socket, TimeSpan.FromSeconds(5));
+            await Send(socket, new string('x', InboundMessages.MaximumBytes + 1));
+            await Receive(socket, TimeSpan.FromSeconds(5));
+            capClose = (int?)socket.CloseStatus;
+        }))
+        {
+            h.Expect(Run(where, store, enormous.Connect, out _).End == RelayEnd.MessageTooLarge && capClose == 1009, "a message larger than any the agent takes ends the connection with the status that says so, read no further");
+        }
+
+        var afterLargest = new List<string>();
+        using (var largest = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: async (socket, _) =>
+        {
+            await Send(socket, Greeting);
+            await Receive(socket, TimeSpan.FromSeconds(5));
+            await Send(socket, new string('x', InboundMessages.MaximumBytes));
+            await Send(socket, Ack);
+            await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
+        }))
+        {
+            RelayResult result = Run(where, store, largest.Connect, out _, out RelayConnection connection, onReceived: message => afterLargest.Add(message.Type));
+            h.Expect(result.End == RelayEnd.Closed && connection.Inbound.Refused == 1 && afterLargest.Count == 1, "while one of exactly the largest size is read, refused by the check as no JSON, and the connection goes on");
         }
 
         string? unsent = null;
@@ -163,16 +259,53 @@ internal static class RelayConnectionTests
             Run(where, store, greeting.Connect, out List<string> said, out RelayConnection connection, agentVersion: "");
             h.Expect(unsent is null && !connection.Greeted && said.Any(line => line.Contains("does not meet the schema", StringComparison.Ordinal)), "a hello of the agent's own that fails the schema, here with no version, is never sent");
         }
+    }
 
-        using (var enormous = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: async (socket, _) =>
+    private static void Ending(Harness h, string folder)
+    {
+        h.Section("how a connection ends (development build)");
+
+        using var authority = new TestAuthority();
+        LaunchConfiguration where = Configure(authority, authority.WriteRoot(folder));
+        var store = new CredentialStore(Path.Combine(folder, "ending", "credential"));
+        store.Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
+
+        using var stop = new CancellationTokenSource();
+        int? stopStatus = null;
+        string? stopReason = null;
+        using (var stopped = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: async (socket, _) =>
         {
             await Send(socket, Greeting);
             await Receive(socket, TimeSpan.FromSeconds(5));
-            await Send(socket, new string('x', InboundMessages.MaximumBytes + 1));
+            await stop.CancelAsync();
             await Receive(socket, TimeSpan.FromSeconds(5));
+            (stopStatus, stopReason) = ((int?)socket.CloseStatus, socket.CloseStatusDescription);
+            await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
         }))
         {
-            h.Expect(Run(where, store, enormous, out _).End == RelayEnd.MessageTooLarge, "a message larger than any the agent takes ends the connection, read no further");
+            RelayResult result = Run(where, store, stopped.Connect, out _, out _, stop: stop);
+            h.Expect(result.End == RelayEnd.Stopped && stopStatus == 1000 && stopReason == "stopped", "a stopped connection sends the relay a close, so the relay sees the agent leave rather than vanish");
+        }
+
+        using (var dropping = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: async (socket, _) =>
+        {
+            await Send(socket, Greeting);
+            await Receive(socket, TimeSpan.FromSeconds(5));
+            socket.Abort();
+        }))
+        {
+            h.Expect(Run(where, store, dropping.Connect, out _).End == RelayEnd.Unreachable, "a connection that breaks is reported as such");
+        }
+
+        using (var injecting = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: async (socket, _) =>
+        {
+            await Send(socket, Greeting);
+            await Receive(socket, TimeSpan.FromSeconds(5));
+            await socket.CloseAsync(WebSocketCloseStatus.PolicyViolation, "line one\nforged line", CancellationToken.None);
+        }))
+        {
+            RelayResult result = Run(where, store, injecting.Connect, out List<string> said, out _);
+            h.Expect(result.CloseReason == "line one?forged line" && !said.Any(line => line.Contains('\n', StringComparison.Ordinal)), "the relay's reason for a close is kept and logged as plain text, so it cannot forge a line of the log");
         }
     }
 
@@ -190,28 +323,30 @@ internal static class RelayConnectionTests
         using var redirecting = new TestHttpsServer(authority.Server, _ => new ServedAnswer(302, "", Location: "wss://api.example.invalid:8443/ws"));
         Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>> route = (context, cancel) =>
             TestHttpsServer.Open(context.DnsEndPoint.Port == 8443 ? elsewhere.Port : redirecting.Port, cancel);
-        RelayResult redirected = Run(where, store, route, out List<string> said, out _);
+        RelayResult redirected = Run(where, store, route, out List<string> said);
         h.Expect(redirected is { End: RelayEnd.Redirected, UpgradeStatus: 302 } && elsewhere.Connections == 0, "a redirect is never followed: where it points is never reached, so the credential goes nowhere else");
 
         using var refusing = new TestHttpsServer(authority.Server, _ => new ServedAnswer(401, "{}"));
-        RelayResult refused = Run(where, store, refusing.Connect, out List<string> said2, out _);
-        h.Expect(refused is { End: RelayEnd.Refused, UpgradeStatus: 401 }, "a refusal of the upgrade is told apart by its status");
-        h.Expect(!Mentions(said.Concat(said2), secret), "and the log holds the credential in neither");
+        RelayResult refused = Run(where, store, refusing.Connect, out List<string> said2);
+        using var busy = new TestHttpsServer(authority.Server, _ => new ServedAnswer(429, "{}"));
+        RelayResult limited = Run(where, store, busy.Connect, out List<string> said3);
+        h.Expect(refused is { End: RelayEnd.Refused, UpgradeStatus: 401 } && limited is { End: RelayEnd.Refused, UpgradeStatus: 429 }, "a refusal of the upgrade, the credential's or the rate limit's, is told apart by its status");
+        h.Expect(!Mentions(said.Concat(said2).Concat(said3), secret), "and the log holds the credential in none of them");
     }
 
     private static string? Field(JsonElement root, string name) =>
         root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static bool IsNull(JsonElement root, string name) =>
+        root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.Null;
 #endif
 
     private static LaunchConfiguration Configure(TestAuthority authority, string? anchor, string? server = null, string? relay = null) =>
         LaunchConfiguration.Create(server ?? "https://" + TestAuthority.Host, relay ?? "wss://" + TestAuthority.Host + "/ws", _tenant.ToString("D"), [TestAuthority.PinOf(authority.Server)], anchor).Configuration
         ?? throw new InvalidOperationException("the test's configuration is refused");
 
-    private static RelayResult Run(LaunchConfiguration where, CredentialStore store, TestHttpsServer relay, out List<string> said) =>
-        Run(where, store, relay.Connect, out said, out _);
-
-    private static RelayResult Run(LaunchConfiguration where, CredentialStore store, TestHttpsServer relay, out List<string> said, out RelayConnection connection, Action<AcceptedMessage>? onReceived = null) =>
-        Run(where, store, relay.Connect, out said, out connection, onReceived);
+    private static RelayResult Run(LaunchConfiguration where, CredentialStore store, Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>> connect, out List<string> said) =>
+        Run(where, store, connect, out said, out _);
 
     // One connection through the agent's own handler, given twenty seconds at most, so a connection that never ends fails the test.
     private static RelayResult Run(
@@ -221,17 +356,25 @@ internal static class RelayConnectionTests
         out List<string> said,
         out RelayConnection connection,
         Action<AcceptedMessage>? onReceived = null,
-        string agentVersion = Version)
+        string agentVersion = Version,
+        CancellationTokenSource? stop = null)
     {
         var lines = new List<string>();
-        connection = new RelayConnection(where, store, agentVersion, lines.Add, connect);
+        connection = new RelayConnection(where, store, agentVersion, line =>
+        {
+            lock (lines)
+            {
+                lines.Add(line);
+            }
+        }, connect);
         if (onReceived is not null)
         {
             connection.Received += onReceived;
         }
 
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        RelayResult result = connection.RunAsync(limit.Token).GetAwaiter().GetResult();
+        using var either = CancellationTokenSource.CreateLinkedTokenSource(limit.Token, stop?.Token ?? CancellationToken.None);
+        RelayResult result = connection.RunAsync(either.Token).GetAwaiter().GetResult();
         said = lines;
         return result;
     }
