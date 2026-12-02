@@ -63,9 +63,8 @@ jobs:
           grep -q "TOESIG_DEVELOPMENT" <<< "$defines" || { echo "$defines"; echo "a project built with no configuration lacks it"; exit 1; }
           echo "refused at its guard, and present in a Debug build named or not"
 
-      # Never elevated (ADR-0072 item 1): the guard reads each shipped executable's manifest as XML, and must refuse every planted
-      # manifest in tests/fixtures/elevation, a manifest left out, one replaced, and a project reached by a path written in another
-      # case. Only the supervisor is built, on the library the build above made, so the planted property reaches nothing else.
+      # A distribution tier is the build's (ADR-0081 decision 5): one the protocol does not know, misspelt or in the wrong case, refuses
+      # the build, and a family's is carried into the agent.
       - name: Refuse a distribution tier the protocol does not know
         shell: bash
         run: |
@@ -77,8 +76,12 @@ jobs:
             echo "[$planted]: refused at its guard"
           done
           dotnet build src/Toesig.Agent --no-restore --no-dependencies --configuration Release -p:ToesigDistributionTier=FAMILY -o "$RUNNER_TEMP/tier" > /dev/null || { echo "FAMILY: refused"; exit 1; }
-          grep -q -a "ToesigDistributionTier" "$RUNNER_TEMP/tier/Toesig.Agent.dll" || { echo "FAMILY: built without its tier"; exit 1; }
+          grep -q -a "ToesigDistributionTier" "$RUNNER_TEMP/tier/Toesig.Agent.dll" && grep -q -a "FAMILY" "$RUNNER_TEMP/tier/Toesig.Agent.dll" || { echo "FAMILY: built without its tier"; exit 1; }
           echo "FAMILY: built, and the agent carries its tier"
+
+      # Never elevated (ADR-0072 item 1): the guard reads each shipped executable's manifest as XML, and must refuse every planted
+      # manifest in tests/fixtures/elevation, a manifest left out, one replaced, and a project reached by a path written in another
+      # case. Only the supervisor is built, on the library the build above made, so the planted property reaches nothing else.
       - name: Refuse an executable that asks for elevation
         shell: bash
         run: |
