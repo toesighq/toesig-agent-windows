@@ -79,6 +79,15 @@ internal static class AgentRelayTests
         var clock = System.Diagnostics.Stopwatch.StartNew();
         h.Expect(relay is not null && relay.Stop() && clock.Elapsed < AgentRelay.StopWait + TimeSpan.FromMilliseconds(500), "stopping it ends the link within a second");
         h.Expect(test.WaitClosed() is (1000, "stopped"), "and the relay is sent the close that says why");
+
+        // A relay that never answers the close: the end of the session still waits only a second, the link left to end on its own.
+        using var gone = new TestRelay(authority, TestRelay.Greeting("10", "45"), answer: TestRelay.Acknowledge, holdAfterClose: true);
+        using AgentRelay? held = AgentRelay.Start(launch, credential, Version, Note(said), gone.Connect, time: null);
+        bool greeted = held is not null && gone.Next() is { } heldHello && heldHello.Contains("\"type\":\"hello\"", StringComparison.Ordinal);
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        bool ended = held is not null && held.Stop();
+        // A second of the agent's, and a second more for a busy runner; the link itself would wait five for the relay's answer.
+        h.Expect(greeted && !ended && waited.Elapsed < AgentRelay.StopWait + TimeSpan.FromSeconds(1), $"a relay that never answers the close holds the stop for no more than a second ({waited.Elapsed.TotalSeconds:F1} s)");
     }
 #endif
 
