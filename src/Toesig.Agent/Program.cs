@@ -64,7 +64,7 @@ using (mutex)
         if (WaitHandle.WaitAny([endOfSession.Ending.WaitHandle, ((IAsyncResult)relay.Running).AsyncWaitHandle]) == 1)
         {
             log.Write($"the link to the relay ended without being stopped{(relay.Running.Exception?.InnerException is { } error ? $" ({error.GetType().Name})" : "")}, so the agent stops for the supervisor to start it again");
-            return 1;
+            return LinkEndedOnItsOwn;
         }
 
         relay.Stop();
@@ -81,3 +81,10 @@ using (mutex)
 DevelopmentHooks.SessionGoesOn();
 Environment.Exit(ExitCodes.SessionEnded);
 return ExitCodes.SessionEnded;
+
+/// <summary>The agent's program: its one constant of its own.</summary>
+internal static partial class Program
+{
+    // A crash's code for a link that ended without being stopped: any code but the supervisor's own is restarted after ten seconds.
+    private const int LinkEndedOnItsOwn = 1;
+}
