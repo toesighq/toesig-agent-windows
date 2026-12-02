@@ -7,7 +7,8 @@ namespace Toesig.Agent.Core.Diagnostics;
 /// The agent's own log (W35-S4-AC11), under the user's <c>%LOCALAPPDATA%\Toesig</c>: one line an entry, each stamped with the time
 /// in UTC. Bounded as the macOS agent bounds its log: past 5,000,000 bytes it is cut down to its newest 1,000,000, starting at a whole
 /// line; the agent owns the file, so it does this whenever a write crosses the limit, not only at a start. An entry cannot forge
-/// another: line breaks and other control characters in it are written as visible escapes, and an entry is cut at 2,000 characters.
+/// another or hide anything: line breaks, control, format and other invisible characters in it are written as visible escapes, and
+/// an entry is cut at 2,000 characters.
 /// What goes in is the callers' to keep clean (no secret, enrolment code or picture), and their tests show it.
 /// </summary>
 public sealed class AgentLog
@@ -81,27 +82,67 @@ public sealed class AgentLog
     /// <summary>Cuts a file over <paramref name="limit"/> bytes down to its newest <paramref name="keep"/>, from a whole line.</summary>
     internal static bool Trim(string path, long limit, int keep)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
-        if (stream.Length <= limit)
+        byte[] tail = new byte[keep];
+        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            if (stream.Length <= limit)
+            {
+                return false;
+            }
+
+            stream.Seek(-keep, SeekOrigin.End);
+            stream.ReadExactly(tail);
+        }
+
+        int start = Array.IndexOf(tail, (byte)'\n') + 1;
+
+        // The part kept is written beside the log, which it then replaces: a crash half-way leaves the old log whole, and a writer
+        // still holding the old file writes into that, losing its entry rather than leaving a run of zeros in the new one (the
+        // reviews' L3 and L6). Another trim already writing that file means there is nothing to do here.
+        string kept = path + ".trim";
+        try
+        {
+            using var keeping = new FileStream(kept, FileMode.Create, FileAccess.Write, FileShare.None);
+            keeping.Write(tail, start, tail.Length - start);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             return false;
         }
 
-        byte[] tail = new byte[keep];
-        stream.Seek(-keep, SeekOrigin.End);
-        stream.ReadExactly(tail);
-        int start = Array.IndexOf(tail, (byte)'\n') + 1;
-        stream.SetLength(0);
-        stream.Write(tail, start, tail.Length - start);
+        try
+        {
+            File.Replace(kept, path, destinationBackupFileName: null);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // Something holds the log without letting it be replaced (a viewer, say): it is cut where it is instead, so it stays
+            // bounded however long that lasts. The part kept beside it goes, or is overwritten by the next trim.
+            try
+            {
+                File.Delete(kept);
+            }
+            catch (Exception leftover) when (leftover is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+
+        using var inPlace = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+        inPlace.SetLength(0);
+        inPlace.Write(tail, start, tail.Length - start);
         return true;
     }
 
-    // One entry, one line: control characters (line breaks among them) and the bidirectional overrides become visible escapes, so
-    // nothing written can look like a second entry or reorder the text around it, and the whole is cut at EntryLimit characters.
+    // One entry, one line, nothing hidden: a backslash is doubled, and control and format characters (line breaks, the
+    // bidirectional marks, overrides and isolates, the zero-width characters), Unicode's line and paragraph separators, every space
+    // but the plain one, private-use, unassigned and broken characters become visible escapes, so nothing written can look like a
+    // second entry, look like an escape it is not, or reorder or hide the text around it. Cut at EntryLimit characters, never
+    // between the two halves of a character.
     private static string Clean(string entry)
     {
         var clean = new StringBuilder(Math.Min(entry.Length, EntryLimit) + 16);
-        foreach (char c in entry)
+        for (int i = 0; i < entry.Length;)
         {
             if (clean.Length >= EntryLimit)
             {
@@ -109,7 +150,28 @@ public sealed class AgentLog
                 break;
             }
 
-            if (char.IsControl(c) || IsDirectional(c))
+            if (char.IsSurrogatePair(entry, i))
+            {
+                int value = char.ConvertToUtf32(entry[i], entry[i + 1]);
+                if (Hidden(CharUnicodeInfo.GetUnicodeCategory(value)))
+                {
+                    clean.Append(CultureInfo.InvariantCulture, $"\\U{value:x8}");
+                }
+                else
+                {
+                    clean.Append(entry, i, 2);
+                }
+
+                i += 2;
+                continue;
+            }
+
+            char c = entry[i++];
+            if (c == '\\')
+            {
+                clean.Append(@"\\");
+            }
+            else if (c != ' ' && Hidden(CharUnicodeInfo.GetUnicodeCategory(c)))
             {
                 clean.Append(CultureInfo.InvariantCulture, $"\\u{(int)c:x4}");
             }
@@ -122,8 +184,7 @@ public sealed class AgentLog
         return clean.ToString();
     }
 
-    // The bidirectional embeddings, overrides and isolates, and Unicode's own line and paragraph separators: written as
-    // escapes, so nothing in an entry can reorder the text around it or start a line of its own.
-    private static bool IsDirectional(char c) =>
-        c is >= (char)0x202A and <= (char)0x202E or >= (char)0x2066 and <= (char)0x2069 or (char)0x2028 or (char)0x2029;
+    private static bool Hidden(UnicodeCategory category) => category is UnicodeCategory.Control or UnicodeCategory.Format
+        or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator or UnicodeCategory.SpaceSeparator
+        or UnicodeCategory.PrivateUse or UnicodeCategory.OtherNotAssigned or UnicodeCategory.Surrogate;
 }

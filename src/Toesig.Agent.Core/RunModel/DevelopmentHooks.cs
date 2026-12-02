@@ -2,23 +2,45 @@ namespace Toesig.Agent.Core.RunModel;
 
 /// <summary>
 /// What the run model's end-to-end test may change, in a development build only: where the logs go, a suffix on the session locks
-/// so two test runs on one computer cannot collide, the agent's path, the supervisor's waits shortened, and a planted sequence of exit
-/// codes for the agent. A release build compiles every one of these to its default and reads no environment variable at all, so
-/// nothing set on a family's computer can change how the shipped agent runs.
+/// so a test run cannot collide with a real agent or another run, the agent's path, the supervisor's waits shortened, a planted
+/// sequence of exit codes for the agent, a file the agent waits for before it stops, and a planted crash. A release build compiles
+/// every one of these to its default and reads no environment variable at all, so nothing set on a family's computer can change how
+/// the shipped agent runs; its tests look for the variables' names in the release binaries and find none.
 /// </summary>
 public static class DevelopmentHooks
 {
 #if TOESIG_DEVELOPMENT
+    // However long a test leaves it, an agent waiting for its release file stops waiting after this.
+    private static readonly TimeSpan _longestHold = TimeSpan.FromMinutes(1);
+
     public static string? LogDirectory => Read("TOESIG_TEST_LOG_DIRECTORY");
 
     public static string LockSuffix => Read("TOESIG_TEST_LOCK_SUFFIX") ?? "";
 
     public static string? AgentPath => Read("TOESIG_TEST_AGENT_PATH");
 
+    public static bool Crash => Read("TOESIG_TEST_CRASH") is not null;
+
     public static TimeSpan Wait(TimeSpan normal) =>
         int.TryParse(Read("TOESIG_TEST_WAIT_MS"), out int milliseconds) ? TimeSpan.FromMilliseconds(milliseconds) : normal;
 
-    public static TimeSpan Hold => int.TryParse(Read("TOESIG_TEST_HOLD_MS"), out int milliseconds) ? TimeSpan.FromMilliseconds(milliseconds) : TimeSpan.Zero;
+    /// <summary>
+    /// Holds the agent, before it stops with its planted code, until the test creates the release file it was given (at most a
+    /// minute), so a test that needs it running decides when it stops instead of guessing how long a start takes.
+    /// </summary>
+    public static void WaitForRelease()
+    {
+        if (Read("TOESIG_TEST_RELEASE_FILE") is not { } release)
+        {
+            return;
+        }
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (!File.Exists(release) && clock.Elapsed < _longestHold)
+        {
+            Thread.Sleep(25);
+        }
+    }
 
     /// <summary>The exit code for this run of the agent, from a planted list and a file counting the runs; null when none.</summary>
     public static int? NextExitCode()
@@ -42,9 +64,13 @@ public static class DevelopmentHooks
 
     public static string? AgentPath => null;
 
+    public static bool Crash => false;
+
     public static TimeSpan Wait(TimeSpan normal) => normal;
 
-    public static TimeSpan Hold => TimeSpan.Zero;
+    public static void WaitForRelease()
+    {
+    }
 
     public static int? NextExitCode() => null;
 #endif

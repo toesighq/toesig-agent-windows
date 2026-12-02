@@ -6,11 +6,15 @@ namespace Toesig.Agent.Tests;
 /// <summary>
 /// @ac(W35-S4-AC6) The supervisor's rules (ADR-0072 items 3 and 4), driven without processes or real time: a non-zero exit is
 /// restarted after ten seconds and a clean one is not; an agent that found its lock held, or that could not be started at all, is
-/// tried again once a minute with a log line each time; a stop request ends the supervisor. The executables, their manifests and a
-/// run on this computer are in <see cref="RunModelTests"/>.
+/// tried again once a minute with a log line each time; only a failed start counts as one, never a failure while waiting on a
+/// running agent; a stop request ends the supervisor. The executables, their manifests and a run on this computer are in
+/// <see cref="RunModelTests"/>.
 /// </summary>
 internal static class SupervisionTests
 {
+    // An exit code no agent returns, standing in these tests for an agent Windows could not start at all (error 2: no such file).
+    private const int Unstartable = int.MinValue;
+
     public static void Run(Harness h)
     {
         h.Section("what the supervisor does after each kind of exit");
@@ -27,45 +31,40 @@ internal static class SupervisionTests
 
         h.Section("the loop: run, decide, wait, run again, until a clean stop or a stop request");
 
-        (List<string> crashThenClean, List<TimeSpan> waits1, int runs1) = Drive([1, 1, ExitCodes.Clean]);
-        h.Expect(runs1 == 3 && waits1.SequenceEqual([TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10)]), "two crashes are each restarted after ten seconds, and the clean stop after them ends it");
-        h.Expect(crashThenClean.Count == 3 && crashThenClean[^1].Contains("stopped cleanly", StringComparison.Ordinal), "with a log line for every exit");
+        Driven crashThenClean = Drive([1, 1, ExitCodes.Clean]);
+        h.Expect(crashThenClean.Runs == 3 && crashThenClean.Waits.SequenceEqual([TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10)]), "two crashes are each restarted after ten seconds, and the clean stop after them ends it");
+        h.Expect(crashThenClean.Log.Count == 3 && crashThenClean.Log[^1].Contains("stopped cleanly", StringComparison.Ordinal), "with a log line for every exit");
 
-        (List<string> lockLog, List<TimeSpan> waits2, int runs2) = Drive([ExitCodes.LockHeld, ExitCodes.LockHeld, ExitCodes.Clean]);
-        h.Expect(runs2 == 3 && waits2.SequenceEqual([TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1)]), "a held lock is retried once a minute");
-        h.Expect(lockLog.Take(2).All(line => line.Contains("lock", StringComparison.Ordinal)), "and each retry is in the log, so a lock someone else holds is seen there");
+        Driven lockHeld = Drive([ExitCodes.LockHeld, ExitCodes.LockHeld, ExitCodes.Clean]);
+        h.Expect(lockHeld.Runs == 3 && lockHeld.Waits.SequenceEqual([TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1)]), "a held lock is retried once a minute");
+        h.Expect(lockHeld.Log.Take(2).All(line => line.Contains("lock", StringComparison.Ordinal)), "and each retry is in the log, so a lock someone else holds is seen there");
 
-        (_, List<TimeSpan> waits3, int runs3) = Drive([ExitCodes.Clean]);
-        h.Expect(runs3 == 1 && waits3.Count == 0, "a clean first exit is the end: nothing restarted, no wait");
+        Driven cleanFirst = Drive([ExitCodes.Clean]);
+        h.Expect(cleanFirst.Runs == 1 && cleanFirst.Waits.Count == 0, "a clean first exit is the end: nothing restarted, no wait");
 
         h.Section("an agent that cannot be started: tried again in a minute, never the end of the supervisor (added 2026-12-02)");
 
-        SupervisorDecision missing = SupervisorPolicy.AfterStartFailure(new Win32Exception(2));
+        SupervisorDecision missing = SupervisorPolicy.AfterStartFailure(new AgentNotStartedException(new Win32Exception(2)));
         h.Expect(missing.Restart && missing.After == TimeSpan.FromMinutes(1), "an agent that could not be started is tried again after a minute");
         h.Expect(missing.Why.Contains("could not be started (Windows error 2)", StringComparison.Ordinal), "and the log line gives Windows' error number");
-        SupervisorDecision named = SupervisorPolicy.AfterStartFailure(new InvalidOperationException(@"C:\Users\someone\AppData\Local\Programs\Toesig"));
-        h.Expect(named.Restart && named.Why.Contains(nameof(InvalidOperationException), StringComparison.Ordinal) && !named.Why.Contains("someone", StringComparison.Ordinal), "never the message, which can name the path and so the user's account");
+        SupervisorDecision named = SupervisorPolicy.AfterStartFailure(new AgentNotStartedException(new InvalidOperationException(@"C:\Users\someone\AppData\Local\Programs\Toesig")));
+        h.Expect(named.Restart && named.Why.Contains(nameof(InvalidOperationException), StringComparison.Ordinal) && !named.Why.Contains("someone", StringComparison.Ordinal), "never the message, which can name the path and so the user's account: for a failure not Windows' own, its kind");
 
-        (List<string> startLog, List<TimeSpan> waits4, int runs4) = Drive([Unstartable, Unstartable, ExitCodes.Clean]);
-        h.Expect(runs4 == 3 && waits4.SequenceEqual([TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1)]), "an agent that cannot be started is tried again once a minute, and runs once it can");
-        h.Expect(startLog.Count == 3 && startLog.Take(2).All(line => line.Contains("could not be started (Windows error 2)", StringComparison.Ordinal)), "with a line in the log for each attempt");
+        Driven unstartable = Drive([Unstartable, Unstartable, ExitCodes.Clean]);
+        h.Expect(unstartable.Thrown is null && unstartable.Runs == 3 && unstartable.Waits.SequenceEqual([TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1)]), $"an agent that cannot be started is tried again once a minute, and runs once it can{Threw(unstartable)}");
+        h.Expect(unstartable.Log.Count == 3 && unstartable.Log.Take(2).All(line => line.Contains("could not be started (Windows error 2)", StringComparison.Ordinal)), "with a line in the log for each attempt");
 
-        (List<string> faultLog, List<TimeSpan> waits5, int runs5) = Drive(run => run == 0 ? Task.FromException<int>(new InvalidOperationException("no process")) : Task.FromResult(ExitCodes.Clean));
-        h.Expect(runs5 == 2 && waits5.SequenceEqual([TimeSpan.FromMinutes(1)]) && faultLog[0].Contains(nameof(InvalidOperationException), StringComparison.Ordinal), "and so is a start that fails later, as a failed task");
+        Driven failedTask = Drive(run => run == 0 ? Task.FromException<int>(new AgentNotStartedException(new InvalidOperationException("no process"))) : Task.FromResult(ExitCodes.Clean));
+        h.Expect(failedTask.Thrown is null && failedTask.Runs == 2 && failedTask.Waits.SequenceEqual([TimeSpan.FromMinutes(1)]) && failedTask.Log[0].Contains(nameof(InvalidOperationException), StringComparison.Ordinal), $"and so is a start that fails later, as a failed task{Threw(failedTask)}");
 
-        Exception? bug = null;
-        try
-        {
-            Drive(_ => throw new FormatException("a fault of the supervisor's own"));
-        }
-        catch (FormatException thrown)
-        {
-            bug = thrown;
-        }
+        Driven waiting = Drive(_ => throw new Win32Exception(5));
+        h.Expect(waiting.Thrown is Win32Exception && waiting.Runs == 1 && waiting.Log.Count == 0, "a failure while waiting on a running agent is not taken for a failed start, so no second agent is started beside the first");
+        Driven bug = Drive(_ => throw new FormatException("a fault of the supervisor's own"));
+        h.Expect(bug.Thrown is FormatException && bug.Runs == 1, "and a fault of the supervisor's own is not hidden behind a retry");
 
-        h.Expect(bug is not null, "a fault in the supervisor itself is not taken for a failed start and retried for ever");
+        h.Section("a stop request ends the supervisor, whether it comes during a wait or while the agent runs");
 
-        using var stop = new CancellationTokenSource();
+        using var duringWait = new CancellationTokenSource();
         int stoppedRuns = 0;
         var stopping = new SupervisorLoop(
             _ =>
@@ -75,25 +74,54 @@ internal static class SupervisionTests
             },
             (_, token) =>
             {
-                stop.Cancel();
+                duringWait.Cancel();
                 return Task.FromCanceled(token);
             },
             _ => { });
-        stopping.RunAsync(stop.Token).GetAwaiter().GetResult();
+        stopping.RunAsync(duringWait.Token).GetAwaiter().GetResult();
         h.Equal(stoppedRuns, 1, "a stop request during the wait ends the supervisor without another start (a sign-out, a shutdown)");
+
+        using var whileRunning = new CancellationTokenSource();
+        int runningRuns = 0;
+        var interrupted = new SupervisorLoop(
+            token =>
+            {
+                runningRuns++;
+                whileRunning.Cancel();
+                return Task.FromCanceled<int>(token);
+            },
+            (_, _) => Task.CompletedTask,
+            _ => { });
+        OperationCanceledException? escaped = Caught(() => interrupted.RunAsync(whileRunning.Token).GetAwaiter().GetResult());
+        h.Expect(escaped is null && runningRuns == 1, "and one while the agent runs ends it quietly, not with an error");
     }
 
-    // An exit code no agent returns, standing in these tests for an agent Windows could not start at all (error 2: no such file).
-    private const int Unstartable = int.MinValue;
+    private sealed record Driven(List<string> Log, List<TimeSpan> Waits, int Runs, Exception? Thrown);
 
-    private static (List<string> Log, List<TimeSpan> Waits, int Runs) Drive(int[] exits) => Drive(run =>
+    private static string Threw(Driven driven) => driven.Thrown is null ? "" : $" (it threw {driven.Thrown.GetType().Name})";
+
+    private static OperationCanceledException? Caught(Action action)
+    {
+        try
+        {
+            action();
+            return null;
+        }
+        catch (OperationCanceledException error)
+        {
+            return error;
+        }
+    }
+
+    private static Driven Drive(int[] exits) => Drive(run =>
     {
         int exit = exits[Math.Min(run, exits.Length - 1)];
-        return exit == Unstartable ? throw new Win32Exception(2) : Task.FromResult(exit);
+        return exit == Unstartable ? throw new AgentNotStartedException(new Win32Exception(2)) : Task.FromResult(exit);
     });
 
-    // The agent is a function of the run's number, from zero.
-    private static (List<string> Log, List<TimeSpan> Waits, int Runs) Drive(Func<int, Task<int>> agent)
+    // The agent is a function of the run's number, from zero. Whatever the loop throws is caught and handed back, so a check names
+    // what went wrong instead of the whole suite stopping on it.
+    private static Driven Drive(Func<int, Task<int>> agent)
     {
         var log = new List<string>();
         var waits = new List<TimeSpan>();
@@ -117,7 +145,14 @@ internal static class SupervisionTests
                 return Task.CompletedTask;
             },
             log.Add);
-        loop.RunAsync(enough.Token).GetAwaiter().GetResult();
-        return (log, waits, runs);
+        try
+        {
+            loop.RunAsync(enough.Token).GetAwaiter().GetResult();
+            return new Driven(log, waits, runs, null);
+        }
+        catch (Exception error) when (error is AgentNotStartedException or Win32Exception or FormatException or OperationCanceledException)
+        {
+            return new Driven(log, waits, runs, error);
+        }
     }
 }

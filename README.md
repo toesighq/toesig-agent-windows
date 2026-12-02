@@ -45,8 +45,8 @@ from a newer server; the connection that feeds that check comes next.
 Two small programs, both running as the signed-in Windows user with no console window, and neither ever asking for
 administrator rights: the agent, and a supervisor that starts it, starts it again ten seconds after it stops unexpectedly and
 leaves it stopped when it stops on purpose. One of each runs in a user's session. Each keeps a small log under
-`%LOCALAPPDATA%\Toesig`, held to a few megabytes. Both programs are built, and the tests start them on the computer that runs
-the tests; nothing installs them yet or starts them when someone signs in.
+`%LOCALAPPDATA%\Toesig`, held to a few megabytes, which says why it stopped. Both programs are built, and the development build's
+tests start them on the computer that runs them; nothing installs them yet or starts them when someone signs in.
 
 ## Building
 

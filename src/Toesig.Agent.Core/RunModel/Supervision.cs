@@ -49,13 +49,41 @@ public static class SupervisorPolicy
     /// <summary>
     /// What to do when the agent could not be started at all (ADR-0072 item 3, added 2026-12-02): its file missing, half-way through
     /// being replaced by an update or refused by Windows. Tried again in a minute, as a held lock is, so the supervisor never ends
-    /// there. The log line gives Windows' error number, or the kind of failure, never the message: that names the path, and so the
-    /// user's account.
+    /// there. The log line gives Windows' error number, or for a failure that is not Windows' own its kind, never the message: that
+    /// names the path, and so the user's account.
     /// </summary>
-    public static SupervisorDecision AfterStartFailure(Exception error)
+    public static SupervisorDecision AfterStartFailure(AgentNotStartedException failure)
     {
-        string what = error is Win32Exception windows ? $"Windows error {windows.NativeErrorCode}" : error.GetType().Name;
+        Exception cause = failure.InnerException ?? failure;
+        string what = cause is Win32Exception windows ? $"Windows error {windows.NativeErrorCode}" : cause.GetType().Name;
         return new SupervisorDecision(true, LockRetryDelay, $"the agent could not be started ({what}); trying again in a minute");
+    }
+}
+
+/// <summary>
+/// The agent could not be started at all: what the supervisor's start of the agent throws, around what Windows said. Only the start
+/// throws it, so a failure while waiting on an agent that is running is never taken for one (the security review's L5).
+/// </summary>
+public sealed class AgentNotStartedException : Exception
+{
+    public AgentNotStartedException()
+        : base("the agent could not be started")
+    {
+    }
+
+    public AgentNotStartedException(string message)
+        : base(message)
+    {
+    }
+
+    public AgentNotStartedException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
+
+    public AgentNotStartedException(Exception cause)
+        : base("the agent could not be started", cause)
+    {
     }
 }
 
@@ -76,11 +104,15 @@ public sealed class SupervisorLoop(Func<CancellationToken, Task<int>> runAgent, 
             {
                 decision = SupervisorPolicy.AfterExit(await runAgent(stop).ConfigureAwait(false));
             }
-            catch (Exception error) when (error is Win32Exception or InvalidOperationException)
+            catch (AgentNotStartedException failure)
             {
                 // Windows would not start it: tried again later, never the end of the supervisor. Any other fault is the
                 // supervisor's own, and is not hidden behind a retry.
-                decision = SupervisorPolicy.AfterStartFailure(error);
+                decision = SupervisorPolicy.AfterStartFailure(failure);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+                return;
             }
 
             log(decision.Why);

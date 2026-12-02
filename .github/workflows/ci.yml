@@ -63,16 +63,23 @@ jobs:
           grep -q "TOESIG_DEVELOPMENT" <<< "$defines" || { echo "$defines"; echo "a project built with no configuration lacks it"; exit 1; }
           echo "refused at its guard, and present in a Debug build named or not"
 
-      # Never elevated (ADR-0072): a shipped executable whose manifest asks for administrator rights must fail at its guard, and
-      # this shows it does, with a planted manifest.
+      # Never elevated (ADR-0072 item 1): the guard reads each shipped executable's manifest as XML, and must refuse every planted
+      # manifest in tests/fixtures/elevation, a manifest left out and one replaced. Only the supervisor is built, on the library the
+      # build above made, so the planted property reaches nothing else.
       - name: Refuse an executable that asks for elevation
         shell: bash
         run: |
-          if out=$(dotnet build src/Toesig.Supervisor --no-restore --configuration Release -p:ApplicationManifest=../../tests/fixtures/elevated.manifest 2>&1); then
-            echo "$out"; echo "an executable asking for elevation was built"; exit 1
-          fi
-          grep -q "A shipped executable may never ask for elevation" <<< "$out" || { echo "$out"; echo "it failed, but not at its guard"; exit 1; }
-          echo "refused at its guard, as it must be"
+          cases=()
+          for manifest in tests/fixtures/elevation/*.manifest; do cases+=("ApplicationManifest=../../$manifest"); done
+          cases+=("ApplicationManifest=" "NoWin32Manifest=true" "Win32Resource=planted.res" "Win32Manifest=../../tests/fixtures/elevation/require-administrator.manifest")
+          [ "${#cases[@]}" -ge 12 ] || { echo "the planted manifests are not all there"; exit 1; }
+          for planted in "${cases[@]}"; do
+            if out=$(dotnet build src/Toesig.Supervisor --no-restore --no-dependencies --configuration Release "-p:$planted" 2>&1); then
+              echo "$out"; echo "$planted: built"; exit 1
+            fi
+            grep -q "A shipped executable" <<< "$out" || { echo "$out"; echo "$planted: it failed, but not at its guard"; exit 1; }
+            echo "$planted: refused at its guard"
+          done
 
       # The development configuration too: it is the one that may use the dev stack's plain addresses and trust anchor, so its
       # tests assert the other side of what the release build refuses (ADR-0076). Two steps, so a failed build fails the run.

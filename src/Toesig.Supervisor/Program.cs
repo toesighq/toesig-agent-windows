@@ -1,37 +1,60 @@
+using System.ComponentModel;
 using System.Diagnostics;
+using System.Reflection;
 using Toesig.Agent.Core.Diagnostics;
 using Toesig.Agent.Core.RunModel;
 
 // The supervisor (ADR-0072 item 3): one per user session, held by its own session-local lock, so a second one stops cleanly and
-// leaves the first in charge. It starts the agent installed beside it, waits for it, and decides by SupervisorPolicy, a line in its
-// log for every exit.
+// leaves the first in charge; a name held by something that is not a lock stops it too, saying why. It starts the agent installed
+// beside it, waits for it, and decides by SupervisorPolicy, a line in its log for every exit. A crash is logged and ends it at once.
 var log = new AgentLog(Path.Combine(DevelopmentHooks.LogDirectory ?? AgentLog.Folder, "supervisor.log"));
-using var mutex = new Mutex(initiallyOwned: false, SessionLocks.Supervisor + DevelopmentHooks.LockSuffix);
-if (!SessionLock.TryTake(mutex))
+Crashes.Quietly(log, "the supervisor");
+LockAttempt attempt = SessionLock.Take(SessionLocks.Supervisor + DevelopmentHooks.LockSuffix);
+if (attempt.Lock is not { } mutex)
 {
-    log.Write("another supervisor is already running in this session, so this one stops");
+    log.Write(attempt.State == LockState.Held
+        ? "another supervisor is already running in this session, so this one stops"
+        : $"this session's supervisor lock could not be opened ({attempt.Why}): something else in the session holds its name, so this one stops and the agent is not started");
     return ExitCodes.Clean;
 }
 
-try
+using (mutex)
 {
-    string agent = DevelopmentHooks.AgentPath ?? Path.Combine(AppContext.BaseDirectory, "Toesig.Agent.exe");
-    log.Write("started");
-    var loop = new SupervisorLoop(
-        async stop =>
-        {
-            using Process process = Process.Start(new ProcessStartInfo(agent) { UseShellExecute = false })
-                ?? throw new InvalidOperationException("the agent did not start");
-            await process.WaitForExitAsync(stop).ConfigureAwait(false);
-            return process.ExitCode;
-        },
-        (delay, stop) => Task.Delay(DevelopmentHooks.Wait(delay), stop),
-        log.Write);
-    // Waited on, not awaited: the lock belongs to this thread, and must be released by it.
-    loop.RunAsync(CancellationToken.None).GetAwaiter().GetResult();
-    return ExitCodes.Clean;
-}
-finally
-{
-    mutex.ReleaseMutex();
+    try
+    {
+        string version = Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
+        log.Started(version);
+        string agent = DevelopmentHooks.AgentPath ?? Path.Combine(AppContext.BaseDirectory, "Toesig.Agent.exe");
+        var loop = new SupervisorLoop(
+            async stop =>
+            {
+                // Only the start can fail as "not started": a failure while waiting on a running agent is not one.
+                Process process;
+                try
+                {
+                    process = Process.Start(new ProcessStartInfo(agent) { UseShellExecute = false })
+                        ?? throw new InvalidOperationException("no process was started");
+                }
+                catch (Exception error) when (error is Win32Exception or InvalidOperationException)
+                {
+                    throw new AgentNotStartedException(error);
+                }
+
+                using (process)
+                {
+                    await process.WaitForExitAsync(stop).ConfigureAwait(false);
+                    return process.ExitCode;
+                }
+            },
+            (delay, stop) => Task.Delay(DevelopmentHooks.Wait(delay), stop),
+            log.Write);
+
+        // Waited on, not awaited: the lock belongs to this thread, and must be released by it.
+        loop.RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+        return ExitCodes.Clean;
+    }
+    finally
+    {
+        mutex.ReleaseMutex();
+    }
 }

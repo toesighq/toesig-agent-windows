@@ -10,6 +10,13 @@
     <ProjectReference Include="..\..\src\Toesig.Agent.Core\Toesig.Agent.Core.csproj" />
   </ItemGroup>
 
+  <!-- The two programs the run-model tests start: built whenever the tests are, so a test never runs a stale one (the fifth
+       milestone's senior review, M2), and nothing of theirs is copied beside the tests. -->
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Toesig.Agent\Toesig.Agent.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\..\src\Toesig.Supervisor\Toesig.Supervisor.csproj" ReferenceOutputAssembly="false" Private="false" />
+  </ItemGroup>
+
   <!-- The protocol copy the tests read, placed beside the test program. -->
   <ItemGroup>
     <None Include="..\..\protocol\schema.json;..\..\protocol\VERSION" LinkBase="protocol" CopyToOutputDirectory="PreserveNewest" />

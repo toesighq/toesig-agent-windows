@@ -29,6 +29,24 @@ internal static partial class AgentLogTests
             h.Expect(lines.Length == 2 && lines[1].Contains("\\u000a", StringComparison.Ordinal) && lines[1].Contains("\\u202e", StringComparison.Ordinal) && !lines[1].Contains('\0', StringComparison.Ordinal), "line breaks, control characters and bidirectional overrides in an entry are written as escapes, so it cannot pass for two");
             log.Write(new string('x', 10_000));
             h.Expect(File.ReadAllLines(path)[2].Length < AgentLog.EntryLimit + 64 && File.ReadAllLines(path)[2].EndsWith("[cut]", StringComparison.Ordinal), "and an entry is cut at 2,000 characters, saying so");
+
+            h.Section("nothing hidden in an entry, and nothing that looks like an escape it is not (the reviews' L2)");
+
+            string hidden = Path.Combine(directory, "hidden.log");
+            var plain = new AgentLog(hidden, clock: () => fixedTime);
+            string smile = char.ConvertFromUtf32(0x1F600);
+            plain.Write("marks" + (char)0x200E + (char)0x200F + (char)0x061C + (char)0x2066 + (char)0x2028 + " zero" + (char)0x200B + (char)0x2060 + (char)0xFEFF + (char)0x180E
+                + " spaces" + (char)0x00A0 + (char)0x3000 + " private" + (char)0xE000 + " tag" + char.ConvertFromUtf32(0xE0001)
+                + " broken" + (char)0xD800 + " kept " + smile + " a b");
+            string escaped = File.ReadAllText(hidden);
+            string[] expected = ["\\u200e", "\\u200f", "\\u061c", "\\u2066", "\\u2028", "\\u200b", "\\u2060", "\\ufeff", "\\u180e", "\\u00a0", "\\u3000", "\\ue000", "\\U000e0001", "\\ud800"];
+            h.Expect(expected.All(e => escaped.Contains(e, StringComparison.Ordinal)), "direction marks, zero-width and other format characters, any space but the plain one, private-use and broken characters are written as escapes");
+            h.Expect(escaped.Contains(" kept " + smile + " a b", StringComparison.Ordinal) && escaped.All(c => c is '\n' or >= ' ' and < (char)0x7F || char.IsSurrogate(c)), "while a visible character beyond the first plane and the plain space are kept, and nothing invisible is left");
+            plain.Write(@"C:\path and a literal \u000a");
+            h.Expect(File.ReadAllLines(hidden)[1].EndsWith(@"C:\\path and a literal \\u000a", StringComparison.Ordinal), "a backslash is doubled, so text that reads like an escape cannot pass for one");
+            plain.Write(new string('y', AgentLog.EntryLimit - 1) + smile + "z");
+            string cut = File.ReadAllLines(hidden)[2];
+            h.Expect(cut.EndsWith("[cut]", StringComparison.Ordinal) && !Enumerable.Range(0, cut.Length).Any(i => char.IsSurrogate(cut[i]) && !char.IsSurrogatePair(cut, i) && (i == 0 || !char.IsSurrogatePair(cut, i - 1))), "and an entry is cut between characters, never between the two halves of one");
             h.Equal(AgentLog.DefaultPath, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Toesig", "agent.log"), "its place is Toesig/agent.log in the local application data of the user the agent runs as");
 
             h.Section("bounded: past its limit, cut to its newest part from a whole line");
@@ -50,6 +68,54 @@ internal static partial class AgentLogTests
             File.WriteAllText(trimmedOnce, string.Concat(Enumerable.Range(0, 50).Select(i => $"line {i:00}\n")));
             h.Expect(!AgentLog.Trim(trimmedOnce, limit: 10_000, keep: 100), "a log under its limit is left as it is");
             h.Expect(AgentLog.Trim(trimmedOnce, limit: 200, keep: 100) && File.ReadAllText(trimmedOnce).StartsWith("line ", StringComparison.Ordinal) && Encoding.UTF8.GetByteCount(File.ReadAllText(trimmedOnce)) <= 100, "and one over it is cut to at most what is kept");
+            h.Expect(!File.Exists(trimmedOnce + ".trim"), "by a kept part written beside it that then replaces it, leaving nothing behind (the reviews' L3 and L6)");
+            string exact = Path.Combine(directory, "exact.log");
+            File.WriteAllText(exact, string.Concat(Enumerable.Range(0, 50).Select(i => $"line {i:00}\n")));
+            h.Expect(!AgentLog.Trim(exact, limit: 400, keep: 100) && new FileInfo(exact).Length == 400, "a log of exactly its limit is left as it is");
+
+            string stale = Path.Combine(directory, "stale.log");
+            File.WriteAllText(stale, string.Concat(Enumerable.Range(0, 50).Select(i => $"line {i:00}\n")));
+            using (var behind = new FileStream(stale, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+            {
+                bool cutStale = AgentLog.Trim(stale, limit: 200, keep: 100);
+                behind.Write("late entry\n"u8);
+                behind.Flush();
+                h.Expect(cutStale && !ReadShared(stale).Contains((byte)0), "a writer still holding the log from before a cut cannot leave a run of zeros in the new one");
+            }
+
+            string sharedLog = Path.Combine(directory, "shared.log");
+            var sharing = new AgentLog(sharedLog);
+            sharing.Write("first");
+            using (var otherWriter = new FileStream(sharedLog, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+            {
+                sharing.Write("while another writes");
+            }
+
+            h.Expect(File.ReadAllText(sharedLog).Contains("while another writes", StringComparison.Ordinal), "an entry is written while another program has the log open to write, as a second agent may");
+
+            string viewed = Path.Combine(directory, "viewed.log");
+            File.WriteAllText(viewed, string.Concat(Enumerable.Range(0, 50).Select(i => $"line {i:00}\n")));
+            using (var viewer = new FileStream(viewed, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                h.Expect(AgentLog.Trim(viewed, limit: 200, keep: 100) && new FileInfo(viewed).Length <= 100, "a log held open by something that will not let it be replaced is cut where it is instead, so it stays bounded");
+            }
+
+            string racing = Path.Combine(directory, "racing.log");
+            File.WriteAllText(racing, string.Concat(Enumerable.Range(0, 50).Select(i => $"line {i:00}\n")));
+            using (var other = new FileStream(racing + ".trim", FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                bool trimmedAnyway;
+                try
+                {
+                    trimmedAnyway = AgentLog.Trim(racing, limit: 200, keep: 100);
+                }
+                catch (IOException)
+                {
+                    trimmedAnyway = true;
+                }
+
+                h.Expect(!trimmedAnyway && new FileInfo(racing).Length == 400, "and one another trim is already cutting is left to that trim");
+            }
 
             h.Section("every start says what build it is");
 
@@ -70,6 +136,15 @@ internal static partial class AgentLogTests
                 Directory.Delete(directory, recursive: true);
             }
         }
+    }
+
+    // Read while a writer may still hold the file, with the sharing the log itself uses.
+    private static byte[] ReadShared(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var copy = new MemoryStream();
+        stream.CopyTo(copy);
+        return copy.ToArray();
     }
 
     private static bool Writes(AgentLog log)
