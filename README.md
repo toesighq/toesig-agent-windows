@@ -40,6 +40,14 @@ from the server's protocol package, with the protocol version it was copied at b
 for byte, with a check that refuses any message that fails it and ignores, and counts, a kind of message it does not know
 from a newer server; the connection that feeds that check comes next.
 
+## How it runs
+
+Two small programs, both running as the signed-in Windows user with no console window, and neither ever asking for
+administrator rights: the agent, and a supervisor that starts it, starts it again ten seconds after it stops unexpectedly and
+leaves it stopped when it stops on purpose. One of each runs in a user's session. Each keeps a small log under
+`%LOCALAPPDATA%\Toesig`, held to a few megabytes. Both programs are built, and the tests start them on the computer that runs
+the tests; nothing installs them yet or starts them when someone signs in.
+
 ## Building
 
 You need Windows and the .NET SDK named in [`global.json`](global.json) (10.0).

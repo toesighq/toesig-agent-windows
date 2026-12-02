@@ -1,12 +1,13 @@
+using System.ComponentModel;
 using Toesig.Agent.Core.RunModel;
 
 namespace Toesig.Agent.Tests;
 
 /// <summary>
 /// @ac(W35-S4-AC6) The supervisor's rules (ADR-0072 items 3 and 4), driven without processes or real time: a non-zero exit is
-/// restarted after ten seconds and a clean one is not; an agent that found its lock held is tried again once a minute with a log
-/// line each time; a stop request ends the supervisor. The executables, their manifests and a run on this machine are the rest of the
-/// criterion, still to come.
+/// restarted after ten seconds and a clean one is not; an agent that found its lock held, or that could not be started at all, is
+/// tried again once a minute with a log line each time; a stop request ends the supervisor. The executables, their manifests and a
+/// run on this computer are in <see cref="RunModelTests"/>.
 /// </summary>
 internal static class SupervisionTests
 {
@@ -37,6 +38,33 @@ internal static class SupervisionTests
         (_, List<TimeSpan> waits3, int runs3) = Drive([ExitCodes.Clean]);
         h.Expect(runs3 == 1 && waits3.Count == 0, "a clean first exit is the end: nothing restarted, no wait");
 
+        h.Section("an agent that cannot be started: tried again in a minute, never the end of the supervisor (added 2026-12-02)");
+
+        SupervisorDecision missing = SupervisorPolicy.AfterStartFailure(new Win32Exception(2));
+        h.Expect(missing.Restart && missing.After == TimeSpan.FromMinutes(1), "an agent that could not be started is tried again after a minute");
+        h.Expect(missing.Why.Contains("could not be started (Windows error 2)", StringComparison.Ordinal), "and the log line gives Windows' error number");
+        SupervisorDecision named = SupervisorPolicy.AfterStartFailure(new InvalidOperationException(@"C:\Users\someone\AppData\Local\Programs\Toesig"));
+        h.Expect(named.Restart && named.Why.Contains(nameof(InvalidOperationException), StringComparison.Ordinal) && !named.Why.Contains("someone", StringComparison.Ordinal), "never the message, which can name the path and so the user's account");
+
+        (List<string> startLog, List<TimeSpan> waits4, int runs4) = Drive([Unstartable, Unstartable, ExitCodes.Clean]);
+        h.Expect(runs4 == 3 && waits4.SequenceEqual([TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1)]), "an agent that cannot be started is tried again once a minute, and runs once it can");
+        h.Expect(startLog.Count == 3 && startLog.Take(2).All(line => line.Contains("could not be started (Windows error 2)", StringComparison.Ordinal)), "with a line in the log for each attempt");
+
+        (List<string> faultLog, List<TimeSpan> waits5, int runs5) = Drive(run => run == 0 ? Task.FromException<int>(new InvalidOperationException("no process")) : Task.FromResult(ExitCodes.Clean));
+        h.Expect(runs5 == 2 && waits5.SequenceEqual([TimeSpan.FromMinutes(1)]) && faultLog[0].Contains(nameof(InvalidOperationException), StringComparison.Ordinal), "and so is a start that fails later, as a failed task");
+
+        Exception? bug = null;
+        try
+        {
+            Drive(_ => throw new FormatException("a fault of the supervisor's own"));
+        }
+        catch (FormatException thrown)
+        {
+            bug = thrown;
+        }
+
+        h.Expect(bug is not null, "a fault in the supervisor itself is not taken for a failed start and retried for ever");
+
         using var stop = new CancellationTokenSource();
         int stoppedRuns = 0;
         var stopping = new SupervisorLoop(
@@ -55,7 +83,17 @@ internal static class SupervisionTests
         h.Equal(stoppedRuns, 1, "a stop request during the wait ends the supervisor without another start (a sign-out, a shutdown)");
     }
 
-    private static (List<string> Log, List<TimeSpan> Waits, int Runs) Drive(int[] exits)
+    // An exit code no agent returns, standing in these tests for an agent Windows could not start at all (error 2: no such file).
+    private const int Unstartable = int.MinValue;
+
+    private static (List<string> Log, List<TimeSpan> Waits, int Runs) Drive(int[] exits) => Drive(run =>
+    {
+        int exit = exits[Math.Min(run, exits.Length - 1)];
+        return exit == Unstartable ? throw new Win32Exception(2) : Task.FromResult(exit);
+    });
+
+    // The agent is a function of the run's number, from zero.
+    private static (List<string> Log, List<TimeSpan> Waits, int Runs) Drive(Func<int, Task<int>> agent)
     {
         var log = new List<string>();
         var waits = new List<TimeSpan>();
@@ -71,7 +109,7 @@ internal static class SupervisionTests
                     enough.Cancel();
                 }
 
-                return Task.FromResult(exits[Math.Min(runs - 1, exits.Length - 1)]);
+                return agent(runs - 1);
             },
             (delay, _) =>
             {

@@ -27,6 +27,7 @@ internal static partial class PublicTreeTests
         "json-schema.org",    // the schema's own $schema
         "www.apache.org",     // the licence's own text
         "learn.microsoft.com", // documentation links in comments
+        "schemas.microsoft.com", // the XML namespaces of a Windows application manifest
     ];
 
     // The tests' made-up server, under the reserved .invalid domain (RFC 2606, RFC 6761), which can never resolve. Named exactly,

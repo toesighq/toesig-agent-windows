@@ -1,6 +1,8 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/Toesig.Agent/Toesig.Agent.csproj" />
     <Project Path="src/Toesig.Agent.Core/Toesig.Agent.Core.csproj" />
+    <Project Path="src/Toesig.Supervisor/Toesig.Supervisor.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Toesig.Agent.Tests/Toesig.Agent.Tests.csproj" />

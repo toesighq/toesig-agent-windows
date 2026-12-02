@@ -34,9 +34,12 @@ public sealed class AgentLog
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
     }
 
-    /// <summary>Where the agent keeps it: %LOCALAPPDATA%\Toesig\agent.log for the user it runs as.</summary>
-    public static string DefaultPath =>
-        System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Toesig", "agent.log");
+    /// <summary>The agent's own folder, %LOCALAPPDATA%\Toesig for the user it runs as, which uninstall removes (ADR-0072).</summary>
+    public static string Folder =>
+        System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Toesig");
+
+    /// <summary>Where the agent keeps its log: agent.log in <see cref="Folder"/>. The supervisor's is supervisor.log beside it.</summary>
+    public static string DefaultPath => System.IO.Path.Combine(Folder, "agent.log");
 
     public string Path { get; }
 

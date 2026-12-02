@@ -38,6 +38,17 @@
     <Error Text="Only a Debug build may define TOESIG_DEVELOPMENT (ADR-0076); this is a $(Configuration) build." />
   </Target>
 
+  <!-- Never elevated (ADR-0072 item 1): every shipped executable carries its own manifest, and the build refuses one that asks
+       for administrator rights. CI shows this refusal on every push. -->
+  <Target Name="RefuseElevation" BeforeTargets="CoreCompile" Condition="'$(ToesigShipped)' == 'true'">
+    <Error Condition="'$(ApplicationManifest)' == ''" Text="A shipped executable must carry its own manifest (ADR-0072)." />
+    <PropertyGroup>
+      <_ToesigManifest>$([System.IO.File]::ReadAllText($([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(ApplicationManifest)'))))</_ToesigManifest>
+    </PropertyGroup>
+    <Error Condition="$(_ToesigManifest.Contains('requireAdministrator')) or $(_ToesigManifest.Contains('highestAvailable'))"
+           Text="A shipped executable may never ask for elevation (ADR-0072), and $(ApplicationManifest) does." />
+  </Target>
+
   <PropertyGroup Condition="'$(CI)' == 'true'">
     <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
     <RestoreLockedMode>true</RestoreLockedMode>

@@ -14,6 +14,16 @@ internal static partial class WorkflowTests
 {
     private const string GuardBuild = "if out=$(dotnet build src/Toesig.Agent.Core --no-restore --configuration Release -p:DefineConstants=TOESIG_DEVELOPMENT";
     private const string GuardRefusal = "grep -q \"Only a Debug build may define TOESIG_DEVELOPMENT\"";
+    private const string ElevationBuild = "if out=$(dotnet build src/Toesig.Supervisor --no-restore --configuration Release -p:ApplicationManifest=../../tests/fixtures/elevated.manifest";
+    private const string ElevationRefusal = "grep -q \"A shipped executable may never ask for elevation\"";
+
+    // A guard shown refusing: the build it must stop, a failed run if that build succeeds, and a check that the guard stopped it.
+    private static bool RefusedAtGuard(List<string> commands, string build, string refusal)
+    {
+        int at = commands.FindIndex(c => c.StartsWith(build, StringComparison.Ordinal));
+        return at >= 0 && at + 1 < commands.Count && commands[at + 1].EndsWith("exit 1", StringComparison.Ordinal)
+            && commands.Any(c => c.StartsWith(refusal, StringComparison.Ordinal));
+    }
 
     public static void Run(Harness h)
     {
@@ -35,6 +45,13 @@ internal static partial class WorkflowTests
             "            echo \"$out\"; exit 1",
             "          fi",
             "          " + GuardRefusal + " <<< \"$out\" || exit 1",
+            "      - name: elevation",
+            "        shell: bash",
+            "        run: |",
+            "          " + ElevationBuild + " 2>&1); then",
+            "            echo \"$out\"; echo built; exit 1",
+            "          fi",
+            "          " + ElevationRefusal + " <<< \"$out\" || exit 1",
             "      - run: dotnet build Toesig.Agent.slnx --no-restore --configuration Debug",
             "      - run: dotnet run --project tests/Toesig.Agent.Tests --configuration Debug --no-build");
         h.Expect(Problems(good).Count == 0, Problems(good).Count == 0 ? "a workflow that keeps every rule passes" : "the planted workflow: " + string.Join("; ", Problems(good)));
@@ -50,6 +67,9 @@ internal static partial class WorkflowTests
         h.Expect(Problems(good.Replace(" -p:DefineConstants=TOESIG_DEVELOPMENT", "")).Count > 0, "a workflow that never asks a release build for the constant is refused");
         h.Expect(Problems(good.Replace("echo \"$out\"; exit 1", "echo \"$out\"; true")).Count > 0, "and one that does not fail when that build succeeds");
         h.Expect(Problems(good.Replace("          " + GuardRefusal, "          # " + GuardRefusal)).Count > 0, "and one that does not check the refusal came from the guard");
+        h.Expect(Problems(good.Replace(" -p:ApplicationManifest=../../tests/fixtures/elevated.manifest", "")).Count > 0, "a workflow that never plants an elevating manifest is refused");
+        h.Expect(Problems(good.Replace("echo built; exit 1", "echo built; true")).Count > 0, "and one that does not fail when that build succeeds");
+        h.Expect(Problems(good.Replace("          " + ElevationRefusal, "          # " + ElevationRefusal)).Count > 0, "and one that does not check the elevation guard refused it");
         h.Expect(Commands("run: |\n  a\n  # b\n\n  c\nnext: d\nrun: e # f\n").SequenceEqual(["a", "c", "e # f"]), "commands are read from run blocks and lines, comments and blank lines skipped");
 
         h.Section("the repository's own CI workflow and build settings");
@@ -188,10 +208,14 @@ internal static partial class WorkflowTests
 
         // The guard's refusal: a release build asked for the constant, a failed run if that build succeeds, and a check that what
         // stopped it was the guard and not something else.
-        int guard = commands.FindIndex(c => c.StartsWith(GuardBuild, StringComparison.Ordinal));
-        if (guard < 0 || guard + 1 >= commands.Count || !commands[guard + 1].EndsWith("exit 1", StringComparison.Ordinal) || !Runs(GuardRefusal))
+        if (!RefusedAtGuard(commands, GuardBuild, GuardRefusal))
         {
             problems.Add("a release build carrying the development constant is never shown refused at its guard");
+        }
+
+        if (!RefusedAtGuard(commands, ElevationBuild, ElevationRefusal))
+        {
+            problems.Add("an executable asking for elevation is never shown refused at its guard");
         }
 
         if (!Regex.IsMatch(workflow, @"^\s+push:\s*\n\s+branches:\s*\[main\]", RegexOptions.Multiline) || !Regex.IsMatch(workflow, @"^\s+pull_request:", RegexOptions.Multiline))

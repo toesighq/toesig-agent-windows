@@ -1,3 +1,5 @@
+using System.ComponentModel;
+
 namespace Toesig.Agent.Core.RunModel;
 
 /// <summary>The exit codes the agent and the supervisor agree on (ADR-0072 item 4).</summary>
@@ -28,8 +30,8 @@ public readonly record struct SupervisorDecision(bool Restart, TimeSpan After, s
 
 /// <summary>
 /// The macOS LaunchAgent's rule, kept on Windows (ADR-0072 item 3): a non-zero exit is restarted after ten seconds and a clean exit
-/// is not, so the uninstaller and the updater can stop the agent without a fight; and an agent that found its lock held is tried
-/// again once a minute, with a line in the log each time.
+/// is not, so the uninstaller and the updater can stop the agent without a fight; and an agent that found its lock held, or that
+/// could not be started at all, is tried again once a minute, with a line in the log each time.
 /// </summary>
 public static class SupervisorPolicy
 {
@@ -43,6 +45,18 @@ public static class SupervisorPolicy
         ExitCodes.LockHeld => new SupervisorDecision(true, LockRetryDelay, "another agent holds this session's lock; trying again in a minute"),
         _ => new SupervisorDecision(true, RestartDelay, $"the agent exited with code {exitCode}; starting it again in ten seconds"),
     };
+
+    /// <summary>
+    /// What to do when the agent could not be started at all (ADR-0072 item 3, added 2026-12-02): its file missing, half-way through
+    /// being replaced by an update or refused by Windows. Tried again in a minute, as a held lock is, so the supervisor never ends
+    /// there. The log line gives Windows' error number, or the kind of failure, never the message: that names the path, and so the
+    /// user's account.
+    /// </summary>
+    public static SupervisorDecision AfterStartFailure(Exception error)
+    {
+        string what = error is Win32Exception windows ? $"Windows error {windows.NativeErrorCode}" : error.GetType().Name;
+        return new SupervisorDecision(true, LockRetryDelay, $"the agent could not be started ({what}); trying again in a minute");
+    }
 }
 
 /// <summary>
@@ -57,8 +71,18 @@ public sealed class SupervisorLoop(Func<CancellationToken, Task<int>> runAgent, 
     {
         while (!stop.IsCancellationRequested)
         {
-            int exitCode = await runAgent(stop).ConfigureAwait(false);
-            SupervisorDecision decision = SupervisorPolicy.AfterExit(exitCode);
+            SupervisorDecision decision;
+            try
+            {
+                decision = SupervisorPolicy.AfterExit(await runAgent(stop).ConfigureAwait(false));
+            }
+            catch (Exception error) when (error is Win32Exception or InvalidOperationException)
+            {
+                // Windows would not start it: tried again later, never the end of the supervisor. Any other fault is the
+                // supervisor's own, and is not hidden behind a retry.
+                decision = SupervisorPolicy.AfterStartFailure(error);
+            }
+
             log(decision.Why);
             if (!decision.Restart)
             {
