@@ -1,6 +1,7 @@
 using System.Net.Http;
 using System.Net.Security;
 using System.Runtime.Versioning;
+using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using Toesig.Agent.Core;
 using Toesig.Agent.Core.Configuration;
@@ -9,15 +10,19 @@ using Toesig.Agent.Core.Transport;
 namespace Toesig.Agent.Tests;
 
 /// <summary>
-/// @ac(W35-S2-AC6) What a connection trusts (ADR-0079 decisions 2 and 3), over real connections to a server inside the test: the
-/// handshake fetches nothing a certificate names, so a server whose issuer is only at an address in its certificate is refused and
-/// that address is never reached; and revocation is not checked when a pin matches the server's own key, since rotating that pin is
-/// the revocation, but is checked when only an authority's key matched, after the pin, refusing unless the server's certificate is
-/// shown not revoked. A revocation list is published on the loopback, built from the loopback's own address.
+/// @ac(W35-S2-AC6) What a connection trusts (ADR-0079 decisions 2 and 3). The handshake fetches nothing a certificate names: a chain
+/// built by the handshake's own policy stops short of an issuer that only an address names and never fetches it, while the same chain
+/// allowed to download does, and a real connection through the agent's own handler is shown handing over a chain built by that
+/// policy. Revocation is not checked when a pin matches the server's own key, since rotating that pin is the revocation; when only an
+/// authority's key matched, the server's certificate and every authority below the root are checked after the pin, and the connection
+/// is refused unless each is shown not revoked. Revocation lists are published on the loopback, built from the loopback's own address.
+/// Not shown: the check against the system's own roots, which a test cannot use without installing a root.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static class ConnectionSecurityTests
 {
+    private const string Revoked = "an authority revoked the server's certificate or one above it";
+    private const string Unchecked = "could not be checked for revocation";
     private static readonly string _tenant = Guid.NewGuid().ToString("D");
 
     public static void Run(Harness h)
@@ -27,8 +32,10 @@ internal static class ConnectionSecurityTests
         try
         {
             NothingFetched(h, folder);
+            Handshake(h, folder);
 #if TOESIG_DEVELOPMENT
             Revocation(h, folder);
+            Authorities(h, folder);
 #endif
         }
         finally
@@ -41,19 +48,63 @@ internal static class ConnectionSecurityTests
     {
         h.Section("the handshake fetches nothing a certificate names (W35-S2-AC6)");
 
-        using var files = new TestFileServer();
+        using var files = new TestFileServer { ContentType = "application/pkix-cert" };
         using var authority = new TestAuthority(intermediateAt: files.Address);
         files.Content = authority.Intermediate!.RawData;
         LaunchConfiguration where = Configure([TestAuthority.PinOf(authority.Server)], BuildKind.IsDevelopment ? authority.WriteRoot(folder) : null);
         var security = new ConnectionSecurity(where);
 
         // The chain as the handshake builds it, with the handshake's own policy. A server inside the test cannot show this end to end:
-        // Windows' own TLS server fetches what its certificate names and presents it, as a probe on this computer showed, so the
-        // client would never need to fetch it. The policy is what the handshake applies.
+        // Windows' own TLS server fetches what its certificate names and presents it, as a probe on this computer showed.
         using var chain = new X509Chain { ChainPolicy = security.ClientOptions().CertificateChainPolicy! };
         bool built = chain.Build(authority.Server);
-        h.Expect(!built && chain.ChainElements.Count == 1 && files.Asked == 0, "the handshake's chain for a certificate whose issuer is only at an address it names stops short, and that address is never fetched");
+        bool stopped = !built && chain.ChainElements.Count == 1 && files.Asked == 0;
+        h.Expect(stopped, $"the handshake's chain for a certificate whose issuer is only at an address it names stops short, and that address is never fetched{(stopped ? "" : $" (built {built}, {chain.ChainElements.Count} certificates, fetched {files.Asked} times: {string.Join(", ", chain.ChainStatus.Select(status => status.Status))})")}");
         h.Expect(!security.Accepts(authority.Server, chain, SslPolicyErrors.RemoteCertificateChainErrors) && files.Asked == 0, "the certificate is then refused, and judging it fetches nothing either");
+
+        // The control: the same certificate, allowed to download, is completed from that address, so only the policy kept it unfetched.
+        using var control = new X509Chain();
+        control.ChainPolicy.DisableCertificateDownloads = false;
+        control.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        control.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+        control.ChainPolicy.CustomTrustStore.Add(authority.Root);
+        h.Expect(control.Build(authority.Server) && files.Asked >= 1, "while a chain allowed to download fetches the issuer from that address and is completed by it");
+    }
+
+    private static void Handshake(Harness h, string folder)
+    {
+        h.Section("the agent's own handler applies that policy on a real connection");
+
+        using var authority = new TestAuthority();
+        using var server = new TestHttpsServer(authority.Server, _ => new ServedAnswer(200, "{}"));
+        LaunchConfiguration where = Configure([TestAuthority.PinOf(authority.Server)], BuildKind.IsDevelopment ? authority.WriteRoot(folder) : null);
+        h.Expect(new ConnectionSecurity(where).ClientOptions().EnabledSslProtocols == (SslProtocols.Tls12 | SslProtocols.Tls13), "only TLS 1.2 and 1.3 are offered");
+
+        // The handler as the agent makes it, its certificate callback wrapped to note the chain it is handed before the agent judges it.
+        SocketsHttpHandler handler = AgentConnections.Handler(where, null, server.Connect);
+        RemoteCertificateValidationCallback judge = handler.SslOptions.RemoteCertificateValidationCallback!;
+        bool called = false, downloadsOff = false, revocationOff = false;
+        handler.SslOptions.RemoteCertificateValidationCallback = (sender, certificate, chain, errors) =>
+        {
+            called = true;
+            downloadsOff = chain?.ChainPolicy.DisableCertificateDownloads == true;
+            revocationOff = chain?.ChainPolicy.RevocationMode == X509RevocationMode.NoCheck;
+            return judge(sender, certificate, chain, errors);
+        };
+
+        using (var http = new HttpClient(handler))
+        {
+            try
+            {
+                using HttpResponseMessage answered = http.GetAsync(new Uri(where.Server, "check")).GetAwaiter().GetResult();
+            }
+            catch (HttpRequestException)
+            {
+                // A release build refuses the test's root; the chain it was handed is what this checks.
+            }
+        }
+
+        h.Expect(called && downloadsOff && revocationOff, "the chain a real handshake hands over was built with downloads and revocation off");
     }
 
 #if TOESIG_DEVELOPMENT
@@ -87,7 +138,7 @@ internal static class ConnectionSecurityTests
             files.Content = authority.RevocationList(serverRevoked: true);
             LaunchConfiguration authorityKey = Configure([TestAuthority.PinOf(authority.Root)], authority.WriteRoot(folder));
             h.Expect(!Reaches(authorityKey, server, out List<string> said) && server.Requests.Count == 0, "a certificate the authority has revoked is refused, and the server is sent nothing");
-            h.Expect(said.Any(line => line.Contains("has been revoked", StringComparison.Ordinal)), "saying it was revoked");
+            h.Expect(said.Any(line => line.Contains(Revoked, StringComparison.Ordinal)) && !said.Any(line => line.Contains(Unchecked, StringComparison.Ordinal)), "saying it was revoked");
         }
 
         using (var authority = new TestAuthority(revocationList: TestFileServer.Nowhere()))
@@ -95,8 +146,48 @@ internal static class ConnectionSecurityTests
         {
             LaunchConfiguration authorityKey = Configure([TestAuthority.PinOf(authority.Root)], authority.WriteRoot(folder));
             h.Expect(!Reaches(authorityKey, server, out List<string> said) && server.Requests.Count == 0, "and when the authority's revocation service cannot be reached, the connection is refused too: unknown is not good enough");
-            h.Expect(said.Any(line => line.Contains("could not be learnt", StringComparison.Ordinal)), "saying why");
+            h.Expect(said.Any(line => line.Contains(Unchecked, StringComparison.Ordinal)) && !said.Any(line => line.Contains(Revoked, StringComparison.Ordinal)), "saying why");
         }
+
+        using (var authority = new TestAuthority())
+        using (var server = new TestHttpsServer(authority.Server, _ => new ServedAnswer(200, "{}")))
+        {
+            LaunchConfiguration authorityKey = Configure([TestAuthority.PinOf(authority.Root)], authority.WriteRoot(folder));
+            h.Expect(!Reaches(authorityKey, server, out List<string> said) && server.Requests.Count == 0 && said.Any(line => line.Contains(Unchecked, StringComparison.Ordinal)), "a certificate that names no revocation service cannot be shown not revoked, so a pin on an authority's key refuses it");
+        }
+
+        using (var files = new TestFileServer())
+        using (var authority = new TestAuthority(revocationList: files.Address))
+        using (var server = new TestHttpsServer(authority.Server, _ => new ServedAnswer(200, "{}")))
+        {
+            files.Content = authority.RevocationList(serverRevoked: false, expired: true);
+            LaunchConfiguration authorityKey = Configure([TestAuthority.PinOf(authority.Root)], authority.WriteRoot(folder));
+            h.Expect(!Reaches(authorityKey, server, out _) && server.Requests.Count == 0, "and a revocation list past its next update is no answer either");
+        }
+    }
+
+    private static void Authorities(Harness h, string folder)
+    {
+        h.Section("every authority below a pinned root is checked too (W35-S2-AC6, development build)");
+
+        using var leaves = new TestFileServer();
+        using var middles = new TestFileServer();
+        using var authority = new TestAuthority(revocationList: leaves.Address, presentedIntermediate: middles.Address);
+        using var server = new TestHttpsServer(authority.Server, _ => new ServedAnswer(200, "{}"), authority.Presented);
+        leaves.Content = authority.RevocationList(serverRevoked: false);
+        LaunchConfiguration rootKey = Configure([TestAuthority.PinOf(authority.Root)], authority.WriteRoot(folder));
+
+        middles.Content = authority.RootRevocationList(intermediateRevoked: false);
+        h.Expect(Reaches(rootKey, server, out _) && leaves.Asked >= 1 && middles.Asked >= 1, "pinned on the root, the server's certificate and the intermediate above it are each shown not revoked, by their own authority's list");
+
+        using var revokedLeaves = new TestFileServer();
+        using var revokedMiddles = new TestFileServer();
+        using var revokedAuthority = new TestAuthority(revocationList: revokedLeaves.Address, presentedIntermediate: revokedMiddles.Address);
+        using var revokedServer = new TestHttpsServer(revokedAuthority.Server, _ => new ServedAnswer(200, "{}"), revokedAuthority.Presented);
+        revokedLeaves.Content = revokedAuthority.RevocationList(serverRevoked: false);
+        revokedMiddles.Content = revokedAuthority.RootRevocationList(intermediateRevoked: true);
+        LaunchConfiguration revokedRoot = Configure([TestAuthority.PinOf(revokedAuthority.Root)], revokedAuthority.WriteRoot(folder));
+        h.Expect(!Reaches(revokedRoot, revokedServer, out List<string> said) && revokedServer.Requests.Count == 0 && said.Any(line => line.Contains(Revoked, StringComparison.Ordinal)), "an intermediate its root revoked cannot vouch for a server, though the server's own certificate is on no list");
     }
 #endif
 

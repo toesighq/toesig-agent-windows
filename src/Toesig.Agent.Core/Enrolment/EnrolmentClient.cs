@@ -2,6 +2,7 @@ using System.Buffers.Text;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Runtime.Versioning;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Toesig.Agent.Core.Configuration;
@@ -41,6 +42,9 @@ public enum EnrolmentOutcome
     /// <summary>The server answered with a failure of its own.</summary>
     ServerError,
 
+    /// <summary>The server answered as it never answers a well-formed enrolment: the agent's own mistake, logged by its status.</summary>
+    ProtocolError,
+
     /// <summary>The server's answer to an enrolment was not as the protocol says, so nothing was kept.</summary>
     Malformed,
 
@@ -61,7 +65,7 @@ public sealed record EnrolmentResult(EnrolmentOutcome Outcome, string? Reason = 
 [SupportedOSPlatform("windows")]
 public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore store, HttpMessageInvoker http, string agentVersion, Action<string>? log = null)
 {
-    /// <summary>The server's code alphabet: no O or 0, no I, L or 1. W35-S1-AC8 keeps it the same as the server's.</summary>
+    /// <summary>The server's code alphabet: no O or 0, no I, L or 1. Keeping it, and <see cref="ToldApart"/>, the same as the server's is W35-S1-AC8's, still open.</summary>
     public const string Alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
     /// <summary>The refusals the server tells apart, each reaching the parent as a sentence of its own (W35-S3-AC4).</summary>
@@ -112,15 +116,15 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
     }
 
     /// <summary>A 201's answer: the device id, the credential and whether the computer was enrolled again; false when malformed.</summary>
-    public static bool TryReadAnswer(ReadOnlySpan<byte> json, out Guid deviceId, out byte[]? secret, out bool reEnrolled)
+    public static bool TryReadAnswer(ReadOnlyMemory<byte> json, out Guid deviceId, out byte[]? secret, out bool reEnrolled)
     {
         deviceId = Guid.Empty;
         secret = null;
         reEnrolled = false;
         try
         {
-            var reader = new Utf8JsonReader(json, new JsonReaderOptions { MaxDepth = 4 });
-            using JsonDocument answer = JsonDocument.ParseValue(ref reader);
+            // Parse, not ParseValue: anything after the one object refuses the answer.
+            using JsonDocument answer = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 4 });
             JsonElement root = answer.RootElement;
             if (root.ValueKind != JsonValueKind.Object
                 || !root.TryGetProperty("deviceId", out JsonElement device) || device.ValueKind != JsonValueKind.String
@@ -142,7 +146,7 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
         }
     }
 
-    /// <summary>Redeems the code the parent typed. Never throws for anything the network or the server does.</summary>
+    /// <summary>Redeems the code the parent typed. Never throws for anything the network or the server does; the caller's own cancellation ends it as cancellation does.</summary>
     public async Task<EnrolmentResult> RedeemAsync(string typedCode, CancellationToken cancel = default)
     {
         if (NormalisedCode(typedCode) is not { } code)
@@ -156,9 +160,10 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
             return new EnrolmentResult(EnrolmentOutcome.NoIdentity);
         }
 
+        byte[] body = Body(code, serial);
         using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(where.Server, "api/enrol/redeem"))
         {
-            Content = new ByteArrayContent(Body(code, serial)),
+            Content = new ByteArrayContent(body),
         };
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
@@ -169,7 +174,7 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
             using HttpResponseMessage response = await http.SendAsync(request, timeout.Token).ConfigureAwait(false);
             return await Answered(response, timeout.Token).ConfigureAwait(false);
         }
-        catch (HttpRequestException error) when (error.HttpRequestError == HttpRequestError.SecureConnectionError)
+        catch (HttpRequestException error) when (error.HttpRequestError == HttpRequestError.SecureConnectionError && error.InnerException is AuthenticationException)
         {
             log?.Invoke("enrolment was refused because the school's server could not be trusted");
             return new EnrolmentResult(EnrolmentOutcome.CertificateRefused);
@@ -184,6 +189,11 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
             log?.Invoke("the school's server did not answer the enrolment in time");
             return new EnrolmentResult(EnrolmentOutcome.Unreachable);
         }
+        finally
+        {
+            // The code, as sent, is wiped; the string it came from cannot be.
+            CryptographicOperations.ZeroMemory(body);
+        }
     }
 
     private async Task<EnrolmentResult> Answered(HttpResponseMessage response, CancellationToken cancel)
@@ -195,7 +205,21 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
             return new EnrolmentResult(EnrolmentOutcome.Redirected);
         }
 
-        byte[]? answer = await Read(response.Content, cancel).ConfigureAwait(false);
+        // Only a 201 or a 400 is read: any other answer is judged by its status, and a body that stalls cannot hold it.
+        byte[]? answer = status is 201 or 400 ? await Read(response.Content, cancel).ConfigureAwait(false) : null;
+        try
+        {
+            return Judged(status, answer);
+        }
+        finally
+        {
+            // The answer held the credential as text; it is wiped once read.
+            CryptographicOperations.ZeroMemory(answer);
+        }
+    }
+
+    private EnrolmentResult Judged(int status, byte[]? answer)
+    {
         if (status == 201)
         {
             if (answer is null || !TryReadAnswer(answer, out Guid deviceId, out byte[]? secret, out bool reEnrolled))
@@ -220,9 +244,9 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
             }
         }
 
-        if (status == 400 && answer is not null && ToldApartReason(answer) is { } reason)
+        if (status == 400 && answer is not null && IsRefusal(answer, out string? reason))
         {
-            return new EnrolmentResult(EnrolmentOutcome.Refused, reason);
+            return reason is not null ? new EnrolmentResult(EnrolmentOutcome.Refused, reason) : new EnrolmentResult(EnrolmentOutcome.NotAccepted);
         }
 
         if (status == 429)
@@ -236,7 +260,8 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
             return new EnrolmentResult(EnrolmentOutcome.ServerError);
         }
 
-        return new EnrolmentResult(EnrolmentOutcome.NotAccepted);
+        log?.Invoke($"the school's server answered the enrolment as it never answers a well-formed one ({status}), which is the agent's own mistake");
+        return new EnrolmentResult(EnrolmentOutcome.ProtocolError);
     }
 
     private byte[] Body(string code, string serial)
@@ -256,22 +281,27 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
         return body.ToArray();
     }
 
-    // A refusal's reason, when it is one the server tells apart; any other reason, or none, is the one plain refusal.
-    private static string? ToldApartReason(byte[] answer)
+    // Whether a 400 is the server's refusal of a code (its error enrolment_failed), with the reason when it is one the server tells
+    // apart; any other 400 means the agent's request was not as the server takes it.
+    private static bool IsRefusal(byte[] answer, out string? toldApart)
     {
+        toldApart = null;
         try
         {
             using JsonDocument refusal = JsonDocument.Parse(answer, new JsonDocumentOptions { MaxDepth = 4 });
-            return refusal.RootElement.ValueKind == JsonValueKind.Object
-                && refusal.RootElement.TryGetProperty("error", out JsonElement error) && error.ValueEquals("enrolment_failed")
-                && refusal.RootElement.TryGetProperty("reason", out JsonElement reason) && reason.ValueKind == JsonValueKind.String
-                && reason.GetString() is { } named && ToldApart.Contains(named)
-                ? named
-                : null;
+            JsonElement root = refusal.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("error", out JsonElement error) || !error.ValueEquals("enrolment_failed"))
+            {
+                return false;
+            }
+
+            string? named = root.TryGetProperty("reason", out JsonElement reason) && reason.ValueKind == JsonValueKind.String ? reason.GetString() : null;
+            toldApart = named is not null && ToldApart.Contains(named) ? named : null;
+            return true;
         }
         catch (JsonException)
         {
-            return null;
+            return false;
         }
     }
 

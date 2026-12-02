@@ -37,8 +37,9 @@ school. They are never written into this source code.
 
 Nothing a certificate names is fetched before its pin is checked, and no connection follows a redirect. When a pin names
 the server's own key, as the school's server is set up to keep it, that is the whole check; when it names a certificate
-authority's key instead, the server's certificate must also be shown not revoked, or the connection is refused. Enrolment
-sends the code the parent typed, once, to the school's server, with the computer's name and the code described under
+authority's key instead, the server's certificate and any authority below the root must also be shown not revoked, or the
+connection is refused. Enrolment
+sends the code the parent typed, once, to the school's server, with the computer's name and the identifier described under
 "What it keeps", and keeps the credential the server returns. Enrolment and these checks are built and tested against a
 server inside the tests; setup's window, which takes the code, comes later.
 
@@ -63,9 +64,9 @@ When a parent completes setup, the school's server gives the agent a secret of i
 it encrypted with Windows' data protection (DPAPI) for the signed-in user, in `%LOCALAPPDATA%\Toesig\credential`, which
 uninstalling removes, and never writes the secret itself to any file. It is kept for the server and relay it was enrolled with,
 and an agent whose configuration is changed afterwards to name another sends it nowhere. To tell the school's server which
-computer it is, the agent sends the computer's name and a code made from Windows' identifier for this installation of Windows
-and the school's id: the same every time for that school, unrelated for any other school and never the identifier itself. Both
-are built and tested; nothing sends them yet.
+computer it is, the agent sends the computer's name and an identifier made from Windows' own for this installation of Windows
+and the school's id: the same every time for that school, unrelated for any other school and never Windows' identifier itself.
+Enrolment sends them; the connection that will carry the credential comes next.
 
 ## Building
 

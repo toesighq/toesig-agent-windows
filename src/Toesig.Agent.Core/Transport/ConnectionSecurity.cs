@@ -1,4 +1,5 @@
 using System.Net.Security;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Toesig.Agent.Core.Configuration;
@@ -10,8 +11,9 @@ namespace Toesig.Agent.Core.Transport;
 /// and no revocation checked, so a certificate the server presents can make the agent fetch nothing, and the certificate is judged by
 /// <see cref="PinnedCertificateValidator"/> alone (ADR-0076 decision 4). When a pin matches the server's own certificate, that is the
 /// whole decision: the school controls that key, and rotating the pin is the revocation. When only an authority's key matched, the
-/// server's certificate is then checked for revocation, online and for that certificate alone, and refused unless it is shown not
-/// revoked: revoked and unknown both refuse.
+/// server's certificate and every authority below the root are then checked for revocation, online, on a chain that must still hold
+/// a pinned key, and refused unless each is shown not revoked: revoked and unknown both refuse, and a certificate that names no
+/// revocation service is unknown. TLS 1.2 and 1.3 only.
 /// </summary>
 public sealed class ConnectionSecurity
 {
@@ -33,6 +35,7 @@ public sealed class ConnectionSecurity
     /// <summary>The handshake's options: nothing downloaded, no revocation, and the certificate judged here. The host is the caller's.</summary>
     public SslClientAuthenticationOptions ClientOptions() => new()
     {
+        EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
         CertificateChainPolicy = new X509ChainPolicy
         {
             DisableCertificateDownloads = true,
@@ -65,7 +68,8 @@ public sealed class ConnectionSecurity
     {
         using var check = new X509Chain();
         check.ChainPolicy.RevocationMode = X509RevocationMode.Online;
-        check.ChainPolicy.RevocationFlag = X509RevocationFlag.EndCertificateOnly;
+        // Every certificate but the root: an authority below a pinned root that was itself revoked cannot vouch for the server.
+        check.ChainPolicy.RevocationFlag = X509RevocationFlag.ExcludeRoot;
         check.ChainPolicy.UrlRetrievalTimeout = _revocationWait;
         if (_anchors is not null)
         {
@@ -80,18 +84,29 @@ public sealed class ConnectionSecurity
         }
 
         bool built = check.Build(server);
-        X509ChainStatusFlags found = check.ChainElements.Count == 0
-            ? X509ChainStatusFlags.NoError
-            : check.ChainElements[0].ChainElementStatus.Aggregate(X509ChainStatusFlags.NoError, (all, status) => all | status.Status);
+        if (check.ChainElements.Count == 0)
+        {
+            _log?.Invoke("the server's certificate could not be checked for revocation, and a pin on an authority's key needs it, so the connection was refused");
+            return false;
+        }
+
+        X509ChainStatusFlags found = check.ChainStatus.Aggregate(X509ChainStatusFlags.NoError, (all, status) => all | status.Status);
         if ((found & X509ChainStatusFlags.Revoked) != 0)
         {
-            _log?.Invoke("the server's certificate has been revoked, so the connection was refused");
+            _log?.Invoke("an authority revoked the server's certificate or one above it, so the connection was refused");
             return false;
         }
 
         if ((found & (X509ChainStatusFlags.RevocationStatusUnknown | X509ChainStatusFlags.OfflineRevocation)) != 0 || !built)
         {
-            _log?.Invoke("whether the server's certificate has been revoked could not be learnt, and a pin on an authority's key needs it, so the connection was refused");
+            _log?.Invoke("the server's certificate could not be checked for revocation, and a pin on an authority's key needs it, so the connection was refused");
+            return false;
+        }
+
+        // The chain the answer came on must still hold a pinned key, so it is the pinned authority's answer and not another issuer's.
+        if (!SpkiPin.ChainMatches(check.ChainElements.Select(element => element.Certificate), _pins))
+        {
+            _log?.Invoke("the server's certificate was checked for revocation on a chain without the pinned key, so the connection was refused");
             return false;
         }
 
