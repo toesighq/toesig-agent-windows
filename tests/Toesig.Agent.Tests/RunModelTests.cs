@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
 using Microsoft.Win32.SafeHandles;
+using Toesig.Agent.Core.Configuration;
 using Toesig.Agent.Core.Diagnostics;
 using Toesig.Agent.Core.RunModel;
 
@@ -152,7 +153,7 @@ internal static class RunModelTests
 #else
         h.Section("a release build reads none of the development hooks, and its binaries do not name them");
 
-        string[] hooks = ["TOESIG_TEST_LOG_DIRECTORY", "TOESIG_TEST_LOCK_SUFFIX", "TOESIG_TEST_AGENT_PATH", "TOESIG_TEST_WAIT_MS", "TOESIG_TEST_RELEASE_FILE", "TOESIG_TEST_EXIT_CODES", "TOESIG_TEST_COUNTER", "TOESIG_TEST_CRASH", "TOESIG_TEST_SESSION_ENDING", "TOESIG_TEST_SESSION_GOES_ON"];
+        string[] hooks = ["TOESIG_TEST_LOG_DIRECTORY", "TOESIG_TEST_LOCK_SUFFIX", "TOESIG_TEST_AGENT_PATH", "TOESIG_TEST_WAIT_MS", "TOESIG_TEST_RELEASE_FILE", "TOESIG_TEST_EXIT_CODES", "TOESIG_TEST_COUNTER", "TOESIG_TEST_CRASH", "TOESIG_TEST_SESSION_ENDING", "TOESIG_TEST_SESSION_GOES_ON", "TOESIG_TEST_CONFIGURATION", "TOESIG_TEST_CREDENTIAL"];
         try
         {
             foreach (string hook in hooks)
@@ -162,7 +163,7 @@ internal static class RunModelTests
 
             h.Expect(DevelopmentHooks.LogDirectory is null && DevelopmentHooks.LockSuffix.Length == 0 && DevelopmentHooks.AgentPath is null
                 && DevelopmentHooks.Wait(TimeSpan.FromSeconds(10)) == TimeSpan.FromSeconds(10) && !DevelopmentHooks.CrashIn("agent") && !DevelopmentHooks.SessionEnding
-                && DevelopmentHooks.NextExitCode() is null, "even with every hook set, a release build reads none of them");
+                && DevelopmentHooks.NextExitCode() is null && DevelopmentHooks.ConfigurationPath is null && DevelopmentHooks.CredentialPath is null, "even with every hook set, a release build reads none of them");
         }
         finally
         {
@@ -207,6 +208,11 @@ internal static class RunModelTests
         string supervisorLog = Path.Combine(directory, "supervisor.log");
         string agentLog = Path.Combine(directory, "agent.log");
         Directory.CreateDirectory(directory);
+        // Every agent the run starts reads this configuration and an empty credential store beside it, so one that runs on is a computer
+        // not yet enrolled, sending nothing (ADR-0072 item 4); the pin is random, since nothing is ever connected to.
+        string launch = Path.Combine(directory, "launch.json");
+        LaunchConfigurationFile.Write(launch, LaunchConfiguration.Create("https://api.example.invalid", "wss://api.example.invalid/ws", Guid.NewGuid().ToString("D"), [Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32))], null).Configuration
+            ?? throw new InvalidOperationException("the run's configuration is refused"));
         var job = new KillOnClose();
         var started = new List<Process>();
         var outsideJob = new List<string>();
@@ -222,6 +228,8 @@ internal static class RunModelTests
                 ["TOESIG_TEST_LOCK_SUFFIX"] = suffix,
                 ["TOESIG_TEST_AGENT_PATH"] = agentPath,
                 ["TOESIG_TEST_WAIT_MS"] = "100",
+                ["TOESIG_TEST_CONFIGURATION"] = launch,
+                ["TOESIG_TEST_CREDENTIAL"] = Counted("credential"),
             };
             if (codes is not null)
             {
@@ -318,6 +326,13 @@ internal static class RunModelTests
             hooked["DOTNET_STARTUP_HOOKS"] = Counted("planted-hook.dll");
             Process withHook = Start(agent, hooked);
             h.Expect(Ended(withHook, 15_000) && withHook.ExitCode == ExitCodes.Clean && Lines(Counted("hooked.count")) == 1, "a startup hook named in the environment is ignored: the agent runs as it would without it");
+
+            // An agent with no launch configuration: it stops with a code of its own, which the supervisor answers once a minute.
+            Dictionary<string, string> unconfigured = With(agent, "unconfigured.count", null);
+            unconfigured["TOESIG_TEST_CONFIGURATION"] = Counted("missing-launch.json");
+            Process lost = Start(agent, unconfigured);
+            h.Expect(Ended(lost, 15_000) && lost.ExitCode == ExitCodes.NotConfigured, "an agent with no launch configuration stops with a code of its own, for the supervisor to try again in a minute");
+            h.Expect(Shared(agentLog).Contains("no usable launch configuration (there is no launch configuration)", StringComparison.Ordinal), "and says why in its log, naming no value");
 
             // A crash: logged by its kind and where, never its message, and the process ends at once with a crash's code.
             string crashLogs = Counted("crash");

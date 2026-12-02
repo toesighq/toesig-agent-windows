@@ -1,12 +1,18 @@
 using System.Reflection;
+using System.Runtime.Versioning;
+using Toesig.Agent.Core.Configuration;
+using Toesig.Agent.Core.Connection;
 using Toesig.Agent.Core.Diagnostics;
+using Toesig.Agent.Core.Enrolment;
 using Toesig.Agent.Core.RunModel;
 
 // The agent (ADR-0072): one per user session, held by its session-local lock. Another agent already holding it, or something that is
 // not a lock holding its name, means this one exits with a code of its own, which the supervisor answers by trying again in a minute.
-// A crash is logged and ends the process at once. Until the connection exists (W35-S2) the agent holds its lock and waits for the
-// session to end, which Windows' notice, confirmed, says (ADR-0072 item 6); a development build's test hooks can make it stop with a
+// A crash is logged and ends the process at once. It reads its launch configuration, runs its link to the relay and waits for the
+// session to end, which Windows' notice, confirmed, says (ADR-0072 items 4 and 6); a development build's test hooks can make it stop with a
 // chosen code, or crash.
+[assembly: SupportedOSPlatform("windows")]
+
 var log = new AgentLog(Path.Combine(DevelopmentHooks.LogDirectory ?? AgentLog.Folder, "agent.log"));
 Crashes.Quietly(log, "the agent");
 LockAttempt attempt = SessionLock.Take(SessionLocks.Agent + DevelopmentHooks.LockSuffix);
@@ -39,9 +45,22 @@ using (mutex)
             return planted;
         }
 
-        // Only the end of the session ends this wait yet. An agent ended without the notice leaves its lock abandoned, and the next
-        // one takes it over (RunModelTests).
+        // The link to the relay, the configuration read once here (ADR-0072 item 4): with none usable, the agent stops with the code the
+        // supervisor answers by trying again in a minute.
+        using AgentRelay? relay = AgentRelay.Start(
+            DevelopmentHooks.ConfigurationPath ?? LaunchConfigurationFile.DefaultPath,
+            DevelopmentHooks.CredentialPath ?? CredentialStore.DefaultPath,
+            version,
+            log.Write);
+        if (relay is null)
+        {
+            return ExitCodes.NotConfigured;
+        }
+
+        // Only the end of the session ends this wait. An agent ended without the notice leaves its lock abandoned, and the next one takes
+        // it over (RunModelTests). At the end the link is stopped first, its close sent, waiting at most a second.
         endOfSession.Ending.WaitHandle.WaitOne();
+        relay.Stop();
     }
     finally
     {

@@ -27,6 +27,8 @@ internal static class SupervisionTests
         h.Expect(SupervisorPolicy.AfterExit(-1073741819).Restart, "and so is a crash, whatever its code");
         h.Expect(locked.Restart && locked.After == TimeSpan.FromMinutes(1), "a held lock is tried again after a minute, not every ten seconds");
         h.Expect(ExitCodes.LockHeld != ExitCodes.Clean, "and has a code of its own, so it is never taken for a clean stop");
+        SupervisorDecision unconfigured = SupervisorPolicy.AfterExit(ExitCodes.NotConfigured);
+        h.Expect(unconfigured.Restart && unconfigured.After == TimeSpan.FromMinutes(1) && unconfigured.Why.Contains("no usable launch configuration", StringComparison.Ordinal), "an agent with no usable launch configuration is tried again after a minute, saying why (ADR-0072 item 4)");
         h.Expect(SessionLocks.Agent.StartsWith(@"Local\", StringComparison.Ordinal) && SessionLocks.Supervisor.StartsWith(@"Local\", StringComparison.Ordinal) && SessionLocks.Agent != SessionLocks.Supervisor, "each has its own lock, in the user's own session");
 
         h.Section("the loop: run, decide, wait, run again, until a clean stop or a stop request");

@@ -1,7 +1,8 @@
 namespace Toesig.Agent.Core.RunModel;
 
 /// <summary>
-/// What the run model's end-to-end test may change, in a development build only: where the logs go, a suffix on the session locks
+/// What the run model's end-to-end test may change, in a development build only: where the logs go, the launch configuration and the
+/// credential store it opens, a suffix on the session locks
 /// so a test run cannot collide with a real agent or another run, the agent's path, the supervisor's waits shortened, a planted
 /// sequence of exit codes for the agent, a file the agent waits for before it stops, a planted crash, a session said to be ending
 /// while a file exists (so a planted end-of-session notice is taken as confirmed) and that session going on at the last moment. A
@@ -20,6 +21,12 @@ public static class DevelopmentHooks
     public static string LockSuffix => Read("TOESIG_TEST_LOCK_SUFFIX") ?? "";
 
     public static string? AgentPath => Read("TOESIG_TEST_AGENT_PATH");
+
+    /// <summary>The launch configuration the agent reads instead of its own, so a test never touches a real one.</summary>
+    public static string? ConfigurationPath => Read("TOESIG_TEST_CONFIGURATION");
+
+    /// <summary>The credential store the agent opens instead of its own.</summary>
+    public static string? CredentialPath => Read("TOESIG_TEST_CREDENTIAL");
 
     /// <summary>Whether the test planted a crash in this program ("agent" or "supervisor").</summary>
     public static bool CrashIn(string program) => Read("TOESIG_TEST_CRASH") == program;
@@ -84,6 +91,10 @@ public static class DevelopmentHooks
     public static string LockSuffix => "";
 
     public static string? AgentPath => null;
+
+    public static string? ConfigurationPath => null;
+
+    public static string? CredentialPath => null;
 
     public static bool CrashIn(string program) => false;
 

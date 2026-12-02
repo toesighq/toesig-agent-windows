@@ -21,6 +21,14 @@ public static class ExitCodes
     /// supervisor's question to Windows, costs a pause and not the agent. Chosen beside the lock-held code.
     /// </summary>
     public const int SessionEnded = 76;
+
+    /// <summary>
+    /// The agent found no usable launch configuration (ADR-0072 item 4, as amended before the eleventh milestone's code). Answered as a
+    /// held lock is, with a retry once a minute and a log line each time: setup writes the configuration before the startup entry, so
+    /// this is one that went missing or broke, and a repair is noticed within a minute without a broken agent restarted every ten
+    /// seconds.
+    /// </summary>
+    public const int NotConfigured = 77;
 }
 
 /// <summary>The names of the two session-local locks: one agent and one supervisor per user session (ADR-0072 item 4).</summary>
@@ -66,6 +74,7 @@ public static class SupervisorPolicy
         ExitCodes.Clean => new SupervisorDecision(false, TimeSpan.Zero, "the agent stopped cleanly, so it is not started again"),
         ExitCodes.LockHeld => new SupervisorDecision(true, LockRetryDelay, "another agent holds this session's lock; trying again in a minute"),
         ExitCodes.SessionEnded => new SupervisorDecision(true, RestartDelay, "the agent stopped for the end of the session, so it is started again once the session goes on"),
+        ExitCodes.NotConfigured => new SupervisorDecision(true, LockRetryDelay, "the agent has no usable launch configuration; trying again in a minute"),
         _ => new SupervisorDecision(true, RestartDelay, $"the agent exited with code {exitCode}; starting it again in ten seconds"),
     };
 
