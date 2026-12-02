@@ -395,6 +395,7 @@ internal static class HeartbeatTests
             Volatile.Write(ref quiet, 1);
             Task<RelayResult> second = connection.RunAsync(limit.Token);
             silent.Next();
+            // The hello reaching the relay does not mean the greeting has woken the watch yet: its timer is waited for before the clock moves.
             h.Expect(answered && clock.WaitFor(TimeSpan.FromSeconds(145)) && clock.AdvanceTo(TimeSpan.FromSeconds(145)) && Wait(second) is { End: RelayEnd.Silent, Answered: false }, "a connection run again counts its silence from its own greeting, a hundred seconds in, and its first run's acknowledgement carries nothing over");
 
             Volatile.Write(ref quiet, 0);
