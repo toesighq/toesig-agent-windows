@@ -51,11 +51,11 @@ public sealed class CredentialStore(string path, Action<string>? log = null)
     // What a save that stopped left behind is cleared once it is this old, never sooner, so a save in flight keeps its file.
     private static readonly TimeSpan _leftoverAge = TimeSpan.FromMinutes(10);
 
-    // Windows refuses to rename over a file another program has open, so the rename is tried again for about a second; a read that
-    // meets a file held open, as another session's rename holds it for a moment, is tried again for about half a second.
-    private const int RenameTries = 10;
+    // Windows refuses to rename over, or delete, a file another program has open, so either is tried again for about a second; a read
+    // that meets a file held open, as another session's rename holds it for a moment, is tried again for about half a second.
+    private const int HeldTries = 10;
     private const int ReadTries = 10;
-    private static readonly TimeSpan _renamePause = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan _heldPause = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan _readPause = TimeSpan.FromMilliseconds(50);
 
     /// <summary>Where the agent keeps its credential: credential in its own folder, which uninstall removes (ADR-0072).</summary>
@@ -158,7 +158,11 @@ public sealed class CredentialStore(string path, Action<string>? log = null)
     /// <summary>What a credential file's bytes hold for this configuration's destinations: the credential, or why there is none.</summary>
     public static CredentialState Open(byte[] file, LaunchConfiguration where, out byte[]? secret) => Open(file, DestinationsOf(where), out secret, out _);
 
-    /// <summary>Forgets the credential, with anything a save left beside it (unenrolment, revocation).</summary>
+    /// <summary>
+    /// Forgets the credential, with anything a save left beside it, however new (unenrolment, revocation). While another program holds
+    /// the file it tries again for about a second, then throws and the caller tries later; what saves left is cleared either way. A
+    /// save running at the same moment may fail, which an unenrolment wants.
+    /// </summary>
     public void Delete()
     {
         string folder = FolderOf(Path);
@@ -167,8 +171,14 @@ public sealed class CredentialStore(string path, Action<string>? log = null)
             return;
         }
 
-        File.Delete(Path);
-        SweepLeftovers(folder, TimeSpan.Zero);
+        try
+        {
+            WhileHeld(() => File.Delete(Path));
+        }
+        finally
+        {
+            SweepLeftovers(folder, TimeSpan.Zero);
+        }
     }
 
     private static CredentialState Open(byte[] file, string destinations, out byte[]? secret, out string why)
@@ -260,40 +270,50 @@ public sealed class CredentialStore(string path, Action<string>? log = null)
         }
     }
 
-    private static void Replace(string from, string to)
+    private static void Replace(string from, string to) => WhileHeld(() => File.Move(from, to, overwrite: true));
+
+    // Does what Windows refuses while another program holds the file, trying again for about a second; the last refusal is thrown.
+    private static void WhileHeld(Action act)
     {
         for (int tried = 1; ; tried++)
         {
             try
             {
-                File.Move(from, to, overwrite: true);
+                act();
                 return;
             }
-            catch (Exception error) when (tried < RenameTries && error is IOException or UnauthorizedAccessException)
+            catch (Exception error) when (tried < HeldTries && error is IOException or UnauthorizedAccessException)
             {
-                Thread.Sleep(_renamePause);
+                Thread.Sleep(_heldPause);
             }
         }
     }
 
     // A save that stopped before its rename leaves a protected blob beside the credential, never the secret. Only files named as a
-    // save names them are cleared, and only once they are old enough that no save can still be writing one; one that will not go is
-    // left for a later sweep.
+    // save names them are cleared, and only once they are old enough that no save can still be writing one. The sweep is a courtesy,
+    // never a reason for a save to fail: one that will not go, or a folder that will not list, is left for a later sweep.
     private void SweepLeftovers(string folder, TimeSpan olderThan)
     {
         string prefix = System.IO.Path.GetFileName(Path) + ".";
-        foreach (string leftover in Directory.EnumerateFiles(folder, prefix + "*.new"))
+        try
         {
-            string name = System.IO.Path.GetFileName(leftover);
-            if (name.Length != prefix.Length + 32 + ".new".Length || !Guid.TryParseExact(name.AsSpan(prefix.Length, 32), "N", out _))
+            foreach (string leftover in Directory.EnumerateFiles(folder, prefix + "*.new"))
             {
-                continue;
-            }
+                string name = System.IO.Path.GetFileName(leftover);
+                if (name.Length != prefix.Length + 32 + ".new".Length || !Guid.TryParseExact(name.AsSpan(prefix.Length, 32), "N", out _))
+                {
+                    continue;
+                }
 
-            if (DateTime.UtcNow - File.GetLastWriteTimeUtc(leftover) >= olderThan)
-            {
-                TryDelete(leftover);
+                if (DateTime.UtcNow - File.GetLastWriteTimeUtc(leftover) >= olderThan)
+                {
+                    TryDelete(leftover);
+                }
             }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // The folder would not list just now: nothing is cleared, and the save goes on.
         }
     }
 

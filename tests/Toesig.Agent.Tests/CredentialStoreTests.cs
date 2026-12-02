@@ -168,12 +168,24 @@ internal static class CredentialStoreTests
 
         h.Expect(said.Any(line => line.Contains("could not be read just now", StringComparison.Ordinal)), "and the log says so, so the agent tries again rather than enrolling");
 
-        // Held only for a moment, as another session's rename holds it, the file is read once it is let go.
+        // A folder where the file should be is refused by Windows on every try, as a refused permission would be.
+        var blocked = new CredentialStore(Path.Combine(root, "blocked", "credential"));
+        Directory.CreateDirectory(blocked.Path);
+        h.Expect(Answer(blocked, _school, out _) == CredentialState.Unreadable, "a folder where the file should be could not be read either, which is still not none");
+
+        // Held only for a moment, as another session's rename holds it, the file is read once it is let go. The read has started, and
+        // met the held file, before the holder lets go, so passing shows that it tried again.
         CredentialState waitedFor;
         using (var holder = new FileStream(store.Path, FileMode.Open, FileAccess.Read, FileShare.None))
+        using (var started = new ManualResetEventSlim())
         {
-            Task<CredentialState> reading = Task.Run(() => store.Load(_school, out _));
-            Thread.Sleep(20);
+            Task<CredentialState> reading = Task.Run(() =>
+            {
+                started.Set();
+                return store.Load(_school, out _);
+            });
+            started.Wait();
+            Thread.Sleep(100);
             holder.Dispose();
             waitedFor = reading.Result;
         }
@@ -245,8 +257,32 @@ internal static class CredentialStoreTests
         var store = new CredentialStore(Path.Combine(folder, "credential"));
         h.Expect(Saved(store, _school, RandomNumberGenerator.GetBytes(32)) is null, "a credential is kept");
         File.WriteAllBytes(Path.Combine(folder, $"credential.{Guid.NewGuid():N}.new"), [1, 2, 3]);
-        h.Expect(Deleted(store) is null && Answer(store, _school, out _) == CredentialState.None, "after deleting there is none");
-        h.Expect(Directory.GetFiles(folder).Length == 0, "and nothing a save left beside it either, however new");
+
+        // Another program holds the file for longer than deleting tries: deleting throws, and still clears what saves left.
+        string? refused;
+        using (new FileStream(store.Path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            refused = Deleted(store);
+        }
+
+        h.Expect(refused is not null && File.Exists(store.Path), "deleting a file another program holds for longer than a second throws, and the file stays for a later try");
+        h.Expect(Directory.GetFiles(folder).Length == 1, "while what a save left beside it is cleared all the same, however new");
+
+        // Held only for a moment, the file is deleted once it is let go.
+        string? waited;
+        using (var reader = new FileStream(store.Path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Task release = Task.Run(() =>
+            {
+                Thread.Sleep(300);
+                reader.Dispose();
+            });
+            waited = Deleted(store);
+            release.Wait();
+        }
+
+        h.Expect(waited is null && Answer(store, _school, out _) == CredentialState.None, "deleting waits for a reader to let go, and then there is none");
+        h.Expect(Directory.GetFiles(folder).Length == 0, "and nothing is left in the folder");
         h.Expect(Deleted(store) is null, "deleting again is no error");
         h.Expect(Deleted(new CredentialStore(Path.Combine(folder, "never-made", "credential"))) is null, "nor is deleting where the folder was never made");
     }

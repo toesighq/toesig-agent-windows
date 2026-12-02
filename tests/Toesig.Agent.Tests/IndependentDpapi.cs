@@ -34,7 +34,11 @@ internal static class IndependentDpapi
             ? null
             : (BinaryPrimitives.ReadUInt32LittleEndian(blob), new Guid(blob.Slice(4, 16)), new Guid(blob.Slice(24, 16)), BinaryPrimitives.ReadUInt32LittleEndian(blob[40..]));
 
-    /// <summary>Whether this master key is one of the current user's own, kept in their profile, as no machine key is.</summary>
+    /// <summary>
+    /// Whether this master key is one of the current user's own, kept in their profile, as no machine key is. It assumes an ordinary
+    /// profile, as a person's and CI's runner account have: a test run as SYSTEM, or with its roaming folder moved, would fail here
+    /// without the store having done anything wrong.
+    /// </summary>
     public static bool IsThisUsersKey(Guid masterKey)
     {
         string? sid = WindowsIdentity.GetCurrent().User?.Value;
