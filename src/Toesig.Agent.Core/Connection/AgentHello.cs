@@ -11,7 +11,7 @@ namespace Toesig.Agent.Core.Connection;
 /// </summary>
 public static class AgentHello
 {
-    public static byte[] Build(Guid tenant, Guid device, string agentVersion, string distributionTier = "DEVELOPER", string screenPermission = "unknown")
+    public static byte[] Build(Guid tenant, Guid device, string agentVersion, string distributionTier, string screenPermission)
     {
         using var body = new MemoryStream();
         using (var writer = new Utf8JsonWriter(body))

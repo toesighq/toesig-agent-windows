@@ -92,6 +92,7 @@ public sealed class RelayConnection
     private readonly Action<string>? _log;
     private readonly Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? _connect;
     private readonly TimeProvider _time;
+    private readonly string _tier = DistributionTier.Parse(null);
     private bool _secondGreetingSaid;
     private int _running;
     private volatile bool _greeted;
@@ -156,8 +157,15 @@ public sealed class RelayConnection
     /// <summary>The first beat's sequence on each connection: 1, and another only in a test of the schema's ceiling.</summary>
     internal long FirstSequence { get; set; } = 1;
 
-    /// <summary>The tier the hello names (ADR-0081 decision 5): the build's, DEVELOPER unless set.</summary>
-    public string DistributionTier { get; init; } = "DEVELOPER";
+    /// <summary>
+    /// The distribution tier the hello names (ADR-0081 decision 5): the build's, DEVELOPER unless set, and whatever is set read through
+    /// the same rule, so a value the protocol does not know can never make the hello fail its check and go unsent.
+    /// </summary>
+    public string Tier
+    {
+        get => _tier;
+        init => _tier = DistributionTier.Parse(value);
+    }
 
     /// <summary>
     /// The socket each run opens, carrying the credential as a bearer token, with .NET's own keep-alive frame off: the beat keeps the
@@ -454,7 +462,7 @@ public sealed class RelayConnection
                 break;
             case AcceptedMessage { Schema: "ServerHello" } greeting:
                 // The screen permission is unknown until this agent can capture (ADR-0081 decision 2).
-                byte[] hello = AgentHello.Build(_where.Tenant, device, _agentVersion, DistributionTier, "unknown");
+                byte[] hello = AgentHello.Build(_where.Tenant, device, _agentVersion, Tier, "unknown");
                 if (AgentHello.Problem(hello) is { } problem)
                 {
                     Say($"the agent's own hello does not meet the schema ({problem}), so it was not sent");

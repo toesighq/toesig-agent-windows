@@ -7,7 +7,7 @@ using Toesig.Agent.Core.Enrolment;
 namespace Toesig.Agent.Tests;
 
 /// <summary>
-/// @ac(W35-S4-AC11) The agent's connection to the relay as its program runs it (ADR-0072 item 4, as amended before the eleventh
+/// @ac(W35-S4-AC11) @ac(W35-S4-AC7) The agent's connection to the relay as its program runs it (ADR-0072 item 4, as amended before the eleventh
 /// milestone's code): with no usable launch configuration the agent is not started and says why, naming no value; with one the link
 /// runs, a computer not yet enrolled sending nothing, and stopping it sends the relay its close within a second. The real program's
 /// exit code for a missing configuration is RunModelTests'.
@@ -80,8 +80,8 @@ internal static class AgentRelayTests
         new CredentialStore(credential).Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
         using var test = new TestRelay(authority, TestRelay.Greeting("10", "45"), answer: TestRelay.Acknowledge);
         var said = new List<string>();
-        using AgentRelay? relay = AgentRelay.Start(launch, credential, Version, Note(said), test.Connect, time: null);
-        h.Expect(relay is not null && test.Next() is { } hello && hello.Contains("\"type\":\"hello\"", StringComparison.Ordinal), "the agent's link reaches the relay and answers its greeting");
+        using AgentRelay? relay = AgentRelay.Start(launch, credential, Version, Note(said), test.Connect, time: null, tier: "FAMILY");
+        h.Expect(relay is not null && test.Next() is { } hello && hello.Contains("\"type\":\"hello\"", StringComparison.Ordinal) && hello.Contains("\"distributionTier\":\"FAMILY\"", StringComparison.Ordinal), "the agent's link reaches the relay and answers its greeting, naming the tier its build gave, here a family's");
         var clock = System.Diagnostics.Stopwatch.StartNew();
         h.Expect(relay is not null && relay.Stop() && clock.Elapsed < AgentRelay.StopWait + TimeSpan.FromSeconds(1), "stopping it ends the link within a second");
         h.Expect(test.WaitClosed() is (1000, "stopped"), "and the relay is sent the close that says why");

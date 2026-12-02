@@ -1,5 +1,8 @@
 using System.Reflection;
+using System.Runtime.Versioning;
+using Toesig.Agent.Core.Configuration;
 using Toesig.Agent.Core.Connection;
+using Toesig.Agent.Core.Enrolment;
 
 namespace Toesig.Agent.Tests;
 
@@ -8,6 +11,7 @@ namespace Toesig.Agent.Tests;
 /// as an assembly attribute by the installer's build and read at the start; absent or unrecognised it is DEVELOPER, so no local or test
 /// build claims a family's tier. The hello that carries it is RelayConnectionTests'.
 /// </summary>
+[SupportedOSPlatform("windows")]
 internal static class DistributionTierTests
 {
     public static void Run(Harness h)
@@ -27,5 +31,24 @@ internal static class DistributionTierTests
         var family = System.Reflection.Emit.AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("toesig-tier-family"), System.Reflection.Emit.AssemblyBuilderAccess.Run);
         family.SetCustomAttribute(new System.Reflection.Emit.CustomAttributeBuilder(typeof(AssemblyMetadataAttribute).GetConstructor([typeof(string), typeof(string)])!, ["ToesigDistributionTier", "FAMILY"]));
         h.Equal(DistributionTier.Of(family), "FAMILY", "an assembly whose build named a tier says it");
+
+        h.Section("every tier and every permission makes a hello the schema copy takes (ADR-0081)");
+
+        bool all = true;
+        foreach (string tier in (string[])["DEVELOPER", "IN_PERSON", "FAMILY"])
+        {
+            foreach (string permission in (string[])["unknown", "granted", "denied"])
+            {
+                all &= AgentHello.Problem(AgentHello.Build(Guid.NewGuid(), Guid.NewGuid(), "0.1.0", tier, permission)) is null;
+            }
+        }
+
+        h.Expect(all, "each of the three tiers with each of the three permissions, so no value the agent can send keeps its hello unsent");
+
+        LaunchConfiguration where = LaunchConfiguration.Create("https://api.example.invalid", "wss://api.example.invalid/ws", Guid.NewGuid().ToString("D"), [Convert.ToBase64String(new byte[32])], null).Configuration
+            ?? throw new InvalidOperationException("the test's configuration is refused");
+        var store = new CredentialStore(Path.Combine(Path.GetTempPath(), "toesig-tier-" + Guid.NewGuid().ToString("N")));
+        h.Expect(new RelayConnection(where, store, "0.1.0").Tier == "DEVELOPER" && new RelayConnection(where, store, "0.1.0") { Tier = "FAMILY" }.Tier == "FAMILY", "a connection names DEVELOPER unless given a tier, and the tier it is given");
+        h.Expect(new RelayConnection(where, store, "0.1.0") { Tier = "Family" }.Tier == "DEVELOPER", "and a tier the protocol does not know is read as DEVELOPER, never sent to fail the schema");
     }
 }

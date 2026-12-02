@@ -19,4 +19,11 @@
   <ItemGroup Condition="'$(ToesigDistributionTier)' != ''">
     <AssemblyMetadata Include="ToesigDistributionTier" Value="$(ToesigDistributionTier)" />
   </ItemGroup>
+
+  <!-- A tier the protocol does not know, misspelt or in the wrong case, refuses the build rather than ship as DEVELOPER unnoticed
+       (the twelfth milestone's reviews). Compared exactly: MSBuild's own comparison ignores case. -->
+  <Target Name="RefuseUnknownDistributionTier" BeforeTargets="CoreCompile"
+          Condition="'$(ToesigDistributionTier)' != '' and !$([System.String]::Equals('$(ToesigDistributionTier)', 'DEVELOPER', System.StringComparison.Ordinal)) and !$([System.String]::Equals('$(ToesigDistributionTier)', 'IN_PERSON', System.StringComparison.Ordinal)) and !$([System.String]::Equals('$(ToesigDistributionTier)', 'FAMILY', System.StringComparison.Ordinal))">
+    <Error Text="ToesigDistributionTier must be DEVELOPER, IN_PERSON or FAMILY, written exactly so (ADR-0081)." />
+  </Target>
 </Project>

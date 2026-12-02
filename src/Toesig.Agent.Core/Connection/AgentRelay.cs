@@ -45,7 +45,7 @@ public sealed class AgentRelay : IDisposable
     /// at <paramref name="credentialPath"/>; null, with the reason said, when it is not.
     /// </summary>
     public static AgentRelay? Start(string configurationPath, string credentialPath, string agentVersion, Action<string> log) =>
-        Start(configurationPath, credentialPath, agentVersion, log, connect: null, time: null);
+        Start(configurationPath, credentialPath, agentVersion, log, connect: null, time: null, DistributionTier.Of(System.Reflection.Assembly.GetEntryAssembly()));
 
     internal static AgentRelay? Start(
         string configurationPath,
@@ -53,7 +53,8 @@ public sealed class AgentRelay : IDisposable
         string agentVersion,
         Action<string> log,
         Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? connect,
-        TimeProvider? time)
+        TimeProvider? time,
+        string tier = "DEVELOPER")
     {
         LaunchConfigurationResult read = LaunchConfigurationFile.Read(configurationPath);
         if (read.Configuration is not { } where)
@@ -65,7 +66,7 @@ public sealed class AgentRelay : IDisposable
 
         var connection = new RelayConnection(where, new CredentialStore(credentialPath), agentVersion, log, connect, time)
         {
-            DistributionTier = Connection.DistributionTier.Of(System.Reflection.Assembly.GetEntryAssembly()),
+            Tier = tier,
         };
         return new AgentRelay(new RelayLink(connection, log, time: time), log);
     }
