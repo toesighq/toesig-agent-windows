@@ -140,6 +140,7 @@ internal static class RelayConnectionTests
             await Send(socket, Greeting);
             helloAfterNewer = await Receive(socket, TimeSpan.FromSeconds(5));
             await Send(socket, "{\"type\":\"heartbeatAck\",\"sequence\":2,\"lock\":null}");
+            await socket.SendAsync(Encoding.UTF8.GetBytes("{\"type\":\"heartbeatAck\",\"sequence\":3,\"lock\":null}"), WebSocketMessageType.Binary, endOfMessage: true, CancellationToken.None);
             await Task.Delay(300);
             await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
         }))
@@ -148,7 +149,19 @@ internal static class RelayConnectionTests
             h.Expect(helloAfterNewer is not null && connection.Inbound.UnknownTypes == 1, "a kind of message from a newer relay is ignored and counted, and the connection goes on");
             h.Expect(said.Any(line => line.Contains("before its greeting", StringComparison.Ordinal)), "a message before the greeting is not acted on");
             h.Expect(received.Count == 1 && received[0].Contains("\"sequence\":2", StringComparison.Ordinal), "while one after it that passes the schema reaches the agent's handlers");
+            h.Expect(said.Any(line => line.Contains("binary message", StringComparison.Ordinal)), "and a binary message, which the relay never sends the agent, is not acted on, though it holds a message that would pass");
             h.Expect(result.End == RelayEnd.Closed, "and the relay's close ends the connection");
+        }
+
+        string? unsent = null;
+        using (var greeting = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: async (socket, _) =>
+        {
+            await Send(socket, Greeting);
+            unsent = await CloseAfter(socket, TimeSpan.FromMilliseconds(800), WebSocketCloseStatus.NormalClosure, null);
+        }))
+        {
+            Run(where, store, greeting.Connect, out List<string> said, out RelayConnection connection, agentVersion: "");
+            h.Expect(unsent is null && !connection.Greeted && said.Any(line => line.Contains("does not meet the schema", StringComparison.Ordinal)), "a hello of the agent's own that fails the schema, here with no version, is never sent");
         }
 
         using (var enormous = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: async (socket, _) =>
@@ -207,10 +220,11 @@ internal static class RelayConnectionTests
         Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>> connect,
         out List<string> said,
         out RelayConnection connection,
-        Action<AcceptedMessage>? onReceived = null)
+        Action<AcceptedMessage>? onReceived = null,
+        string agentVersion = Version)
     {
         var lines = new List<string>();
-        connection = new RelayConnection(where, store, Version, lines.Add, connect);
+        connection = new RelayConnection(where, store, agentVersion, lines.Add, connect);
         if (onReceived is not null)
         {
             connection.Received += onReceived;
