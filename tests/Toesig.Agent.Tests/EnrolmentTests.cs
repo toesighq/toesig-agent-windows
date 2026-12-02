@@ -99,6 +99,10 @@ internal static class EnrolmentTests
         h.Expect(untrusted.Outcome == EnrolmentOutcome.CertificateRefused && server.Requests.Count == 0, "a server whose chain this computer does not trust is refused at the handshake, however its pin matches, and is sent no request");
         h.Expect(said.Any(line => line.Contains("could not be trusted", StringComparison.Ordinal)) && !said.Any(line => line.Contains("ABCD", StringComparison.Ordinal)), "saying so in the log, which never holds the code");
         h.Expect(store.Load(where, out _, out _) == CredentialState.None, "and nothing is kept");
+
+        int closed = new Uri(TestFileServer.Nowhere()).Port;
+        EnrolmentResult unreachable = Redeem(where, store, (_, cancel) => TestHttpsServer.Open(closed, cancel), "ABCD-EFGH", out _);
+        h.Expect(unreachable.Outcome == EnrolmentOutcome.Unreachable, "a server that cannot be reached is told apart from one that refused");
     }
 
 #if TOESIG_DEVELOPMENT
@@ -136,6 +140,10 @@ internal static class EnrolmentTests
         using var malformed = new TestHttpsServer(authority.Server, _ => new ServedAnswer(201, Encoding.UTF8.GetString(Answer(Guid.NewGuid(), credential + "=", again: false))));
         var fresh = new CredentialStore(Path.Combine(folder, "malformed", "credential"));
         h.Expect(Redeem(where, fresh, malformed.Connect, "ABCD-EFGH", out _).Outcome == EnrolmentOutcome.Malformed && fresh.Load(where, out _, out _) == CredentialState.None, "a 201 whose credential is not in its one spelling keeps nothing");
+
+        using var enormous = new TestHttpsServer(authority.Server, _ => new ServedAnswer(201, Encoding.UTF8.GetString(Answer(device, credential, again: false)) + new string(' ', 70 * 1024)));
+        var large = new CredentialStore(Path.Combine(folder, "enormous", "credential"));
+        h.Expect(Redeem(where, large, enormous.Connect, "ABCD-EFGH", out _).Outcome == EnrolmentOutcome.Malformed && large.Load(where, out _, out _) == CredentialState.None, "an answer larger than 64 KiB is not read to its end, and keeps nothing");
 
         string blocked = Path.Combine(folder, "blocked", "credential");
         Directory.CreateDirectory(blocked);
