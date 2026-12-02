@@ -27,7 +27,7 @@ internal static class IndicatorTests
         h.Expect(full.Lines.SequenceEqual(["Grade 9 Mathematics", "Ridge High is supervising this computer", "Enhanced screen view is on", "Ms Dube is watching"]), "with it: the room, the school, enhanced view when on, and the watcher the server named, in that order");
         h.Expect(new IndicatorContent("Ridge High", "#123456", "#ffffff", true, null, " ", "").Lines.Count == 1, "a room or watcher that is only blank is left out, never shown as an empty line");
         h.Expect(new IndicatorContent(" ", "#123456", "#ffffff", true, null).Lines[0] == "Toesig is supervising this computer", "a school whose name is blank is called Toesig, never left as a gap");
-        h.Expect(IndicatorContent.Clean("Grade 9\nMaths​‮") == "Grade 9Maths" && IndicatorContent.Clean("​") is null, "line breaks and invisible or reversing characters from the server are removed, and a name of only those is no name");
+        h.Expect(IndicatorContent.Clean("Grade 9\nMaths" + (char)0x200B + (char)0x202E) == "Grade 9Maths" && IndicatorContent.Clean(((char)0x200B).ToString()) is null, "line breaks and invisible or reversing characters from the server are removed, and a name of only those is no name");
         h.Expect(IndicatorContent.Colour("#ef8667") == (0xEF, 0x86, 0x67) && IndicatorContent.Colour("ef8667") is null && IndicatorContent.Colour("#ef866") is null && IndicatorContent.Colour("#gggggg") is null && IndicatorContent.Colour("xef8667") is null, "a colour is read only as #rrggbb; anything else falls back to Toesig's own");
 
         h.Section("the indicator is a real window above the others, never taking the keyboard, and taken away only by the agent (W35-S6-AC2)");
