@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- What the agent draws on the student's screen, with Windows Forms (ADR-0083): kept apart from the agent's core, which stays free of
+       any window. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Toesig.Agent.Core/Toesig.Agent.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Toesig.Agent.Tests" />
+  </ItemGroup>
+</Project>

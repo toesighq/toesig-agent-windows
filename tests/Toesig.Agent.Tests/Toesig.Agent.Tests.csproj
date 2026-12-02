@@ -2,12 +2,14 @@
   <!-- The agent's tests: a console program with a harness of its own, and no test framework or package. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <!-- Windows' own target, so the tests can reach the surfaces Windows Forms draws (ADR-0083). -->
+    <TargetFramework>net10.0-windows</TargetFramework>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Toesig.Agent.Core\Toesig.Agent.Core.csproj" />
+    <ProjectReference Include="..\..\src\Toesig.Agent.Surfaces\Toesig.Agent.Surfaces.csproj" />
   </ItemGroup>
 
   <!-- The two programs the run-model tests start: built whenever the tests are, so a test never runs a stale one (the fifth

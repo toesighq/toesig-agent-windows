@@ -1,0 +1,138 @@
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using Toesig.Agent.Core.Surfaces;
+using Toesig.Agent.Surfaces;
+
+namespace Toesig.Agent.Tests;
+
+/// <summary>
+/// @ac(W35-S6-AC2) The indicator (CLAUDE.md section 8): what it says, as the macOS agent's says it, and a real window on this computer's
+/// screen, asked of Windows directly: above other windows, never taking the keyboard, never in the taskbar, refusing every way another
+/// program has of closing, hiding, moving, lowering or fading it, put back when minimised, and reporting itself not showing whenever the
+/// student could not see it. It captures nothing.
+/// </summary>
+[SupportedOSPlatform("windows")]
+internal static class IndicatorTests
+{
+    private const uint Close = 0x0010;
+    private const uint SystemCommand = 0x0112;
+
+    public static void Run(Harness h)
+    {
+        h.Section("the indicator says what the macOS agent's says, inventing nothing (W35-S6-AC2)");
+
+        IndicatorContent bare = IndicatorContent.Unbranded();
+        h.Expect(bare.Lines.SequenceEqual(["Toesig is supervising this computer", "School branding unavailable"]), "without the school's theme: Toesig, and that the branding is unavailable");
+        var full = new IndicatorContent("Ridge High", "#123456", "#ffffff", true, null, "Grade 9 Mathematics", "Ms Dube is watching", LiveVideo: true);
+        h.Expect(full.Lines.SequenceEqual(["Grade 9 Mathematics", "Ridge High is supervising this computer", "Enhanced screen view is on", "Ms Dube is watching"]), "with it: the room, the school, enhanced view when on, and the watcher the server named, in that order");
+        h.Expect(new IndicatorContent("Ridge High", "#123456", "#ffffff", true, null, " ", "").Lines.Count == 1, "a room or watcher that is only blank is left out, never shown as an empty line");
+        h.Expect(new IndicatorContent(" ", "#123456", "#ffffff", true, null).Lines[0] == "Toesig is supervising this computer", "a school whose name is blank is called Toesig, never left as a gap");
+        h.Expect(IndicatorContent.Clean("Grade 9\nMaths​‮") == "Grade 9Maths" && IndicatorContent.Clean("​") is null, "line breaks and invisible or reversing characters from the server are removed, and a name of only those is no name");
+        h.Expect(IndicatorContent.Colour("#ef8667") == (0xEF, 0x86, 0x67) && IndicatorContent.Colour("ef8667") is null && IndicatorContent.Colour("#ef866") is null && IndicatorContent.Colour("#gggggg") is null && IndicatorContent.Colour("xef8667") is null, "a colour is read only as #rrggbb; anything else falls back to Toesig's own");
+
+        h.Section("the indicator is a real window above the others, never taking the keyboard, and taken away only by the agent (W35-S6-AC2)");
+
+        using var ui = new InterfaceThread();
+        using var indicator = new WindowsIndicator(ui);
+        h.Expect(!indicator.IsShowing, "nothing is on the screen before it is shown");
+        indicator.Show(full);
+        IntPtr window = indicator.Handle;
+        h.Expect(indicator.IsShowing && NativeMethods.IsWindowVisible(window), "shown, Windows says it is on the screen and it is the window at its own centre and corners");
+        long extended = NativeMethods.GetWindowLongPtrW(window, -20).ToInt64();
+        h.Expect((extended & 0x8) != 0, "above other windows");
+        h.Expect((extended & 0x80) != 0 && (extended & 0x08000000) != 0, "a tool window that never takes activation, so not in the taskbar or Alt+Tab, and never the keyboard's");
+        NativeMethods.GetWindowRect(window, out Rect placed);
+        Rect area = WorkArea();
+        h.Expect(placed.Top >= area.Top && placed.Bottom <= area.Bottom && placed.Left >= area.Left && placed.Right <= area.Right && Math.Abs((placed.Left + placed.Right) / 2 - (area.Left + area.Right) / 2) <= 2, "at the top centre of the primary display's work area, wholly inside it");
+
+        NativeMethods.SendMessageW(window, Close, IntPtr.Zero, IntPtr.Zero);
+        h.Expect(indicator.IsShowing, "a close sent by another program is refused");
+        foreach (int command in (int[])[0xF060, 0xF020, 0xF030, 0xF010])
+        {
+            NativeMethods.SendMessageW(window, SystemCommand, command, IntPtr.Zero);
+        }
+
+        h.Expect(indicator.IsShowing && !NativeMethods.IsIconic(window), "and so are the system menu's close (Alt+F4's), minimise, maximise and move");
+        NativeMethods.ShowWindow(window, 0);
+        h.Expect(indicator.IsShowing && NativeMethods.IsWindowVisible(window), "another program hiding it is refused");
+        NativeMethods.SetWindowPos(window, IntPtr.Zero, -5000, -5000, 0, 0, 0x1 | 0x4 | 0x10);
+        NativeMethods.GetWindowRect(window, out Rect after);
+        h.Expect(after.Left == placed.Left && after.Top == placed.Top && indicator.IsShowing, "moving it off the screen is refused");
+        NativeMethods.SetWindowPos(window, new IntPtr(-2), 0, 0, 0, 0, 0x1 | 0x2 | 0x10);
+        h.Expect((NativeMethods.GetWindowLongPtrW(window, -20).ToInt64() & 0x8) != 0 && indicator.IsShowing, "dropping it below other windows is refused");
+        NativeMethods.SetWindowLongPtrW(window, -20, new IntPtr(NativeMethods.GetWindowLongPtrW(window, -20).ToInt64() | 0x80000 | 0x20));
+        long faded = NativeMethods.GetWindowLongPtrW(window, -20).ToInt64();
+        h.Expect((faded & (0x80000 | 0x20)) == 0 && indicator.IsShowing, "making it layered or click-through, the way to fade it out, is refused");
+
+        int restored = indicator.Restorations;
+        NativeMethods.ShowWindow(window, 6);
+        bool reported = !indicator.IsShowing || indicator.Restorations > restored;
+        h.Expect(reported, "minimised by another program, it does not claim to be showing while it is not");
+        h.Expect(Eventually.Reaches(() => indicator.IsShowing ? 1 : 0, 1) && indicator.Restorations > restored, "and the watchdog puts it back within moments, counting it");
+
+        indicator.Show(IndicatorContent.Unbranded(new string('A', 600)));
+        NativeMethods.GetWindowRect(window, out Rect wide);
+        h.Expect(indicator.IsShowing && wide.Right - wide.Left <= area.Right - area.Left && wide.Left >= area.Left, "a room's name too long for one line wraps, and the bar stays on the screen");
+        h.Expect(indicator.Handle == window, "showing it again changes what it says, in the same window");
+
+        indicator.Clear();
+        h.Expect(!indicator.IsShowing && !NativeMethods.IsWindowVisible(window), "cleared, Windows says it is gone");
+        Thread.Sleep(1500);
+        h.Expect(!NativeMethods.IsWindowVisible(window) && !indicator.IsShowing, "and the watchdog, whose tick is a second, does not bring it back once cleared");
+        indicator.Clear();
+        h.Expect(!indicator.IsShowing, "clearing again is harmless");
+        indicator.Show(bare);
+        h.Expect(indicator.IsShowing, "and it can be shown again afterwards");
+        indicator.Clear();
+        h.Expect(ui.Faults == 0, "and nothing on the interface thread failed throughout");
+    }
+
+    private static Rect WorkArea()
+    {
+        var area = default(Rect);
+        NativeMethods.SystemParametersInfoW(0x0030, 0, ref area, 0);
+        return area;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
+    private static class NativeMethods
+    {
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool IsWindowVisible(IntPtr window);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool IsIconic(IntPtr window);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetWindowLongPtrW(IntPtr window, int index);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr SetWindowLongPtrW(IntPtr window, int index, IntPtr value);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr SendMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool ShowWindow(IntPtr window, int command);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SystemParametersInfoW(uint action, uint param, ref Rect value, uint flags);
+    }
+}

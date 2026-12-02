@@ -1,0 +1,607 @@
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using Toesig.Agent.Core.Surfaces;
+
+namespace Toesig.Agent.Surfaces;
+
+/// <summary>
+/// The indicator on Windows (W35-S6-AC2, ADR-0083): a bar at the top centre of the primary display's work area, above other windows,
+/// never taking the keyboard, never in the taskbar, in the school's colours. Closing, minimising, moving, hiding, dropping it below
+/// other windows and making it transparent are refused where Windows lets a window refuse, and a watchdog puts it back within a second
+/// where it does not, counting each time it went from seen to unseen. That is detected where Windows reports it and put right, not
+/// impossible: a program can still cover the screen, and an overlay that is both layered and click-through is not seen by the check.
+/// <para>
+/// <see cref="IsShowing"/> is asked of Windows and the screen each time, so that capture never starts on a claim: visible, not
+/// minimised, not on another virtual desktop, still above other windows, not transparent, wholly inside a display's work area,
+/// actually the window at its own centre or at most of its corners, on the desktop the student is using, and no full-screen game in
+/// front of it. A call that times out still runs on the interface thread afterwards: a show still shows and a clear still clears.
+/// </para>
+/// </summary>
+public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, IDisposable
+{
+    private readonly InterfaceThread _ui = ui;
+    private IndicatorForm? _form;
+
+    public bool IsShowing
+    {
+        get
+        {
+            try
+            {
+                return _ui.Run(() => _form is { Meant: true } form && form.Seen());
+            }
+            catch (Exception problem) when (problem is TimeoutException or ObjectDisposedException or InvalidOperationException)
+            {
+                return false;
+            }
+        }
+    }
+
+    /// <summary>How many times something took the indicator from the screen and the watchdog put it back.</summary>
+    public int Restorations => _ui.Run(() => _form?.Restorations ?? 0);
+
+    /// <summary>The window's handle, for the tests that ask Windows about it directly.</summary>
+    internal IntPtr Handle => _ui.Run(() => _form?.Handle ?? IntPtr.Zero);
+
+    public void Show(IndicatorContent content)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        bool shown;
+        try
+        {
+            shown = _ui.Run(() =>
+            {
+                _form ??= new IndicatorForm();
+                _form.Present(content);
+                return _form.Seen();
+            });
+        }
+        catch (Exception problem) when (problem is TimeoutException or ObjectDisposedException or InvalidOperationException)
+        {
+            throw new IndicatorException("the interface did not answer, so the indicator may not be on the screen", problem);
+        }
+
+        if (!shown)
+        {
+            throw new IndicatorException("the indicator is not on the screen after being shown");
+        }
+    }
+
+    public void Clear()
+    {
+        bool gone;
+        try
+        {
+            gone = _ui.Run(() =>
+            {
+                if (_form is not { } form)
+                {
+                    return true;
+                }
+
+                form.Withdraw();
+                return !NativeMethods.IsWindowVisible(form.Handle);
+            });
+        }
+        catch (Exception problem) when (problem is TimeoutException or ObjectDisposedException or InvalidOperationException)
+        {
+            throw new IndicatorException("the interface did not answer, so the indicator may still be on the screen", problem);
+        }
+
+        if (!gone)
+        {
+            throw new IndicatorException("the indicator is still on the screen after being cleared");
+        }
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            _ui.Run(() =>
+            {
+                _form?.Withdraw();
+                _form?.Dispose();
+                _form = null;
+            });
+        }
+        catch (Exception problem) when (problem is TimeoutException or ObjectDisposedException or InvalidOperationException)
+        {
+            // The interface is stuck or gone; the thread's own end takes the window with it.
+        }
+    }
+
+    private sealed class IndicatorForm : Form
+    {
+        private const int MaximumLines = 5;
+        private const int MaximumCharacters = 120;
+        private const int Inset = 8;
+        private const int Gap = 12;
+        private readonly FlowLayoutPanel _lines = new() { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
+        private readonly System.Windows.Forms.Timer _watchdog = new() { Interval = 1000 };
+        private readonly Font _bold = new("Segoe UI", 11f, FontStyle.Bold);
+        private readonly Font _regular = new("Segoe UI", 9.5f, FontStyle.Regular);
+        private bool _moving;
+        private bool _wasSeen;
+        private IndicatorContent? _content;
+
+        public IndicatorForm()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            StartPosition = FormStartPosition.Manual;
+            ControlBox = false;
+            AutoSize = true;
+            AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            AutoScaleMode = AutoScaleMode.Dpi;
+            AccessibleRole = AccessibleRole.Alert;
+            Text = "Toesig";
+            Controls.Add(_lines);
+            _watchdog.Tick += (_, _) => Guard();
+        }
+
+        public bool Meant { get; private set; }
+
+        public int Restorations { get; private set; }
+
+        protected override bool ShowWithoutActivation => true;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                // A tool window that never takes activation and stays above others: it does not steal the keyboard or sit in Alt+Tab.
+                CreateParams parameters = base.CreateParams;
+                parameters.ExStyle |= (int)(NativeMethods.ToolWindow | NativeMethods.NoActivate | NativeMethods.Topmost);
+                return parameters;
+            }
+        }
+
+        public void Present(IndicatorContent content)
+        {
+            _moving = true;
+            try
+            {
+                _content = content;
+                Apply(content);
+                Place();
+                Meant = true;
+                _wasSeen = true;
+                Show();
+                NativeMethods.SetWindowPos(Handle, NativeMethods.TopmostWindow, Left, Top, 0, 0, NativeMethods.NoSize | NativeMethods.NoActivateFlag | NativeMethods.ShowWindowFlag);
+            }
+            finally
+            {
+                _moving = false;
+            }
+
+            _watchdog.Start();
+        }
+
+        public void Withdraw()
+        {
+            Meant = false;
+            _watchdog.Stop();
+            _moving = true;
+            try
+            {
+                Hide();
+            }
+            finally
+            {
+                _moving = false;
+            }
+        }
+
+        // What the student can actually see of it.
+        public bool Seen()
+        {
+            IntPtr window = Handle;
+            if (!NativeMethods.IsWindowVisible(window) || NativeMethods.IsIconic(window))
+            {
+                return false;
+            }
+
+            long extended = NativeMethods.GetWindowLongPtrW(window, NativeMethods.ExtendedStyle).ToInt64();
+            if ((extended & NativeMethods.Topmost) == 0 || (extended & (NativeMethods.Layered | NativeMethods.Transparent)) != 0)
+            {
+                return false;
+            }
+
+            if (NativeMethods.DwmGetWindowAttribute(window, 14, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
+            {
+                return false;
+            }
+
+            IntPtr region = NativeMethods.CreateRectRgn(0, 0, 0, 0);
+            try
+            {
+                if (NativeMethods.GetWindowRgn(window, region) != 0)
+                {
+                    return false;
+                }
+            }
+            finally
+            {
+                NativeMethods.DeleteObject(region);
+            }
+
+            Rectangle bounds = Bounds;
+            if (bounds.Width < 40 || bounds.Height < 16 || !Screen.AllScreens.Any(s => s.WorkingArea.Contains(bounds)))
+            {
+                return false;
+            }
+
+            if (NativeMethods.SHQueryUserNotificationState(out int state) == 0 && state == 3)
+            {
+                return false;
+            }
+
+            if (!OnInputDesktop())
+            {
+                return false;
+            }
+
+            // The window really at its own centre, or at three of its five points, must be this one or a part of it: a small toolbar or
+            // tooltip over one corner is not the bar hidden.
+            Point[] points =
+            [
+                new(bounds.Left + (bounds.Width / 2), bounds.Top + (bounds.Height / 2)),
+                new(bounds.Left + 2, bounds.Top + 2), new(bounds.Right - 3, bounds.Top + 2),
+                new(bounds.Left + 2, bounds.Bottom - 3), new(bounds.Right - 3, bounds.Bottom - 3),
+            ];
+            bool[] ours = [.. points.Select(p => NativeMethods.GetAncestor(NativeMethods.WindowFromPoint(p), 2) == window)];
+            return ours[0] && ours.Count(o => o) >= 3;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            switch (m.Msg)
+            {
+                case NativeMethods.SystemCommandMessage:
+                    // Close, minimise, maximise, move and size from the system menu or a program: refused.
+                    int command = (int)(m.WParam.ToInt64() & 0xFFF0);
+                    if (command is 0xF060 or 0xF020 or 0xF030 or 0xF010 or 0xF000)
+                    {
+                        return;
+                    }
+
+                    break;
+                case NativeMethods.ShowWindowMessage when Meant && !_moving && m.WParam == IntPtr.Zero:
+                    // Another program's hide, which Windows refuses below: not let through to Windows Forms either, which would
+                    // otherwise believe it hidden.
+                    return;
+                case NativeMethods.WindowPositionChanging when Meant && !_moving:
+                    // Another program's hide, move, resize or drop below other windows: refused, keeping it where the agent put it.
+                    var position = Marshal.PtrToStructure<NativeMethods.WindowPosition>(m.LParam);
+                    position.Flags &= ~NativeMethods.HideWindowFlag;
+                    position.Flags |= NativeMethods.NoMove | NativeMethods.NoSize;
+                    position.Flags &= ~NativeMethods.NoZOrder;
+                    position.InsertAfter = NativeMethods.TopmostWindow;
+                    Marshal.StructureToPtr(position, m.LParam, false);
+                    break;
+                case NativeMethods.StyleChanging when Meant && m.WParam.ToInt64() == NativeMethods.ExtendedStyle:
+                    // Its extended style kept: above others, a tool window, never activated, never transparent.
+                    var style = Marshal.PtrToStructure<NativeMethods.StyleChange>(m.LParam);
+                    style.New = (int)((style.New | NativeMethods.ToolWindow | NativeMethods.NoActivate | NativeMethods.Topmost) & ~(NativeMethods.Layered | NativeMethods.Transparent));
+                    Marshal.StructureToPtr(style, m.LParam, false);
+                    break;
+                case NativeMethods.DisplayChange or NativeMethods.SettingChange or NativeMethods.DpiChanged when Meant:
+                    // Windows' own resizing for a new scale is let through, then the bar is laid out and placed again for the new screen.
+                    _moving = true;
+                    try
+                    {
+                        base.WndProc(ref m);
+                    }
+                    finally
+                    {
+                        _moving = false;
+                    }
+
+                    BeginInvoke(Relayout);
+                    return;
+            }
+
+            base.WndProc(ref m);
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            // Only the agent takes the indicator away, by clearing it; nothing closes it while capture may be running.
+            if (Meant && e.CloseReason != CloseReason.WindowsShutDown)
+            {
+                e.Cancel = true;
+            }
+
+            base.OnFormClosing(e);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _watchdog.Dispose();
+                DisposeLabels();
+            }
+
+            base.Dispose(disposing);
+            if (disposing)
+            {
+                _bold.Dispose();
+                _regular.Dispose();
+            }
+        }
+
+        private static bool OnInputDesktop()
+        {
+            // The desktop the student is using must be the ordinary one: on the lock screen or the secure desktop it is not, and the
+            // indicator cannot be seen whatever its window says.
+            IntPtr desktop = NativeMethods.OpenInputDesktop(0, false, 0x0001);
+            if (desktop == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            try
+            {
+                char[] name = new char[64];
+                return NativeMethods.GetUserObjectInformationW(desktop, 2, name, name.Length * 2, out _)
+                    && new string(name).TrimEnd('\0').Equals("Default", StringComparison.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                NativeMethods.CloseDesktop(desktop);
+            }
+        }
+
+        private static Color Parse(string text, string fallback) =>
+            IndicatorContent.Colour(text) is { } c ? Color.FromArgb(c.Red, c.Green, c.Blue)
+            : IndicatorContent.Colour(fallback) is { } f ? Color.FromArgb(f.Red, f.Green, f.Blue)
+            : Color.Black;
+
+        private void Relayout()
+        {
+            if (!Meant || IsDisposed || _content is null)
+            {
+                return;
+            }
+
+            _moving = true;
+            try
+            {
+                Apply(_content);
+                Place();
+            }
+            finally
+            {
+                _moving = false;
+            }
+        }
+
+        // Put back if anything took it from the screen while it is meant to be there. Counted once each time it goes from seen to
+        // unseen; the lock screen, the secure desktop and another virtual desktop are not tampering and cannot be put right, so they
+        // are left to read as not showing.
+        private void Guard()
+        {
+            if (!Meant || IsDisposed)
+            {
+                return;
+            }
+
+            bool seen = Seen();
+            bool repairable = OnInputDesktop() && !(NativeMethods.DwmGetWindowAttribute(Handle, 14, out int cloaked, sizeof(int)) == 0 && cloaked != 0);
+            if (!seen && repairable)
+            {
+                if (_wasSeen)
+                {
+                    Restorations++;
+                }
+
+                _moving = true;
+                try
+                {
+                    if (NativeMethods.IsIconic(Handle))
+                    {
+                        NativeMethods.ShowWindow(Handle, 4);
+                    }
+
+                    if (NativeMethods.GetParent(Handle) != IntPtr.Zero)
+                    {
+                        NativeMethods.SetParent(Handle, IntPtr.Zero);
+                    }
+
+                    NativeMethods.EnableWindow(Handle, true);
+
+                    _ = NativeMethods.SetWindowRgn(Handle, IntPtr.Zero, true);
+                    long extended = NativeMethods.GetWindowLongPtrW(Handle, NativeMethods.ExtendedStyle).ToInt64();
+                    long wanted = (extended | NativeMethods.ToolWindow | NativeMethods.NoActivate | NativeMethods.Topmost) & ~(NativeMethods.Layered | NativeMethods.Transparent);
+                    if (wanted != extended)
+                    {
+                        NativeMethods.SetWindowLongPtrW(Handle, NativeMethods.ExtendedStyle, new IntPtr(wanted));
+                    }
+
+                    if (_content is not null)
+                    {
+                        Apply(_content);
+                    }
+
+                    Place();
+                    Show();
+                    NativeMethods.SetWindowPos(Handle, NativeMethods.TopmostWindow, Left, Top, 0, 0, NativeMethods.NoSize | NativeMethods.NoActivateFlag | NativeMethods.ShowWindowFlag);
+                }
+                finally
+                {
+                    _moving = false;
+                }
+            }
+
+            _wasSeen = seen;
+        }
+
+        private void Apply(IndicatorContent content)
+        {
+            Color accent = Parse(content.AccentColour, IndicatorContent.DefaultAccent);
+            Color foreground = Parse(content.ForegroundColour, IndicatorContent.DefaultForeground);
+            if (accent.ToArgb() == foreground.ToArgb())
+            {
+                accent = Parse(IndicatorContent.DefaultAccent, IndicatorContent.DefaultAccent);
+                foreground = Parse(IndicatorContent.DefaultForeground, IndicatorContent.DefaultForeground);
+            }
+
+            Rectangle area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1024, 768);
+            int widest = Math.Max(200, area.Width - (4 * Gap) - (2 * Inset));
+            BackColor = accent;
+            _lines.SuspendLayout();
+            DisposeLabels();
+            bool roomFirst = !string.IsNullOrWhiteSpace(content.RoomName);
+            int index = 0;
+            foreach (string line in content.Lines.Take(MaximumLines))
+            {
+                Font font = index == 0 && roomFirst ? _bold : _regular;
+                _lines.Controls.Add(new Label
+                {
+                    Text = line.Length > MaximumCharacters ? string.Concat(line.AsSpan(0, MaximumCharacters - 1), "\u2026") : line,
+                    AutoSize = true,
+                    MaximumSize = new Size(widest, font.Height * 2),
+                    ForeColor = foreground,
+                    BackColor = accent,
+                    Font = font,
+                    Margin = new Padding(0, 2, 0, 2),
+                    UseMnemonic = false,
+                });
+                index++;
+            }
+
+            _lines.Location = new Point(Gap, Gap / 2);
+            _lines.ResumeLayout();
+            Padding = new Padding(0, 0, Gap, Gap / 2);
+            AccessibleName = "Toesig";
+            AccessibleDescription = string.Join(". ", content.Lines);
+        }
+
+        private void DisposeLabels()
+        {
+            Control[] old = [.. _lines.Controls.Cast<Control>()];
+            _lines.Controls.Clear();
+            foreach (Control label in old)
+            {
+                label.Dispose();
+            }
+        }
+
+        // Top centre of the primary display's work area, so it never sits under the taskbar.
+        private void Place()
+        {
+            Rectangle area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1024, 768);
+            Location = new Point(area.Left + Math.Max(0, (area.Width - Width) / 2), area.Top + Inset);
+        }
+    }
+
+    private static class NativeMethods
+    {
+        public const int ExtendedStyle = -20;
+        public const long Topmost = 0x8;
+        public const long Transparent = 0x20;
+        public const long ToolWindow = 0x80;
+        public const long Layered = 0x80000;
+        public const long NoActivate = 0x08000000;
+        public const int SystemCommandMessage = 0x0112;
+        public const int WindowPositionChanging = 0x0046;
+        public const int ShowWindowMessage = 0x0018;
+        public const int StyleChanging = 0x007C;
+        public const int DisplayChange = 0x007E;
+        public const int SettingChange = 0x001A;
+        public const int DpiChanged = 0x02E0;
+        public const uint NoSize = 0x1;
+        public const uint NoMove = 0x2;
+        public const uint NoZOrder = 0x4;
+        public const uint NoActivateFlag = 0x10;
+        public const uint ShowWindowFlag = 0x40;
+        public const uint HideWindowFlag = 0x80;
+        public static readonly IntPtr TopmostWindow = new(-1);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct WindowPosition
+        {
+            public IntPtr Window, InsertAfter;
+            public int X, Y, Width, Height;
+            public uint Flags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct StyleChange
+        {
+            public int Old, New;
+        }
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool IsWindowVisible(IntPtr window);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool IsIconic(IntPtr window);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetWindowLongPtrW(IntPtr window, int index);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr SetWindowLongPtrW(IntPtr window, int index, IntPtr value);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool ShowWindow(IntPtr window, int command);
+
+        [DllImport("user32.dll")]
+        public static extern int GetWindowRgn(IntPtr window, IntPtr region);
+
+        [DllImport("user32.dll")]
+        public static extern int SetWindowRgn(IntPtr window, IntPtr region, [MarshalAs(UnmanagedType.Bool)] bool redraw);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr WindowFromPoint(Point point);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetAncestor(IntPtr window, uint flags);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetParent(IntPtr window);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr SetParent(IntPtr child, IntPtr parent);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool EnableWindow(IntPtr window, [MarshalAs(UnmanagedType.Bool)] bool enable);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr OpenInputDesktop(uint flags, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint access);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool CloseDesktop(IntPtr desktop);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetUserObjectInformationW(IntPtr handle, int index, [Out] char[] info, int length, out int needed);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
+
+        [DllImport("shell32.dll")]
+        public static extern int SHQueryUserNotificationState(out int state);
+
+        [DllImport("gdi32.dll")]
+        public static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
+
+        [DllImport("gdi32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool DeleteObject(IntPtr handle);
+    }
+}
