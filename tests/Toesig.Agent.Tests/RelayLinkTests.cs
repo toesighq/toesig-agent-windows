@@ -76,9 +76,11 @@ internal static class RelayLinkTests
         using var holding = new CancellationTokenSource();
         Task first = once.RunAsync(holding.Token);
         string? second = null;
+        // Given two seconds of real time, so a second run let loose ends and fails the check rather than holding the test.
+        using var brief = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         try
         {
-            once.RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+            once.RunAsync(brief.Token).GetAwaiter().GetResult();
         }
         catch (InvalidOperationException error)
         {
