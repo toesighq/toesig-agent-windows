@@ -3,12 +3,13 @@ using System.Runtime.InteropServices;
 namespace Toesig.Agent.Core.RunModel;
 
 /// <summary>
-/// Hears Windows' end-of-session notice (ADR-0072 item 6). Windows sends it only to top-level windows, so this keeps a hidden one on a
-/// thread of its own; a message-only window would hear nothing. Windows' question whether the session may end is answered at once
-/// and never refused. A notice is believed only while Windows itself says the session is ending: any program running as the student
-/// can send the same message, so one Windows does not confirm is logged and ignored. A believed notice is logged and cancels
-/// <see cref="Ending"/>, and the window holds Windows back, a few seconds at most, until the program has finished and disposed of
-/// this, since Windows may end a program as soon as it has answered.
+/// Hears Windows' end-of-session notice for the agent (ADR-0072 item 6). Windows sends it only to top-level windows, so this keeps a
+/// hidden one on a thread of its own; a message-only window would hear nothing. Windows' question whether the session may end is
+/// answered at once and never refused. A notice is believed only while Windows itself says the session is ending: any program
+/// running as the student can send the same message, so one Windows does not confirm is logged and ignored. A believed notice is
+/// logged and cancels <see cref="Ending"/>, and the window holds Windows back, a few seconds at most, until the program has ended
+/// or disposed of this, since Windows may end a program as soon as it has answered. Only <see cref="Dispose"/> closes the window: a
+/// close, destroy or quit message from outside is ignored.
 /// </summary>
 public sealed class EndOfSession : IDisposable
 {
@@ -25,8 +26,7 @@ public sealed class EndOfSession : IDisposable
     private const uint Destroy = 0x0002;
     private const int ShuttingDown = 0x2000;
 
-    private static readonly TimeSpan _longestHold = TimeSpan.FromSeconds(4);
-
+    private readonly TimeSpan _longestHold;
     private readonly CancellationTokenSource _ending = new();
     private readonly ManualResetEventSlim _finished = new();
     private readonly Action<string> _log;
@@ -36,12 +36,15 @@ public sealed class EndOfSession : IDisposable
     private readonly WindowProcedure _procedure;
     private readonly Thread _thread;
     private nint _window;
+    private volatile bool _closing;
 
-    public EndOfSession(string program, Action<string> log, Func<bool>? sessionEnding = null)
+    /// <param name="longestHold">How long a believed notice may hold Windows back: four seconds unless a test says otherwise.</param>
+    public EndOfSession(string program, Action<string> log, Func<bool>? sessionEnding = null, TimeSpan? longestHold = null)
     {
         ClassName = "Toesig.EndOfSession." + program + DevelopmentHooks.LockSuffix;
         _log = log;
         _sessionEnding = sessionEnding ?? SessionIsEnding;
+        _longestHold = longestHold ?? TimeSpan.FromSeconds(4);
         _procedure = Procedure;
         using var ready = new ManualResetEventSlim();
         _thread = new Thread(() => Listen(ready)) { IsBackground = true, Name = "end of session" };
@@ -68,11 +71,17 @@ public sealed class EndOfSession : IDisposable
 
     public void Dispose()
     {
+        if (_closing)
+        {
+            return;
+        }
+
+        _closing = true;
         _finished.Set();
         bool ended = true;
         if (_window != 0)
         {
-            // Windows' own handling of WM_CLOSE destroys the window, and the loop ends with it.
+            // This close, and only this one, is let through to Windows' own handling, which destroys the window; the loop ends.
             _ = PostMessageW(_window, Close, 0, 0);
             ended = _thread.Join(TimeSpan.FromSeconds(5));
         }
@@ -94,29 +103,41 @@ public sealed class EndOfSession : IDisposable
             Instance = instance,
             ClassName = ClassName,
         };
+        // A window that cannot be made is logged before the constructor is let go, so the log says so by the time anyone looks.
         if (RegisterClassExW(ref windowClass) == 0)
         {
-            int refused = Marshal.GetLastPInvokeError();
+            _log($"the end-of-session notice cannot be heard here (Windows error {Marshal.GetLastPInvokeError()})");
             ready.Set();
-            _log($"the end-of-session notice cannot be heard here (Windows error {refused})");
             return;
         }
 
         // A top-level window: no parent, so not a message-only one; never shown.
         _window = CreateWindowExW(0, ClassName, "Toesig", 0, 0, 0, 0, 0, 0, 0, instance, 0);
-        int error = Marshal.GetLastPInvokeError();
-        ready.Set();
         if (_window == 0)
         {
-            _log($"the end-of-session notice cannot be heard here (Windows error {error})");
+            _log($"the end-of-session notice cannot be heard here (Windows error {Marshal.GetLastPInvokeError()})");
             _ = UnregisterClassW(ClassName, instance);
+            ready.Set();
             return;
         }
 
-        while (GetMessageW(out Message message, 0, 0, 0) > 0)
+        ready.Set();
+
+        // GetMessage answers 0 for a quit message: the loop ends on one only when this program is closing the window, never on one
+        // posted from outside.
+        int got;
+        while ((got = GetMessageW(out Message message, 0, 0, 0)) != -1 && (got != 0 || !_closing))
         {
-            _ = TranslateMessage(ref message);
-            _ = DispatchMessageW(ref message);
+            if (got != 0)
+            {
+                _ = TranslateMessage(ref message);
+                _ = DispatchMessageW(ref message);
+            }
+        }
+
+        if (!_closing)
+        {
+            _log($"the end-of-session window stopped hearing (Windows error {Marshal.GetLastPInvokeError()})");
         }
 
         _ = UnregisterClassW(ClassName, instance);
@@ -136,8 +157,16 @@ public sealed class EndOfSession : IDisposable
                 }
 
                 return 0;
+            case Close when !_closing:
+                // A close from outside: ignored, so no other program can take the window away.
+                return 0;
             case Destroy:
-                PostQuitMessage(0);
+                // Only the window's own destruction, which Dispose starts, ends the loop; a destroy message sent from outside is not one.
+                if (_closing)
+                {
+                    PostQuitMessage(0);
+                }
+
                 return 0;
             default:
                 return DefWindowProcW(window, message, wParam, lParam);
@@ -146,15 +175,23 @@ public sealed class EndOfSession : IDisposable
 
     private void Heard()
     {
-        if (!_sessionEnding())
+        // Nothing thrown here may cross back into Windows, which would end the program in the middle of answering it.
+        try
         {
-            _log("a notice that the session is ending arrived while Windows says it is not, so it is ignored");
-            return;
-        }
+            if (!_sessionEnding())
+            {
+                _log("a notice that the session is ending arrived while Windows says it is not, so it is ignored");
+                return;
+            }
 
-        _log("the session is ending (Windows' notice, confirmed), so this program stops");
-        _ending.Cancel();
-        _ = _finished.Wait(_longestHold);
+            _log("the session is ending (Windows' notice, confirmed), so this program stops");
+            _ending.Cancel();
+            _ = _finished.Wait(_longestHold);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            _log($"hearing the end-of-session notice failed: {Crashes.Describe(error)}");
+        }
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]

@@ -7,8 +7,9 @@ using Toesig.Agent.Core.RunModel;
 // The supervisor (ADR-0072 item 3): one per user session, held by its own session-local lock, so a second one stops cleanly and
 // leaves the first in charge. A name held by something that is not a lock is tried again once a minute, saying so each time, until
 // it is free. It starts the agent installed beside it, waits for it, and decides by SupervisorPolicy, a line in its log for every
-// exit, asking Windows before every start whether the session is ending; Windows' notice that it is, confirmed, stops it (ADR-0072
-// item 6). A crash is logged and ends it at once.
+// exit. After any exit it asks Windows whether the session is ending, and while it is, starts nothing, asking again until the session
+// goes on (when the agent is started again) or ends, which ends the supervisor too; it keeps no window and never stops for the end
+// of a session (ADR-0072 item 6). A crash is logged and ends it at once.
 var log = new AgentLog(Path.Combine(DevelopmentHooks.LogDirectory ?? AgentLog.Folder, "supervisor.log"));
 Crashes.Quietly(log, "the supervisor");
 string name = SessionLocks.Supervisor + DevelopmentHooks.LockSuffix;
@@ -30,7 +31,6 @@ using (mutex)
 {
     try
     {
-        using var endOfSession = new EndOfSession("supervisor", log.Write);
         string version = Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
         log.Started(version);
         if (DevelopmentHooks.CrashIn("supervisor"))
@@ -65,12 +65,7 @@ using (mutex)
             EndOfSession.SessionIsEnding);
 
         // Waited on, not awaited: the lock belongs to this thread, and must be released by it.
-        loop.RunAsync(endOfSession.Ending).GetAwaiter().GetResult();
-        if (endOfSession.Ending.IsCancellationRequested)
-        {
-            log.Write("the session is ending, so the supervisor stops");
-        }
-
+        loop.RunAsync(CancellationToken.None).GetAwaiter().GetResult();
         return ExitCodes.Clean;
     }
     finally

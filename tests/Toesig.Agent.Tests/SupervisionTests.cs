@@ -62,20 +62,44 @@ internal static class SupervisionTests
         Driven bug = Drive(_ => throw new FormatException("a fault of the supervisor's own"));
         h.Expect(bug.Thrown is FormatException && bug.Runs == 1, "and a fault of the supervisor's own is not hidden behind a retry");
 
-        h.Section("the session ending: the supervisor asks Windows before every start, and starts nothing into a sign-out (ADR-0072 item 6)");
+        h.Section("the session ending: nothing is started while Windows says it is, and the agent is started again if it goes on (ADR-0072 item 6)");
 
-        h.Expect(!SupervisorPolicy.SessionEnding.Restart && SupervisorPolicy.SessionEnding.Why.Contains("the session is ending", StringComparison.Ordinal), "while the session is ending, an exit is followed by no start");
-        Driven crashWhileEnding = Drive([1, 1, ExitCodes.Clean], sessionEnding: () => true);
-        h.Expect(crashWhileEnding.Thrown is null && crashWhileEnding.Runs == 1 && crashWhileEnding.Waits.Count == 0, "an agent that crashes while the session ends is not started again");
-        h.Expect(crashWhileEnding.Log.Count == 1 && crashWhileEnding.Log[0].Contains("the session is ending", StringComparison.Ordinal), "and the supervisor's log says why");
-        Driven lockWhileEnding = Drive([ExitCodes.LockHeld], sessionEnding: () => true);
-        Driven unstartableWhileEnding = Drive([Unstartable], sessionEnding: () => true);
-        h.Expect(lockWhileEnding.Runs == 1 && lockWhileEnding.Waits.Count == 0 && unstartableWhileEnding.Runs == 1 && unstartableWhileEnding.Waits.Count == 0, "nor is one that found its lock held, or that could not be started");
+        TimeSpan poll = SupervisorPolicy.SessionEndingPoll;
+
+        // Windows says the session is ending for the first three questions, then that it goes on: a sign-out cancelled.
         int asked = 0;
-        Driven askedEachTime = Drive([1, 1, ExitCodes.Clean], sessionEnding: () => ++asked > 1);
-        h.Expect(askedEachTime.Runs == 2 && asked == 2, "Windows is asked again before every start, not once for all");
-        Driven cleanWhileEnding = Drive([ExitCodes.Clean], sessionEnding: () => true);
-        h.Expect(cleanWhileEnding.Runs == 1 && cleanWhileEnding.Log.Count == 1 && cleanWhileEnding.Log[0].Contains("stopped cleanly", StringComparison.Ordinal), "and a clean stop is still a clean stop");
+        Driven crashWhileEnding = Drive([1, 1, ExitCodes.Clean], sessionEnding: () => ++asked <= 3);
+        h.Expect(crashWhileEnding.Thrown is null && crashWhileEnding.Runs == 3 && crashWhileEnding.Waits.SequenceEqual([poll, poll, poll, TimeSpan.FromSeconds(10)]), "an agent that crashes while the session ends is not started while it does: the supervisor asks Windows again and again, and starts it once the session goes on");
+        h.Expect(crashWhileEnding.Log.Count(line => line.Contains("the session is ending, so the agent is not started while it does", StringComparison.Ordinal)) == 1 && crashWhileEnding.Log.Count(line => line.Contains("the session went on after all", StringComparison.Ordinal)) == 1, "saying why each time");
+
+        int askedClean = 0;
+        Driven cleanWhileEnding = Drive([ExitCodes.Clean, ExitCodes.Clean], sessionEnding: () => ++askedClean <= 1);
+        h.Expect(cleanWhileEnding.Thrown is null && cleanWhileEnding.Runs == 2, "even an agent that stopped cleanly while the session was said to be ending is started again if it goes on, so a notice forged during a sign-out that is then cancelled costs a pause, not the agent");
+
+        int polls = (int)(SupervisorPolicy.SessionEndingLongest / poll);
+        Driven stuck = Drive([1], sessionEnding: () => true);
+        h.Expect(stuck.Runs >= 2 && stuck.Waits.Take(polls).All(wait => wait == poll) && stuck.Log.Any(line => line.Contains("still says the session is ending after ten minutes", StringComparison.Ordinal)), "and Windows saying the session is ending for ten minutes on end is waited out, the agent then started again");
+
+        Driven goesOn = Drive([1, 1, ExitCodes.Clean], sessionEnding: () => false);
+        h.Expect(goesOn.Runs == 3 && goesOn.Waits.SequenceEqual([TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10)]), "a session that is not ending changes nothing");
+
+        using var stopWhileEnding = new CancellationTokenSource();
+        int endingRuns = 0;
+        var endingLoop = new SupervisorLoop(
+            _ =>
+            {
+                endingRuns++;
+                return Task.FromResult(1);
+            },
+            (_, token) =>
+            {
+                stopWhileEnding.Cancel();
+                return Task.FromCanceled(token);
+            },
+            _ => { },
+            () => true);
+        OperationCanceledException? escapedWhileEnding = Caught(() => endingLoop.RunAsync(stopWhileEnding.Token).GetAwaiter().GetResult());
+        h.Expect(escapedWhileEnding is null && endingRuns == 1, "and a stop request while it waits ends the supervisor quietly");
 
         h.Section("a stop request ends the supervisor, whether it comes during a wait or while the agent runs");
 
@@ -144,7 +168,8 @@ internal static class SupervisionTests
         var waits = new List<TimeSpan>();
         int runs = 0;
 
-        // A supervisor that never stops would hang this test; it is stopped after twenty runs instead, and the counts then fail.
+        // A supervisor that never stops would hang this test; it is stopped after twenty runs, or five thousand waits (one that
+        // polls for ever), instead, and the counts then fail.
         using var enough = new CancellationTokenSource();
         var loop = new SupervisorLoop(
             _ =>
@@ -159,7 +184,13 @@ internal static class SupervisionTests
             (delay, _) =>
             {
                 waits.Add(delay);
-                return Task.CompletedTask;
+                if (waits.Count < 5_000)
+                {
+                    return Task.CompletedTask;
+                }
+
+                enough.Cancel();
+                return Task.FromCanceled(enough.Token);
             },
             log.Add,
             sessionEnding);

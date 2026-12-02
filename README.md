@@ -45,7 +45,8 @@ from a newer server; the connection that feeds that check comes next.
 Two small programs, both running as the signed-in Windows user with no console window, and neither ever asking for
 administrator rights: the agent, and a supervisor that starts it, starts it again ten seconds after it stops unexpectedly and
 leaves it stopped when it stops on purpose. One of each runs in a user's session. When the user signs out or the computer shuts
-down, Windows tells both and both stop cleanly, the supervisor starting nothing more. Each keeps a small log under
+down, Windows tells the agent, which stops cleanly, and the supervisor starts nothing while the session is ending. Each keeps a
+small log under
 `%LOCALAPPDATA%\Toesig`, held to a few megabytes, which says why it stopped. Both programs are built, and the development build's
 tests start them on the computer that runs them; nothing installs them yet or starts them when someone signs in.
 

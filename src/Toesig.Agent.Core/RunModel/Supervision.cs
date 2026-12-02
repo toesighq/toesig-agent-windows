@@ -40,10 +40,19 @@ public static class SupervisorPolicy
     public static readonly TimeSpan LockRetryDelay = TimeSpan.FromMinutes(1);
 
     /// <summary>
-    /// While the session is ending (ADR-0072 item 6), an exit is followed by no start: the supervisor asks Windows before every
-    /// restart, so an agent ended before it heard Windows' notice is not restarted into a sign-out.
+    /// How often the supervisor asks Windows again while it says the session is ending (ADR-0072 item 6, as revised after the sixth
+    /// milestone's security review, M1): nothing is started meanwhile, and the agent is started again if the session goes on.
     /// </summary>
-    public static readonly SupervisorDecision SessionEnding = new(false, TimeSpan.Zero, "the session is ending, so the agent is not started again");
+    public static readonly TimeSpan SessionEndingPoll = TimeSpan.FromSeconds(5);
+
+    /// <summary>The longest it waits for a session said to be ending; a real sign-out ends the supervisor long before.</summary>
+    public static readonly TimeSpan SessionEndingLongest = TimeSpan.FromMinutes(10);
+
+    public const string WhileEnding = "the session is ending, so the agent is not started while it does";
+
+    public const string WentOn = "the session went on after all, so the agent is started again";
+
+    public const string StillEnding = "Windows still says the session is ending after ten minutes, so the agent is started again";
 
     public static SupervisorDecision AfterExit(int exitCode) => exitCode switch
     {
@@ -121,9 +130,29 @@ public sealed class SupervisorLoop(Func<CancellationToken, Task<int>> runAgent, 
                 return;
             }
 
-            if (decision.Restart && sessionEnding is not null && sessionEnding())
+            // After any exit, Windows is asked whether the session is ending. While it says so, nothing is started; it is asked again
+            // until the session goes on (a sign-out cancelled, perhaps after a program ended the agent or forged a notice it believed)
+            // or ends (which ends the supervisor too), and then the agent is started again, whatever its exit was.
+            if (sessionEnding is not null && sessionEnding())
             {
-                decision = SupervisorPolicy.SessionEnding;
+                log(SupervisorPolicy.WhileEnding);
+                bool wentOn = false;
+                for (TimeSpan waited = TimeSpan.Zero; waited < SupervisorPolicy.SessionEndingLongest && !wentOn; waited += SupervisorPolicy.SessionEndingPoll)
+                {
+                    try
+                    {
+                        await wait(SupervisorPolicy.SessionEndingPoll, stop).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+
+                    wentOn = !sessionEnding();
+                }
+
+                log(wentOn ? SupervisorPolicy.WentOn : SupervisorPolicy.StillEnding);
+                continue;
             }
 
             log(decision.Why);

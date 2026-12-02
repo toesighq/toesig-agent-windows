@@ -5,6 +5,13 @@ namespace Toesig.Agent.Tests;
 /// <summary>What the tests need to find a program's hidden window and send it Windows' end-of-session messages, as Windows does.</summary>
 internal static class WindowMessages
 {
+    /// <summary>WM_CLOSE, WM_DESTROY and WM_QUIT: what another program could send to take a window away.</summary>
+    public const uint Close = 0x0010;
+
+    public const uint Destroy = 0x0002;
+
+    public const uint Quit = 0x0012;
+
     // SMTO_ABORTIFHUNG: give up at once on a window whose thread has stopped answering.
     private const uint AbortIfHung = 0x0002;
 

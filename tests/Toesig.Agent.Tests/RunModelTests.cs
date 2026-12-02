@@ -358,48 +358,63 @@ internal static class RunModelTests
             string supervisorSaid = Shared(Path.Combine(supervisorCrashLogs, "supervisor.log"));
             h.Expect(supervisorSaid.Contains("the supervisor stopped on an unexpected error: InvalidOperationException in ", StringComparison.Ordinal) && !supervisorSaid.Contains("planted by", StringComparison.Ordinal) && Lines(Counted("supervisor-crash.count")) == 0, "and the supervisor's log says what kind of error stopped it and where, never its message");
 
-            // Windows' end-of-session notice (ADR-0072 item 6), planted as Windows sends it: to each program's hidden top-level window.
-            // A development build takes a notice as confirmed only when the test says so; otherwise the programs see Windows' real
-            // answer, that this session is not ending.
+            // Windows' end-of-session notice (ADR-0072 item 6), planted as Windows sends it: to the agent's hidden top-level window. A
+            // development build takes the session as ending while the file the test names exists; otherwise the programs see Windows'
+            // real answer, that this session is not ending.
             string agentClass = "Toesig.EndOfSession.agent" + suffix;
             string supervisorClass = "Toesig.EndOfSession.supervisor" + suffix;
+            string endingFile = Counted("session.ending");
 
+            File.WriteAllText(endingFile, "");
             string confirmedLogs = Counted("ending-confirmed");
             Dictionary<string, string> confirming = With(agent, "unused", codes: null, logs: confirmedLogs);
-            confirming["TOESIG_TEST_SESSION_ENDING"] = "1";
+            confirming["TOESIG_TEST_SESSION_ENDING"] = endingFile;
             Process listening = Start(agent, confirming);
             nint agentWindow = WaitForWindow(agentClass);
             h.Expect(WindowMessages.TopLevelAndHidden(agentWindow), "the agent keeps a hidden top-level window to hear Windows' end-of-session notice");
             h.Equal(WindowMessages.Send(agentWindow, EndOfSession.QueryEndSession, 0, EndOfSession.LogOff, 5_000), (nint?)1, "and answers Windows' question at once, never refusing it");
-            WindowMessages.Send(agentWindow, EndOfSession.EndSession, 1, EndOfSession.LogOff, 10_000);
-            h.Expect(Ended(listening, 10_000) && listening.ExitCode == ExitCodes.Clean, "an agent that hears a notice Windows confirms stops with code 0, so the supervisor never restarts it into a sign-out");
-            h.Expect(Shared(Path.Combine(confirmedLogs, "agent.log")).Contains("the session is ending", StringComparison.Ordinal), "saying so in its log");
+            _ = WindowMessages.Send(agentWindow, EndOfSession.EndSession, 1, EndOfSession.LogOff, 10_000);
+            h.Expect(Ended(listening, 10_000) && listening.ExitCode == ExitCodes.Clean, "an agent that hears a notice Windows confirms ends itself with code 0, while Windows is still held back");
+            h.Expect(Shared(Path.Combine(confirmedLogs, "agent.log")).Contains("(Windows' notice, confirmed)", StringComparison.Ordinal), "saying so in its log");
+            File.Delete(endingFile);
 
             string forgedLogs = Counted("ending-forged");
             Process doubting = Start(agent, With(agent, "unused", codes: null, logs: forgedLogs));
             nint doubtingWindow = WaitForWindow(agentClass);
-            WindowMessages.Send(doubtingWindow, EndOfSession.EndSession, 1, EndOfSession.LogOff, 5_000);
-            h.Expect(doubtingWindow != 0 && !doubting.WaitForExit(1_000) && Shared(Path.Combine(forgedLogs, "agent.log")).Contains("ignored", StringComparison.Ordinal), "an agent sent a notice Windows does not confirm, as any program could send, goes on, and logs it");
+            _ = WindowMessages.Send(doubtingWindow, EndOfSession.EndSession, 1, EndOfSession.LogOff, 5_000);
+            h.Expect(doubtingWindow != 0 && !doubting.WaitForExit(1_000) && Shared(Path.Combine(forgedLogs, "agent.log")).Contains("so it is ignored", StringComparison.Ordinal), "an agent sent a notice Windows does not confirm, as any program could send, goes on, and logs it as ignored");
             Ended(doubting, 0);
 
-            string supervisedLogs = Counted("ending-supervised");
-            Dictionary<string, string> supervised = With(agent, "unused", codes: null, logs: supervisedLogs);
-            supervised["TOESIG_TEST_SESSION_ENDING"] = "1";
-            Process chiefEnding = Start(supervisor, supervised);
-            nint supervisorWindow = WaitForWindow(supervisorClass);
-            nint itsAgentWindow = WaitForWindow(agentClass);
-            // The supervisor hears it first and stops at once, while its agent is still running: it does not wait for the agent.
-            WindowMessages.Send(supervisorWindow, EndOfSession.EndSession, 1, EndOfSession.LogOff, 10_000);
-            h.Expect(Ended(chiefEnding, 10_000) && chiefEnding.ExitCode == ExitCodes.Clean && WindowMessages.Find(agentClass) != 0 && Shared(Path.Combine(supervisedLogs, "supervisor.log")).Contains("the session is ending, so the supervisor stops", StringComparison.Ordinal), "a supervisor that hears a notice Windows confirms stops with code 0 at once, its agent still running, saying so");
-            WindowMessages.Send(itsAgentWindow, EndOfSession.EndSession, 1, EndOfSession.LogOff, 10_000);
-            h.Expect(itsAgentWindow != 0 && WaitFor(() => WindowMessages.Find(agentClass) == 0, TimeSpan.FromSeconds(10)) && Occurrences(Shared(Path.Combine(supervisedLogs, "agent.log")), "started, version") == 1, "and its agent, hearing its own notice, stops too and is never started again");
+            // A sign-out held up and then cancelled, with a notice forged meanwhile, which the flag makes the agent believe: the
+            // supervisor starts nothing while the session is said to be ending, and starts the agent again once it goes on.
+            File.WriteAllText(endingFile, "");
+            string heldLogs = Counted("ending-held");
+            string heldSupervisorLog = Path.Combine(heldLogs, "supervisor.log");
+            Dictionary<string, string> held = With(agent, "unused", codes: null, logs: heldLogs);
+            held["TOESIG_TEST_SESSION_ENDING"] = endingFile;
+            Process chiefHeld = Start(supervisor, held);
+            nint heldAgentWindow = WaitForWindow(agentClass);
+            h.Expect(heldAgentWindow != 0 && WindowMessages.Find(supervisorClass) == 0, "the supervisor keeps no window, so no notice, forged or real, can stop it");
+            _ = WindowMessages.Send(heldAgentWindow, EndOfSession.EndSession, 1, EndOfSession.LogOff, 10_000);
+            bool holdingOff = WaitFor(() => Shared(heldSupervisorLog).Contains("the session is ending, so the agent is not started while it does", StringComparison.Ordinal), TimeSpan.FromSeconds(15));
+            h.Expect(holdingOff && WaitFor(() => WindowMessages.Find(agentClass) == 0, TimeSpan.FromSeconds(10)) && !chiefHeld.HasExited, "while the session is said to be ending, the agent has stopped, and the supervisor starts nothing and does not stop either");
+            File.Delete(endingFile);
+            // The agent makes its window before it logs its start, so it is the start that is waited for.
+            bool startedAgain = WaitFor(() => Shared(heldSupervisorLog).Contains("the session went on after all", StringComparison.Ordinal) && Occurrences(Shared(Path.Combine(heldLogs, "agent.log")), "started, version") == 2, TimeSpan.FromSeconds(15));
+            h.Expect(startedAgain && WaitForWindow(agentClass) != 0, "and once the session goes on it starts the agent again, so a notice forged during a sign-out that is cancelled costs a pause, not the agent");
+            Ended(chiefHeld, 0);
 
+            // An agent that crashes while the session is ending: not started while it does, and started again once it goes on, its next
+            // exit judged as any other.
+            File.WriteAllText(endingFile, "");
             string askingLogs = Counted("ending-crash");
-            Dictionary<string, string> crashingWhileEnding = With(agent, "ending-crash.count", codes: "1", logs: askingLogs);
-            crashingWhileEnding["TOESIG_TEST_SESSION_ENDING"] = "1";
+            Dictionary<string, string> crashingWhileEnding = With(agent, "ending-crash.count", codes: "1,0", logs: askingLogs);
+            crashingWhileEnding["TOESIG_TEST_SESSION_ENDING"] = endingFile;
             Process asking = Start(supervisor, crashingWhileEnding);
-            h.Expect(Ended(asking, 15_000) && asking.ExitCode == ExitCodes.Clean && Lines(Counted("ending-crash.count")) == 1, "an agent that crashes while the session ends is not started again: the supervisor asks Windows first");
-            h.Expect(Shared(Path.Combine(askingLogs, "supervisor.log")).Contains("the session is ending, so the agent is not started again", StringComparison.Ordinal), "and the supervisor's log says why");
+            bool heldOff = WaitFor(() => Shared(Path.Combine(askingLogs, "supervisor.log")).Contains("the session is ending, so the agent is not started while it does", StringComparison.Ordinal), TimeSpan.FromSeconds(15));
+            h.Expect(heldOff && !asking.HasExited && Lines(Counted("ending-crash.count")) == 1, "an agent that crashes while the session ends is not started while it does: the supervisor asks Windows after any exit");
+            File.Delete(endingFile);
+            h.Expect(Ended(asking, 15_000) && asking.ExitCode == ExitCodes.Clean && Lines(Counted("ending-crash.count")) == 2, "and is started again once the session goes on, its next exit, a clean one, ending the supervisor as usual");
 
             // An agent the supervisor cannot start (no such file): it says so in its log and keeps trying. It is left running, for the
             // closing of the job to end.
