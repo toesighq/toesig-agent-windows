@@ -19,7 +19,8 @@ public static class DevelopmentHooks
 
     public static string? AgentPath => Read("TOESIG_TEST_AGENT_PATH");
 
-    public static bool Crash => Read("TOESIG_TEST_CRASH") is not null;
+    /// <summary>Whether the test planted a crash in this program ("agent" or "supervisor").</summary>
+    public static bool CrashIn(string program) => Read("TOESIG_TEST_CRASH") == program;
 
     public static TimeSpan Wait(TimeSpan normal) =>
         int.TryParse(Read("TOESIG_TEST_WAIT_MS"), out int milliseconds) ? TimeSpan.FromMilliseconds(milliseconds) : normal;
@@ -64,7 +65,7 @@ public static class DevelopmentHooks
 
     public static string? AgentPath => null;
 
-    public static bool Crash => false;
+    public static bool CrashIn(string program) => false;
 
     public static TimeSpan Wait(TimeSpan normal) => normal;
 

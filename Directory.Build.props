@@ -38,12 +38,13 @@
     <Error Text="Only a Debug build may define TOESIG_DEVELOPMENT (ADR-0076); this is a $(Configuration) build." />
   </Target>
 
-  <!-- Never elevated (ADR-0072 item 1, amended after the fifth milestone's security review, M1 and M2). Every executable under src
-       carries its own manifest, read here as XML: its single requestedExecutionLevel must say exactly asInvoker, with uiAccess
-       absent or false, and a build that leaves the manifest out or replaces it is refused. The guard applies by where a project is,
-       so no build property switches it off. CI shows it refusing each kind of planted manifest on every push. -->
+  <!-- Never elevated (ADR-0072 item 1, amended after the fifth milestone's reviews). Every executable but the tests carries its own
+       manifest, read here as XML: its single requestedExecutionLevel must say exactly asInvoker, with uiAccess absent or false and no
+       other attribute beside them, and a build that leaves the manifest out or replaces it is refused. Only a project under tests is
+       spared, compared exactly, so a path written in another case is guarded too (the second look, N1) and no build property
+       switches the guard off. CI shows it refusing each kind of planted manifest, and such a path, on every push. -->
   <Target Name="RefuseElevation" BeforeTargets="CoreCompile"
-          Condition="('$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe') and $(MSBuildProjectDirectory.StartsWith('$(MSBuildThisFileDirectory)src\'))">
+          Condition="('$(OutputType)' == 'Exe' or '$(OutputType)' == 'WinExe') and !$(MSBuildProjectDirectory.StartsWith('$(MSBuildThisFileDirectory)tests\'))">
     <Error Condition="'$(ApplicationManifest)' == ''" Text="A shipped executable must carry its own manifest (ADR-0072)." />
     <PropertyGroup>
       <_ToesigManifest>$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(ApplicationManifest)'))))</_ToesigManifest>
@@ -60,8 +61,13 @@
     <XmlPeek XmlInputPath="$(_ToesigManifest)" Query="//*[local-name()='requestedExecutionLevel']/@uiAccess" ProhibitDtd="true">
       <Output TaskParameter="Result" PropertyName="_ToesigUiAccess" />
     </XmlPeek>
+    <!-- A level element carrying any attribute but those two (uiaccess beside uiAccess, say) is refused, rather than guessing how
+         Windows reads it. The element itself is what is found, so an attribute with an empty value is found too. -->
+    <XmlPeek XmlInputPath="$(_ToesigManifest)" Query="//*[local-name()='requestedExecutionLevel'][@*[namespace-uri()!='' or (local-name()!='level' and local-name()!='uiAccess')]]" ProhibitDtd="true">
+      <Output TaskParameter="Result" ItemName="_ToesigOddLevels" />
+    </XmlPeek>
     <!-- Compared exactly, not as MSBuild compares, which ignores case and takes 'yes' and 'on' for true. -->
-    <Error Condition="'@(_ToesigLevels->Count())' != '1' or !$([System.String]::Equals('$(_ToesigLevel)', 'asInvoker')) or ('$(_ToesigUiAccess)' != '' and !$([System.String]::Equals('$(_ToesigUiAccess)', 'false')))"
+    <Error Condition="'@(_ToesigLevels->Count())' != '1' or '@(_ToesigOddLevels)' != '' or !$([System.String]::Equals('$(_ToesigLevel)', 'asInvoker')) or ('$(_ToesigUiAccess)' != '' and !$([System.String]::Equals('$(_ToesigUiAccess)', 'false')))"
            Text="A shipped executable may never ask for elevation or UI access (ADR-0072): $(ApplicationManifest) must hold one requestedExecutionLevel, asInvoker, with uiAccess absent or false." />
   </Target>
 

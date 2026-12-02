@@ -23,7 +23,7 @@ using (mutex)
     {
         string version = Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
         log.Started(version);
-        if (DevelopmentHooks.Crash)
+        if (DevelopmentHooks.CrashIn("agent"))
         {
             throw new InvalidOperationException("a crash planted by the run model's test");
         }

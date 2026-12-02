@@ -25,12 +25,27 @@ internal static class RunModelTests
 {
     private const int WindowsGuiSubsystem = 2;
 
+    // The exit code of a .NET program ended by an exception nothing caught (0xE0434352): the crash itself, at once, not a dialog.
+    private const int UnhandledCrash = unchecked((int)0xE0434352);
+
     private const string NoDpi = "no per-monitor DPI awareness";
 
     private static readonly string[] _shipped = ["Toesig.Agent", "Toesig.Supervisor"];
 
-    // The planted manifests CI builds against the guard: each is the real manifest with one way of asking for more.
-    private static readonly string[] _planted = ["encoded-level", "highest-available", "no-level", "older-namespace", "require-administrator", "second-level-bare", "two-levels", "ui-access"];
+    // The planted manifests CI builds against the guard: each is the real manifest with one way of asking for more, and the one
+    // problem the rule must find in it, so a fixture refused for some other reason (not XML, say) is caught here and not only in CI.
+    private static readonly Dictionary<string, string> _planted = new()
+    {
+        ["attribute-case"] = "an attribute other than level and uiAccess: uiaccess",
+        ["encoded-level"] = "the level requireAdministrator, not asInvoker",
+        ["highest-available"] = "the level highestAvailable, not asInvoker",
+        ["no-level"] = "0 requestedExecutionLevel elements, not one",
+        ["older-namespace"] = "the level requireAdministrator, not asInvoker",
+        ["require-administrator"] = "the level requireAdministrator, not asInvoker",
+        ["second-level-bare"] = "2 requestedExecutionLevel elements, not one",
+        ["two-levels"] = "2 requestedExecutionLevel elements, not one",
+        ["ui-access"] = "UI access asked for",
+    };
 
     public static void Run(Harness h)
     {
@@ -51,7 +66,7 @@ internal static class RunModelTests
             h.Equal(Subsystem(image), WindowsGuiSubsystem, $"{project}.exe, as built, is a Windows program, not a console one");
             List<string> carried = ManifestProblems(EmbeddedManifest(image));
             h.Expect(carried.Count == 0, $"{project}.exe carries that manifest, read from its resources as XML{Listed(carried)}");
-            h.Expect(StartupHooksRefused(Path.Combine(output, project + ".runtimeconfig.json")), $"{project} refuses .NET's startup hooks, so an environment variable cannot load code into it");
+            h.Expect(StartupHooksRefused(Path.Combine(output, project + ".runtimeconfig.json")), $"{project} refuses .NET's startup hooks, so the variable that names them cannot load code into it");
         }
 
         h.Section("the build's guard, and every planted manifest it is shown refusing");
@@ -60,15 +75,18 @@ internal static class RunModelTests
         h.Expect(_shipped.All(project => tests.Contains($"<ProjectReference Include=\"..\\..\\src\\{project}\\{project}.csproj\" ReferenceOutputAssembly=\"false\"", StringComparison.Ordinal)), "building the tests builds both programs, so a test never starts a stale one");
 
         string props = File.ReadAllText(Path.Combine(root, "Directory.Build.props"));
-        h.Expect(props.Contains("<Target Name=\"RefuseElevation\"", StringComparison.Ordinal) && props.Contains("$(MSBuildProjectDirectory.StartsWith('$(MSBuildThisFileDirectory)src\\'))", StringComparison.Ordinal), "the guard against elevation is in Directory.Build.props, applied by where a project is, not by a property");
+        h.Expect(props.Contains("<Target Name=\"RefuseElevation\"", StringComparison.Ordinal) && props.Contains("!$(MSBuildProjectDirectory.StartsWith('$(MSBuildThisFileDirectory)tests\\'))", StringComparison.Ordinal), "the guard against elevation is in Directory.Build.props, sparing only the tests, so no property or way of writing a path turns it off");
         string fixtures = Path.Combine(root, "tests", "fixtures", "elevation");
         string[] present = Directory.Exists(fixtures) ? [.. Directory.GetFiles(fixtures, "*.manifest").Select(f => Path.GetFileNameWithoutExtension(f)).Order(StringComparer.Ordinal)] : [];
-        h.Expect(present.SequenceEqual(_planted), $"the planted manifests are all there for CI to build against it ({string.Join(", ", present)})");
+        h.Expect(present.SequenceEqual(_planted.Keys.Order(StringComparer.Ordinal)), $"the planted manifests are all there for CI to build against it ({string.Join(", ", present)})");
         foreach (string name in present)
         {
             List<string> problems = ManifestProblems(File.ReadAllText(Path.Combine(fixtures, name + ".manifest")));
-            h.Expect(problems.Count > 0 && !problems.Contains(NoDpi), $"{name}.manifest asks for more than the user's own rights, by the rule the built executables are read by{Listed(problems)}");
+            h.Expect(_planted.TryGetValue(name, out string? expected) && problems.SequenceEqual([expected]), $"{name}.manifest is refused for exactly what it plants, by the rule the built executables are read by{Listed(problems)}");
         }
+
+        string real = File.ReadAllText(Path.Combine(root, "src", "Toesig.Agent", "app.manifest"));
+        h.Expect(ManifestProblems(real.Replace("http://schemas.microsoft.com/SMI/2016/WindowsSettings", "urn:not-windows", StringComparison.Ordinal)).SequenceEqual([NoDpi]), "and a DPI setting in a namespace Windows does not read does not count (planted)");
 
         h.Section("a session lock: taken, held, abandoned by a holder that died, or its name held by something that is not a lock");
 
@@ -139,11 +157,11 @@ internal static class RunModelTests
         {
             foreach (string hook in hooks)
             {
-                Environment.SetEnvironmentVariable(hook, hook.EndsWith("_MS", StringComparison.Ordinal) ? "1" : "set");
+                Environment.SetEnvironmentVariable(hook, hook.EndsWith("_MS", StringComparison.Ordinal) ? "1" : hook == "TOESIG_TEST_CRASH" ? "agent" : "set");
             }
 
             h.Expect(DevelopmentHooks.LogDirectory is null && DevelopmentHooks.LockSuffix.Length == 0 && DevelopmentHooks.AgentPath is null
-                && DevelopmentHooks.Wait(TimeSpan.FromSeconds(10)) == TimeSpan.FromSeconds(10) && !DevelopmentHooks.Crash
+                && DevelopmentHooks.Wait(TimeSpan.FromSeconds(10)) == TimeSpan.FromSeconds(10) && !DevelopmentHooks.CrashIn("agent")
                 && DevelopmentHooks.NextExitCode() is null, "even with every hook set, a release build reads none of them");
         }
         finally
@@ -191,6 +209,7 @@ internal static class RunModelTests
         Directory.CreateDirectory(directory);
         var job = new KillOnClose();
         var started = new List<Process>();
+        var outsideJob = new List<string>();
 
         string Counted(string name) => Path.Combine(directory, name);
 
@@ -223,7 +242,14 @@ internal static class RunModelTests
 
             Process process = Process.Start(start) ?? throw new InvalidOperationException($"{Path.GetFileName(path)} did not start");
             started.Add(process);
-            job.Add(process);
+
+            // Put in the job the moment it starts. A .NET program takes tens of milliseconds to reach its first line, so nothing it
+            // starts can get out first; one that could not be put in, and is still running, is a failed check at the end.
+            if (!job.Add(process) && !process.HasExited)
+            {
+                outsideJob.Add(Path.GetFileName(path));
+            }
+
             return process;
         }
 
@@ -291,9 +317,9 @@ internal static class RunModelTests
             // A crash: logged by its kind and where, never its message, and the process ends at once with a crash's code.
             string crashLogs = Counted("crash");
             Dictionary<string, string> crashing = With(agent, "crash.count", "0", logs: crashLogs);
-            crashing["TOESIG_TEST_CRASH"] = "1";
+            crashing["TOESIG_TEST_CRASH"] = "agent";
             Process crashed = Start(agent, crashing);
-            h.Expect(Ended(crashed, 15_000) && crashed.ExitCode is not ExitCodes.Clean and not ExitCodes.LockHeld, "an agent that crashes ends at once, with a crash's code, for the supervisor to restart");
+            h.Expect(Ended(crashed, 15_000) && crashed.ExitCode == UnhandledCrash, $"an agent that crashes ends at once, with .NET's crash code, for the supervisor to restart (it ended with {(crashed.HasExited ? crashed.ExitCode : 0):x8})");
             string said = Shared(Path.Combine(crashLogs, "agent.log"));
             h.Expect(said.Contains("the agent stopped on an unexpected error: InvalidOperationException in ", StringComparison.Ordinal) && !said.Contains("planted by", StringComparison.Ordinal), "and its log says what kind of error stopped it and where, never its message");
 
@@ -306,12 +332,26 @@ internal static class RunModelTests
                 h.Expect(Shared(agentLog).Contains("this session's lock could not be opened (WaitHandleCannotBeOpenedException)", StringComparison.Ordinal), "and the agent says why in its log, by the error's kind");
             }
 
+            // A supervisor's name held that way: it tries again once a minute (shortened here), saying why each time, starts no agent
+            // while the name is held, and takes its lock and starts the agent once the name is free.
+            Process waiting;
             using (var squatter = new Semaphore(0, 1, SessionLocks.Supervisor + suffix))
             {
-                Process squatted = Start(supervisor, With(agent, "squatted-supervisor.count", "0"));
-                h.Expect(Ended(squatted, 10_000) && squatted.ExitCode == ExitCodes.Clean && Lines(Counted("squatted-supervisor.count")) == 0, "a supervisor whose lock's name is held that way stops cleanly, its agent not started");
-                h.Expect(Shared(supervisorLog).Contains("supervisor lock could not be opened (WaitHandleCannotBeOpenedException)", StringComparison.Ordinal), "and the supervisor says why in its log");
+                waiting = Start(supervisor, With(agent, "squatted-supervisor.count", "0"));
+                bool triedAgain = WaitFor(() => Occurrences(Shared(supervisorLog), "supervisor lock could not be opened (WaitHandleCannotBeOpenedException)") >= 2, TimeSpan.FromSeconds(15));
+                h.Expect(triedAgain && !waiting.HasExited && Lines(Counted("squatted-supervisor.count")) == 0, "a supervisor whose lock's name is held that way tries again, the supervisor saying why in its log each time, and starts no agent meanwhile");
             }
+
+            h.Expect(Ended(waiting, 15_000) && waiting.ExitCode == ExitCodes.Clean && Lines(Counted("squatted-supervisor.count")) == 1, "and once the name is free it takes its lock and starts the agent");
+
+            // A crash in the supervisor: logged by its kind and where, never its message, and it ends at once with .NET's crash code.
+            string supervisorCrashLogs = Counted("supervisor-crash");
+            Dictionary<string, string> crashingSupervisor = With(agent, "supervisor-crash.count", "0", logs: supervisorCrashLogs);
+            crashingSupervisor["TOESIG_TEST_CRASH"] = "supervisor";
+            Process supervisorCrashed = Start(supervisor, crashingSupervisor);
+            h.Expect(Ended(supervisorCrashed, 15_000) && supervisorCrashed.ExitCode == UnhandledCrash, "a supervisor that crashes ends at once, with .NET's crash code");
+            string supervisorSaid = Shared(Path.Combine(supervisorCrashLogs, "supervisor.log"));
+            h.Expect(supervisorSaid.Contains("the supervisor stopped on an unexpected error: InvalidOperationException in ", StringComparison.Ordinal) && !supervisorSaid.Contains("planted by", StringComparison.Ordinal) && Lines(Counted("supervisor-crash.count")) == 0, "and the supervisor's log says what kind of error stopped it and where, never its message");
 
             // An agent the supervisor cannot start (no such file): it says so in its log and keeps trying. It is left running, for the
             // closing of the job to end.
@@ -321,9 +361,18 @@ internal static class RunModelTests
         }
         finally
         {
-            // Closing the job ends everything still running in it, a supervisor's agents included; then nothing may be left.
+            // Closing the job ends everything still running in it, a supervisor's agents included; then nothing may be left. What is
+            // in it is opened first, so an id that Windows gives to another program afterwards cannot pass for one of the run's.
+            int[]? inJob = job.ProcessIds();
+            List<Process> left = [.. (inJob ?? []).Select(Opened).OfType<Process>()];
             job.Dispose();
-            h.Expect(started.All(p => p.WaitForExit(10_000)), "nothing the run started outlives it");
+            h.Expect(outsideJob.Count == 0, $"every program the run started went into its job{(outsideJob.Count == 0 ? "" : ": not " + string.Join(", ", outsideJob))}");
+            h.Expect(inJob is not null && started.All(p => p.WaitForExit(10_000)) && left.All(p => p.WaitForExit(10_000)), $"nothing the run started outlives it, the supervisors' agents included ({left.Count} still running in its job at the end)");
+            foreach (Process process in left)
+            {
+                process.Dispose();
+            }
+
             foreach (Process process in started)
             {
                 Ended(process, 0);
@@ -365,6 +414,19 @@ internal static class RunModelTests
         }
 
         return false;
+    }
+
+    // The running process with this id, or null when it has already gone.
+    private static Process? Opened(int id)
+    {
+        try
+        {
+            return Process.GetProcessById(id);
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
     }
 
     private static bool WaitFor(Func<bool> condition, TimeSpan limit)
@@ -413,6 +475,7 @@ internal static class RunModelTests
     // programs are put in it as they start, and what they start goes in with them, so nothing outlives the test.
     private sealed class KillOnClose : IDisposable
     {
+        private const int BasicProcessIdList = 3;
         private const int ExtendedLimitInformation = 9;
         private const uint KillOnJobClose = 0x2000;
         private readonly JobHandle _job;
@@ -430,6 +493,35 @@ internal static class RunModelTests
         // False for a process that has already ended, which needs no job.
         public bool Add(Process process) => AssignProcessToJobObject(_job, process.Handle);
 
+        // The ids of every process in the job, what the run's programs started included; null when Windows will not say.
+        // JOBOBJECT_BASIC_PROCESS_ID_LIST: two counts, then the ids, each the size of a pointer.
+        public int[]? ProcessIds()
+        {
+            const int capacity = 512;
+            int length = 8 + (capacity * IntPtr.Size);
+            nint buffer = Marshal.AllocHGlobal(length);
+            try
+            {
+                if (!QueryInformationJobObject(_job, BasicProcessIdList, buffer, length, out _))
+                {
+                    return null;
+                }
+
+                int listed = Marshal.ReadInt32(buffer, 4);
+                var ids = new int[listed];
+                for (int i = 0; i < listed; i++)
+                {
+                    ids[i] = (int)Marshal.ReadIntPtr(buffer, 8 + (i * IntPtr.Size));
+                }
+
+                return ids;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+
         public void Dispose() => _job.Dispose();
 
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
@@ -445,6 +537,11 @@ internal static class RunModelTests
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool AssignProcessToJobObject(JobHandle job, nint process);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool QueryInformationJobObject(JobHandle job, int informationClass, nint information, int length, out int returned);
 
         // JOBOBJECT_EXTENDED_LIMIT_INFORMATION: the basic limits, the I/O counters and four sizes.
         [StructLayout(LayoutKind.Sequential)]
@@ -542,9 +639,17 @@ internal static class RunModelTests
             {
                 problems.Add("UI access asked for");
             }
+
+            // Any other attribute (uiaccess beside uiAccess, say) is a question of how Windows reads it, which the rule does not guess.
+            foreach (XAttribute odd in levels[0].Attributes().Where(a => a.Name != "level" && a.Name != "uiAccess" && !a.IsNamespaceDeclaration))
+            {
+                problems.Add($"an attribute other than level and uiAccess: {odd.Name.LocalName}");
+            }
         }
 
-        if (!document.Descendants().Any(e => e.Name.LocalName == "dpiAwareness" && e.Value.Split(',')[0].Trim() == "PerMonitorV2"))
+        // DPI awareness counts only in the namespace Windows reads it in.
+        XNamespace settings = "http://schemas.microsoft.com/SMI/2016/WindowsSettings";
+        if (!document.Descendants(settings + "dpiAwareness").Any(e => e.Value.Split(',')[0].Trim() == "PerMonitorV2"))
         {
             problems.Add(NoDpi);
         }

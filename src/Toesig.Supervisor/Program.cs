@@ -5,16 +5,23 @@ using Toesig.Agent.Core.Diagnostics;
 using Toesig.Agent.Core.RunModel;
 
 // The supervisor (ADR-0072 item 3): one per user session, held by its own session-local lock, so a second one stops cleanly and
-// leaves the first in charge; a name held by something that is not a lock stops it too, saying why. It starts the agent installed
-// beside it, waits for it, and decides by SupervisorPolicy, a line in its log for every exit. A crash is logged and ends it at once.
+// leaves the first in charge. A name held by something that is not a lock is tried again once a minute, saying so each time, until
+// it is free. It starts the agent installed beside it, waits for it, and decides by SupervisorPolicy, a line in its log for every
+// exit. A crash is logged and ends it at once.
 var log = new AgentLog(Path.Combine(DevelopmentHooks.LogDirectory ?? AgentLog.Folder, "supervisor.log"));
 Crashes.Quietly(log, "the supervisor");
-LockAttempt attempt = SessionLock.Take(SessionLocks.Supervisor + DevelopmentHooks.LockSuffix);
+string name = SessionLocks.Supervisor + DevelopmentHooks.LockSuffix;
+LockAttempt attempt = SessionLock.Take(name);
+while (attempt.State == LockState.Unavailable)
+{
+    log.Write($"this session's supervisor lock could not be opened ({attempt.Why}): something else in the session holds its name; trying again in a minute");
+    Thread.Sleep(DevelopmentHooks.Wait(SupervisorPolicy.LockRetryDelay));
+    attempt = SessionLock.Take(name);
+}
+
 if (attempt.Lock is not { } mutex)
 {
-    log.Write(attempt.State == LockState.Held
-        ? "another supervisor is already running in this session, so this one stops"
-        : $"this session's supervisor lock could not be opened ({attempt.Why}): something else in the session holds its name, so this one stops and the agent is not started");
+    log.Write("another supervisor is already running in this session, so this one stops");
     return ExitCodes.Clean;
 }
 
@@ -24,6 +31,11 @@ using (mutex)
     {
         string version = Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
         log.Started(version);
+        if (DevelopmentHooks.CrashIn("supervisor"))
+        {
+            throw new InvalidOperationException("a crash planted by the run model's test");
+        }
+
         string agent = DevelopmentHooks.AgentPath ?? Path.Combine(AppContext.BaseDirectory, "Toesig.Agent.exe");
         var loop = new SupervisorLoop(
             async stop =>

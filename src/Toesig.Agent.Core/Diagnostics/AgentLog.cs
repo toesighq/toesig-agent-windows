@@ -95,43 +95,65 @@ public sealed class AgentLog
         }
 
         int start = Array.IndexOf(tail, (byte)'\n') + 1;
+        SweepLeftovers(path);
 
-        // The part kept is written beside the log, which it then replaces: a crash half-way leaves the old log whole, and a writer
+        // The part kept is written to a file of its own beside the log, named afresh each time so that nothing can be waiting at its
+        // name (the second look, N3), and that file then replaces the log: a crash half-way leaves the old log whole, and a writer
         // still holding the old file writes into that, losing its entry rather than leaving a run of zeros in the new one (the
-        // reviews' L3 and L6). Another trim already writing that file means there is nothing to do here.
-        string kept = path + ".trim";
+        // reviews' L3 and L6).
+        string kept = $"{path}.{Guid.NewGuid():N}.trim";
         try
         {
-            using var keeping = new FileStream(kept, FileMode.Create, FileAccess.Write, FileShare.None);
-            keeping.Write(tail, start, tail.Length - start);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
+            using (var keeping = new FileStream(kept, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                keeping.Write(tail, start, tail.Length - start);
+            }
 
-        try
-        {
             File.Replace(kept, path, destinationBackupFileName: null);
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            // Something holds the log without letting it be replaced (a viewer, say): it is cut where it is instead, so it stays
-            // bounded however long that lasts. The part kept beside it goes, or is overwritten by the next trim.
-            try
-            {
-                File.Delete(kept);
-            }
-            catch (Exception leftover) when (leftover is IOException or UnauthorizedAccessException)
-            {
-            }
+            // The folder would not take the file, or something holds the log without letting it be replaced (a viewer, say): the log
+            // is cut where it is instead, so it stays bounded however long that lasts.
+            Remove(kept);
         }
 
         using var inPlace = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
         inPlace.SetLength(0);
         inPlace.Write(tail, start, tail.Length - start);
         return true;
+    }
+
+    // What a trim that stopped half-way left beside the log goes once it is ten minutes old, so a trim running now is let be.
+    private static void SweepLeftovers(string path)
+    {
+        try
+        {
+            string folder = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path))!;
+            DateTime before = DateTime.UtcNow - TimeSpan.FromMinutes(10);
+            foreach (string leftover in Directory.EnumerateFiles(folder, System.IO.Path.GetFileName(path) + ".*.trim"))
+            {
+                if (File.GetLastWriteTimeUtc(leftover) < before)
+                {
+                    Remove(leftover);
+                }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static void Remove(string file)
+    {
+        try
+        {
+            File.Delete(file);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     // One entry, one line, nothing hidden: a backslash is doubled, and control and format characters (line breaks, the

@@ -5,8 +5,8 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <!-- .NET's startup hooks refused (ADR-0072 item 1, after the fifth milestone's security review, L4): an environment
-         variable cannot load code into a shipped program. -->
+    <!-- .NET's startup hooks refused (ADR-0072 item 1, after the fifth milestone's security review, L4): the variable that names
+         them cannot load code into a shipped program. .NET's profiler variables still can, accepted in ADR-0072's consequences. -->
     <StartupHookSupport>false</StartupHookSupport>
   </PropertyGroup>
 

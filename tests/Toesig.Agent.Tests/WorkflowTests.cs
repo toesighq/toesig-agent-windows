@@ -19,13 +19,15 @@ internal static partial class WorkflowTests
     private const string ElevationLoop = "for planted in \"${cases[@]}\"; do";
     private const string ElevationBuild = "if out=$(dotnet build src/Toesig.Supervisor --no-restore --no-dependencies --configuration Release \"-p:$planted\"";
     private const string ElevationRefusal = "grep -q \"A shipped executable\"";
+    private const string ElevationPathBuild = "if out=$(dotnet build SRC/Toesig.Supervisor --no-restore --no-dependencies --configuration Release -p:ApplicationManifest=../../tests/fixtures/elevation/require-administrator.manifest";
 
-    // A guard shown refusing: the build it must stop, a failed run if that build succeeds, and a check that the guard stopped it.
+    // A guard shown refusing: the build it must stop, a failed run if that build succeeds, and, right after, a check that the guard
+    // stopped it (its own check, not another guard's further on).
     private static bool RefusedAtGuard(List<string> commands, string build, string refusal)
     {
         int at = commands.FindIndex(c => c.StartsWith(build, StringComparison.Ordinal));
         return at >= 0 && at + 1 < commands.Count && commands[at + 1].EndsWith("exit 1", StringComparison.Ordinal)
-            && commands.Any(c => c.StartsWith(refusal, StringComparison.Ordinal));
+            && commands.Skip(at + 2).Take(3).Any(c => c.StartsWith(refusal, StringComparison.Ordinal));
     }
 
     public static void Run(Harness h)
@@ -60,6 +62,10 @@ internal static partial class WorkflowTests
             "            fi",
             "            " + ElevationRefusal + " <<< \"$out\" || exit 1",
             "          done",
+            "          " + ElevationPathBuild + " 2>&1); then",
+            "            echo \"$out\"; echo path built; exit 1",
+            "          fi",
+            "          " + ElevationRefusal + " <<< \"$out\" || exit 1",
             "      - run: dotnet build Toesig.Agent.slnx --no-restore --configuration Debug",
             "      - run: dotnet run --project tests/Toesig.Agent.Tests --configuration Debug --no-build");
         h.Expect(Problems(good).Count == 0, Problems(good).Count == 0 ? "a workflow that keeps every rule passes" : "the planted workflow: " + string.Join("; ", Problems(good)));
@@ -78,6 +84,8 @@ internal static partial class WorkflowTests
         h.Expect(Problems(good.Replace("          " + ElevationCases, "          echo none")).Count > 0, "a workflow that never plants the elevating manifests is refused");
         h.Expect(Problems(good.Replace("          " + ElevationProperties, "          echo none")).Count > 0, "and one that never plants a manifest left out or replaced");
         h.Expect(Problems(good.Replace("          " + ElevationLoop, "          for planted in nothing; do")).Count > 0, "and one that does not build each planted case");
+        h.Expect(Problems(good.Replace("          " + ElevationPathBuild, "          if out=$(echo SRC")).Count > 0, "and one that never builds through a path written in another case");
+        h.Expect(Problems(good.Replace("echo path built; exit 1\n          fi\n          " + ElevationRefusal, "echo path built; exit 1\n          fi\n          # " + ElevationRefusal)).Count > 0, "and one whose path case leans on another guard's check");
         h.Expect(Problems(good.Replace("echo built; exit 1", "echo built; true")).Count > 0, "and one that does not fail when that build succeeds");
         h.Expect(Problems(good.Replace("          " + ElevationRefusal, "          # " + ElevationRefusal)).Count > 0, "and one that does not check the elevation guard refused it");
         h.Expect(Commands("run: |\n  a\n  # b\n\n  c\nnext: d\nrun: e # f\n").SequenceEqual(["a", "c", "e # f"]), "commands are read from run blocks and lines, comments and blank lines skipped");
@@ -226,6 +234,11 @@ internal static partial class WorkflowTests
         if (!RefusedAtGuard(commands, ElevationBuild, ElevationRefusal) || !commands.Contains(ElevationCases) || !commands.Contains(ElevationProperties) || !commands.Contains(ElevationLoop))
         {
             problems.Add("an executable asking for elevation is never shown refused at its guard, for every planted manifest and property");
+        }
+
+        if (!RefusedAtGuard(commands, ElevationPathBuild, ElevationRefusal))
+        {
+            problems.Add("an executable reached by a path written in another case is never shown refused at its guard");
         }
 
         if (!Regex.IsMatch(workflow, @"^\s+push:\s*\n\s+branches:\s*\[main\]", RegexOptions.Multiline) || !Regex.IsMatch(workflow, @"^\s+pull_request:", RegexOptions.Multiline))

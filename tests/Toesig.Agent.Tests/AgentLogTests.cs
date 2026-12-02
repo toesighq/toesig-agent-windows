@@ -68,7 +68,7 @@ internal static partial class AgentLogTests
             File.WriteAllText(trimmedOnce, string.Concat(Enumerable.Range(0, 50).Select(i => $"line {i:00}\n")));
             h.Expect(!AgentLog.Trim(trimmedOnce, limit: 10_000, keep: 100), "a log under its limit is left as it is");
             h.Expect(AgentLog.Trim(trimmedOnce, limit: 200, keep: 100) && File.ReadAllText(trimmedOnce).StartsWith("line ", StringComparison.Ordinal) && Encoding.UTF8.GetByteCount(File.ReadAllText(trimmedOnce)) <= 100, "and one over it is cut to at most what is kept");
-            h.Expect(!File.Exists(trimmedOnce + ".trim"), "by a kept part written beside it that then replaces it, leaving nothing behind (the reviews' L3 and L6)");
+            h.Expect(!Directory.EnumerateFiles(directory, "trim.log*.trim").Any(), "by a kept part written beside it that then replaces it, leaving nothing behind (the reviews' L3 and L6)");
             string exact = Path.Combine(directory, "exact.log");
             File.WriteAllText(exact, string.Concat(Enumerable.Range(0, 50).Select(i => $"line {i:00}\n")));
             h.Expect(!AgentLog.Trim(exact, limit: 400, keep: 100) && new FileInfo(exact).Length == 400, "a log of exactly its limit is left as it is");
@@ -100,22 +100,25 @@ internal static partial class AgentLogTests
                 h.Expect(AgentLog.Trim(viewed, limit: 200, keep: 100) && new FileInfo(viewed).Length <= 100, "a log held open by something that will not let it be replaced is cut where it is instead, so it stays bounded");
             }
 
-            string racing = Path.Combine(directory, "racing.log");
-            File.WriteAllText(racing, string.Concat(Enumerable.Range(0, 50).Select(i => $"line {i:00}\n")));
-            using (var other = new FileStream(racing + ".trim", FileMode.Create, FileAccess.Write, FileShare.None))
+            // The kept part is named afresh each time (the second look, N3): a file waiting at a fixed name, read-only or held, cannot
+            // stop a trim; what a trim that stopped half-way left is cleared at the next, once it is old enough not to be a running one.
+            string squatted = Path.Combine(directory, "squatted.log");
+            File.WriteAllText(squatted, string.Concat(Enumerable.Range(0, 50).Select(i => $"line {i:00}\n")));
+            File.WriteAllText(squatted + ".trim", "");
+            File.SetAttributes(squatted + ".trim", FileAttributes.ReadOnly);
+            using (var held = new FileStream(squatted + ".trim", FileMode.Open, FileAccess.Read, FileShare.None))
             {
-                bool trimmedAnyway;
-                try
-                {
-                    trimmedAnyway = AgentLog.Trim(racing, limit: 200, keep: 100);
-                }
-                catch (IOException)
-                {
-                    trimmedAnyway = true;
-                }
-
-                h.Expect(!trimmedAnyway && new FileInfo(racing).Length == 400, "and one another trim is already cutting is left to that trim");
+                h.Expect(AgentLog.Trim(squatted, limit: 200, keep: 100) && new FileInfo(squatted).Length <= 100, "a file waiting at a fixed name beside the log, read-only and held, does not stop a trim");
             }
+
+            File.SetAttributes(squatted + ".trim", FileAttributes.Normal);
+            string old = $"{squatted}.{Guid.NewGuid():N}.trim";
+            string fresh = $"{squatted}.{Guid.NewGuid():N}.trim";
+            File.WriteAllText(old, "left by a trim that stopped");
+            File.SetLastWriteTimeUtc(old, DateTime.UtcNow - TimeSpan.FromHours(1));
+            File.WriteAllText(fresh, "a trim that may still be running");
+            File.AppendAllText(squatted, string.Concat(Enumerable.Range(0, 50).Select(i => $"line {i:00}\n")));
+            h.Expect(AgentLog.Trim(squatted, limit: 200, keep: 100) && !File.Exists(old) && File.Exists(fresh), "what a trim that stopped half-way left is cleared at the next, and what a running one is writing is let be");
 
             h.Section("every start says what build it is");
 

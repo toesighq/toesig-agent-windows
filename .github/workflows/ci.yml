@@ -64,15 +64,15 @@ jobs:
           echo "refused at its guard, and present in a Debug build named or not"
 
       # Never elevated (ADR-0072 item 1): the guard reads each shipped executable's manifest as XML, and must refuse every planted
-      # manifest in tests/fixtures/elevation, a manifest left out and one replaced. Only the supervisor is built, on the library the
-      # build above made, so the planted property reaches nothing else.
+      # manifest in tests/fixtures/elevation, a manifest left out, one replaced, and a project reached by a path written in another
+      # case. Only the supervisor is built, on the library the build above made, so the planted property reaches nothing else.
       - name: Refuse an executable that asks for elevation
         shell: bash
         run: |
           cases=()
           for manifest in tests/fixtures/elevation/*.manifest; do cases+=("ApplicationManifest=../../$manifest"); done
           cases+=("ApplicationManifest=" "NoWin32Manifest=true" "Win32Resource=planted.res" "Win32Manifest=../../tests/fixtures/elevation/require-administrator.manifest")
-          [ "${#cases[@]}" -ge 12 ] || { echo "the planted manifests are not all there"; exit 1; }
+          [ "${#cases[@]}" -ge 13 ] || { echo "the planted manifests are not all there"; exit 1; }
           for planted in "${cases[@]}"; do
             if out=$(dotnet build src/Toesig.Supervisor --no-restore --no-dependencies --configuration Release "-p:$planted" 2>&1); then
               echo "$out"; echo "$planted: built"; exit 1
@@ -80,6 +80,11 @@ jobs:
             grep -q "A shipped executable" <<< "$out" || { echo "$out"; echo "$planted: it failed, but not at its guard"; exit 1; }
             echo "$planted: refused at its guard"
           done
+          if out=$(dotnet build SRC/Toesig.Supervisor --no-restore --no-dependencies --configuration Release -p:ApplicationManifest=../../tests/fixtures/elevation/require-administrator.manifest 2>&1); then
+            echo "$out"; echo "SRC/Toesig.Supervisor: built"; exit 1
+          fi
+          grep -q "A shipped executable" <<< "$out" || { echo "$out"; echo "SRC/Toesig.Supervisor: it failed, but not at its guard"; exit 1; }
+          echo "SRC/Toesig.Supervisor, a path written in another case: refused at its guard"
 
       # The development configuration too: it is the one that may use the dev stack's plain addresses and trust anchor, so its
       # tests assert the other side of what the release build refuses (ADR-0076). Two steps, so a failed build fails the run.
