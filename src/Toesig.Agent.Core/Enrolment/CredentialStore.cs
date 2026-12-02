@@ -29,7 +29,8 @@ public enum CredentialState
 
 /// <summary>
 /// The device credential (ADR-0032), kept with DPAPI for the current user and bound to its destinations, the origins of the
-/// configuration's server and relay (ADR-0078). Only the protected blob is kept, never the secret itself. The destinations are written
+/// configuration's server and relay (ADR-0078), with the device id the server issued it for (ADR-0079 decision 7). Only the protected
+/// blob is kept, never the secret itself. The destinations are written
 /// beside the blob and are DPAPI's extra entropy, so the blob opens only for the destinations it was saved for. A new credential
 /// replaces the old one whole, through a file of its own beside it, and a save either keeps it or throws. Reading never throws: it
 /// gives the credential or why there is none, logged by its kind and never with the secret.
@@ -40,8 +41,10 @@ public sealed class CredentialStore(string path, Action<string>? log = null)
     /// <summary>The length of a device credential (ADR-0032).</summary>
     public const int SecretLength = 32;
 
-    // The file's own format, and the record's inside the blob: see ADR-0078 decision 5.
+    // The file's own format, and the record's inside the blob (the format byte, the device id and the secret): see ADR-0078 decision 5,
+    // as ADR-0079 decision 7 amended it.
     private const byte Format = 1;
+    private const int RecordLength = 1 + 16 + SecretLength;
     private const int LongestDestinations = 1024;
     private const int LargestFile = 16 * 1024;
 
@@ -75,23 +78,30 @@ public sealed class CredentialStore(string path, Action<string>? log = null)
 
     /// <summary>
     /// Keeps the credential for this configuration's destinations, whole or not at all, replacing any earlier one. Throws when it could
-    /// not, leaving the earlier one as it was: the server returns a credential once, so the caller says so plainly.
+    /// not, leaving the earlier one as it was: the server returns a credential once, so the caller says so plainly. The device id is
+    /// the one the server issued the credential for, which <c>AgentHello</c> names.
     /// </summary>
-    public void Save(LaunchConfiguration where, ReadOnlySpan<byte> secret)
+    public void Save(LaunchConfiguration where, Guid deviceId, ReadOnlySpan<byte> secret)
     {
         if (secret.Length != SecretLength)
         {
             throw new ArgumentException($"a device credential is {SecretLength} bytes (ADR-0032)", nameof(secret));
         }
 
+        if (deviceId == Guid.Empty)
+        {
+            throw new ArgumentException("a device credential belongs to a device, and the nil id names none", nameof(deviceId));
+        }
+
         byte[] destinations = Encoding.UTF8.GetBytes(DestinationsOf(where));
 
         // Pinned, so no copy of the secret is left behind where the collector moved it.
-        byte[] record = GC.AllocateArray<byte>(1 + SecretLength, pinned: true);
+        byte[] record = GC.AllocateArray<byte>(RecordLength, pinned: true);
         try
         {
             record[0] = Format;
-            secret.CopyTo(record.AsSpan(1));
+            _ = deviceId.TryWriteBytes(record.AsSpan(1, 16), bigEndian: true, out _);
+            secret.CopyTo(record.AsSpan(17));
             byte[] blob = Protect(record, destinations);
 
             byte[] file = new byte[5 + destinations.Length + blob.Length];
@@ -132,17 +142,21 @@ public sealed class CredentialStore(string path, Action<string>? log = null)
         }
     }
 
-    /// <summary>What is kept for this configuration's destinations: the credential, or why there is none. Never throws on what it finds.</summary>
-    public CredentialState Load(LaunchConfiguration where, out byte[]? secret)
+    /// <summary>
+    /// What is kept for this configuration's destinations: the credential and the device it is for, or why there is none. Never throws
+    /// on what it finds.
+    /// </summary>
+    public CredentialState Load(LaunchConfiguration where, out Guid deviceId, out byte[]? secret)
     {
         string destinations = DestinationsOf(where);
+        deviceId = Guid.Empty;
         secret = null;
         if (Read(out CredentialState unread) is not { } file)
         {
             return unread;
         }
 
-        CredentialState state = Open(file, destinations, out secret, out string why);
+        CredentialState state = Open(file, destinations, out deviceId, out secret, out string why);
         if (state == CredentialState.ForOtherDestinations)
         {
             log?.Invoke("the kept credential is for another server or relay, so none is sent: the launch configuration changed after enrolment");
@@ -155,8 +169,12 @@ public sealed class CredentialStore(string path, Action<string>? log = null)
         return state;
     }
 
-    /// <summary>What a credential file's bytes hold for this configuration's destinations: the credential, or why there is none.</summary>
-    public static CredentialState Open(byte[] file, LaunchConfiguration where, out byte[]? secret) => Open(file, DestinationsOf(where), out secret, out _);
+    /// <summary>
+    /// What a credential file's bytes hold for this configuration's destinations: the credential and the device it is for, or why there
+    /// is none.
+    /// </summary>
+    public static CredentialState Open(byte[] file, LaunchConfiguration where, out Guid deviceId, out byte[]? secret) =>
+        Open(file, DestinationsOf(where), out deviceId, out secret, out _);
 
     /// <summary>
     /// Forgets the credential, with anything a save left beside it, however new (unenrolment, revocation). While another program holds
@@ -181,9 +199,10 @@ public sealed class CredentialStore(string path, Action<string>? log = null)
         }
     }
 
-    private static CredentialState Open(byte[] file, string destinations, out byte[]? secret, out string why)
+    private static CredentialState Open(byte[] file, string destinations, out Guid deviceId, out byte[]? secret, out string why)
     {
         ArgumentNullException.ThrowIfNull(file);
+        deviceId = Guid.Empty;
         secret = null;
         if (file.Length < 5 || file[0] != Format)
         {
@@ -215,13 +234,15 @@ public sealed class CredentialStore(string path, Action<string>? log = null)
 
         try
         {
-            if (record.Length != 1 + SecretLength || record[0] != Format)
+            Guid device = record.Length == RecordLength ? new Guid(record.AsSpan(1, 16), bigEndian: true) : Guid.Empty;
+            if (record.Length != RecordLength || record[0] != Format || device == Guid.Empty)
             {
                 why = "what it holds is not in the agent's format";
                 return CredentialState.WillNotOpen;
             }
 
-            secret = record.AsSpan(1).ToArray();
+            deviceId = device;
+            secret = record.AsSpan(17).ToArray();
             why = "";
             return CredentialState.Kept;
         }

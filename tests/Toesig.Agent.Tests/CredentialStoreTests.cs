@@ -22,6 +22,9 @@ internal static class CredentialStoreTests
     private const string Destinations = "https://api.example.invalid wss://api.example.invalid";
 
     private static readonly string _tenant = Guid.NewGuid().ToString("D");
+
+    // The device the tests' credentials are for, as the server would have named it at enrolment.
+    private static readonly Guid _device = Guid.NewGuid();
     private static readonly LaunchConfiguration _school = Configure("https://api.example.invalid", "wss://api.example.invalid/ws");
     private static readonly LaunchConfiguration _schoolAsTyped = Configure("https://API.Example.invalid:443/", "wss://api.EXAMPLE.invalid:443/ws");
     private static readonly LaunchConfiguration _otherPin = Configure("https://api.example.invalid", "wss://api.example.invalid/ws", pin: 2);
@@ -66,6 +69,7 @@ internal static class CredentialStoreTests
         h.Equal(CredentialStore.DestinationsOf(_school), Destinations, "the destinations are the server's origin and the relay's, in one spelling");
         h.Expect(Answer(store, _school, out _) == CredentialState.None, "before enrolment there is no credential");
         h.Expect(Saved(store, _school, first) is null && Answer(store, _school, out byte[]? loaded) == CredentialState.Kept && loaded.AsSpan().SequenceEqual(first), "the credential saved is the one read back");
+        h.Expect(store.Load(_school, out Guid device, out _) == CredentialState.Kept && device == _device, "with the device it was issued for, which AgentHello names (ADR-0079 decision 7)");
         h.Expect(HeldNowhere(folder, first), "and no file in the agent's folder holds the secret, plain, as hex, base64 or base64url, in ASCII or UTF-16");
         h.Expect(Directory.GetFiles(folder).Length == 1, "one file, with nothing left beside it");
         h.Expect(Answer(store, _schoolAsTyped, out byte[]? typed) == CredentialState.Kept && typed.AsSpan().SequenceEqual(first), "the same server and relay typed in capitals, with the default port and a trailing slash, are the same destinations");
@@ -85,7 +89,7 @@ internal static class CredentialStoreTests
         h.Expect(header is { } made && (made.Flags & IndependentDpapi.LocalMachine) == 0, "made without the local-machine flag, as its header records");
         h.Expect(header is { } own && IndependentDpapi.IsThisUsersKey(own.MasterKey), "under one of this user's own master keys, kept in their profile, which is what DPAPI's current-user scope means");
         h.Expect(IndependentDpapi.Unprotect(blob, Encoding.UTF8.GetBytes(CredentialStore.DestinationsOf(_otherRelay))) is null, "it does not open with other destinations as its entropy");
-        h.Expect(IndependentDpapi.Unprotect(blob, Encoding.UTF8.GetBytes(Destinations)) is { Length: 33 } record && record[0] == 1 && record.AsSpan(1).SequenceEqual(first), "and opens with its own, to the format byte and the secret");
+        h.Expect(IndependentDpapi.Unprotect(blob, Encoding.UTF8.GetBytes(Destinations)) is { Length: 49 } record && record[0] == 1 && new Guid(record.AsSpan(1, 16), bigEndian: true) == _device && record.AsSpan(17).SequenceEqual(first), "and opens with its own, to the format byte, the device id and the secret");
     }
 
     private static void Bound(Harness h, CredentialStore store, List<string> said, byte[] first)
@@ -105,7 +109,7 @@ internal static class CredentialStoreTests
         byte[] second = RandomNumberGenerator.GetBytes(32);
         h.Expect(Saved(store, _school, second) is null && Answer(store, _school, out byte[]? rotated) == CredentialState.Kept && rotated.AsSpan().SequenceEqual(second), "after a rotation the new credential is the one kept");
         h.Expect(HeldNowhere(folder, first) && HeldNowhere(folder, second), "neither secret is in any file as itself");
-        h.Expect(!Directory.GetFiles(folder).Any(file => CredentialStore.Open(File.ReadAllBytes(file), _school, out byte[]? opened) == CredentialState.Kept && opened.AsSpan().SequenceEqual(first)), "and no file in the folder decrypts to the earlier one");
+        h.Expect(!Directory.GetFiles(folder).Any(file => CredentialStore.Open(File.ReadAllBytes(file), _school, out _, out byte[]? opened) == CredentialState.Kept && opened.AsSpan().SequenceEqual(first)), "and no file in the folder decrypts to the earlier one");
         h.Expect(Directory.GetFiles(folder).Length == 1, "still one file, the earlier one replaced whole");
         return second;
     }
@@ -182,7 +186,7 @@ internal static class CredentialStoreTests
             Task<CredentialState> reading = Task.Run(() =>
             {
                 started.Set();
-                return store.Load(_school, out _);
+                return store.Load(_school, out _, out _);
             });
             started.Wait();
             Thread.Sleep(100);
@@ -192,6 +196,7 @@ internal static class CredentialStoreTests
 
         h.Expect(waitedFor == CredentialState.Kept, "a read that meets the file held open for a moment waits for it, rather than answering at once");
         h.Expect(Saved(store, _school, new byte[31]) == nameof(ArgumentException) && Saved(store, _school, new byte[33]) == nameof(ArgumentException), "a secret that is not 32 bytes is refused");
+        h.Expect(Saved(store, _school, RandomNumberGenerator.GetBytes(32), Guid.Empty) == nameof(ArgumentException), "and so is a credential for the nil device, which names none");
         h.Expect(Answer(store, _school, out byte[]? untouched) == CredentialState.Kept && untouched.AsSpan().SequenceEqual(third), "and the kept credential is untouched");
     }
 
@@ -203,12 +208,14 @@ internal static class CredentialStoreTests
         byte[] names = Encoding.UTF8.GetBytes(Destinations);
         byte[] secret = RandomNumberGenerator.GetBytes(32);
 
-        // A record as the store writes one inside its blob (a format byte and the secret), here with the format or length chosen.
-        byte[] Record(byte format, int length)
+        // A record as the store writes one inside its blob (a format byte, the device id and the secret), here with the format, the
+        // secret's length or the device chosen.
+        byte[] Record(byte format, int length, Guid? device = null)
         {
-            byte[] record = new byte[1 + length];
+            byte[] record = new byte[1 + 16 + length];
             record[0] = format;
-            secret.AsSpan(0, Math.Min(32, length)).CopyTo(record.AsSpan(1));
+            _ = (device ?? _device).TryWriteBytes(record.AsSpan(1, 16), bigEndian: true, out _);
+            secret.AsSpan(0, Math.Min(32, length)).CopyTo(record.AsSpan(17));
             return record;
         }
 
@@ -230,6 +237,7 @@ internal static class CredentialStoreTests
             ("a record whose format byte is another", Craft(1, names.Length, names, Blob(Record(2, 32)))),
             ("a record a byte short", Craft(1, names.Length, names, Blob(Record(1, 31)))),
             ("a record a byte long", Craft(1, names.Length, names, Blob(Record(1, 33)))),
+            ("a record for the nil device", Craft(1, names.Length, names, Blob(Record(1, 32, Guid.Empty)))),
         ];
 
         foreach ((string what, byte[] file) in cases)
@@ -240,7 +248,7 @@ internal static class CredentialStoreTests
             h.Expect(Answer(new CredentialStore(path, said.Add), _school, out byte[]? none) == CredentialState.WillNotOpen && none is null && said.Any(line => line.Contains("will not open", StringComparison.Ordinal)), $"{what} will not open, and is logged so");
         }
 
-        h.Expect(CredentialStore.Open(Craft(1, names.Length, names, right), _school, out byte[]? control) == CredentialState.Kept && control.AsSpan().SequenceEqual(secret), "while the same file made rightly opens, so each refusal above is for its own fault");
+        h.Expect(CredentialStore.Open(Craft(1, names.Length, names, right), _school, out Guid controlDevice, out byte[]? control) == CredentialState.Kept && controlDevice == _device && control.AsSpan().SequenceEqual(secret), "while the same file made rightly opens, so each refusal above is for its own fault");
 
         string large = Path.Combine(folder, "large");
         File.WriteAllBytes(large, new byte[(16 * 1024) + 1]);
@@ -306,7 +314,8 @@ internal static class CredentialStoreTests
     {
         try
         {
-            return store.Load(where, out secret);
+            CredentialState state = store.Load(where, out Guid device, out secret);
+            return state == CredentialState.Kept && device != _device ? (CredentialState)(-2) : state;
         }
         catch (Exception error) when (error is CryptographicException or IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
         {
@@ -317,11 +326,11 @@ internal static class CredentialStoreTests
     }
 
     // Null when the save kept the credential, else the name of what it threw.
-    private static string? Saved(CredentialStore store, LaunchConfiguration where, byte[] secret)
+    private static string? Saved(CredentialStore store, LaunchConfiguration where, byte[] secret, Guid? device = null)
     {
         try
         {
-            store.Save(where, secret);
+            store.Save(where, device ?? _device, secret);
             return null;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException or ArgumentException)

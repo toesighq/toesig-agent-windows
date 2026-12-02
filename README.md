@@ -35,6 +35,13 @@ The agent talks to the school's Toesig server over an encrypted WebSocket and ch
 pinned keys. The server's address, the school and the pins come from the setup a parent completes with a code from the
 school. They are never written into this source code.
 
+Nothing a certificate names is fetched before its pin is checked, and no connection follows a redirect. When a pin names
+the server's own key, as the school's server is set up to keep it, that is the whole check; when it names a certificate
+authority's key instead, the server's certificate must also be shown not revoked, or the connection is refused. Enrolment
+sends the code the parent typed, once, to the school's server, with the computer's name and the code described under
+"What it keeps", and keeps the credential the server returns. Enrolment and these checks are built and tested against a
+server inside the tests; setup's window, which takes the code, comes later.
+
 Every message on that connection is described by [`protocol/schema.json`](protocol/schema.json), a JSON Schema generated
 from the server's protocol package, with the protocol version it was copied at beside it. The agent carries that file byte
 for byte, with a check that refuses any message that fails it and ignores, and counts, a kind of message it does not know

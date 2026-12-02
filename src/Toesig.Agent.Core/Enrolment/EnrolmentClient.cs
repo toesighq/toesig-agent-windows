@@ -1,0 +1,297 @@
+using System.Buffers.Text;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Toesig.Agent.Core.Configuration;
+
+namespace Toesig.Agent.Core.Enrolment;
+
+/// <summary>What became of an enrolment (ADR-0079 decision 6), for setup to word for the parent.</summary>
+public enum EnrolmentOutcome
+{
+    /// <summary>The school's server enrolled the computer, and its credential and device id are kept.</summary>
+    Enrolled,
+
+    /// <summary>What was typed is not eight characters of the code's alphabet, so nothing was sent.</summary>
+    CodeNotValid,
+
+    /// <summary>The computer's serial could not be read, so nothing was sent.</summary>
+    NoIdentity,
+
+    /// <summary>A refusal the server tells apart, named by <see cref="EnrolmentResult.Reason"/>.</summary>
+    Refused,
+
+    /// <summary>The code was not accepted: unknown, spent, expired or withdrawn, which the server does not tell apart.</summary>
+    NotAccepted,
+
+    /// <summary>Too many tries: the server asks the parent to wait.</summary>
+    TooManyTries,
+
+    /// <summary>The server answered with a redirect, which is never followed.</summary>
+    Redirected,
+
+    /// <summary>The server's certificate was not the pinned one, was revoked, or could not be shown not revoked.</summary>
+    CertificateRefused,
+
+    /// <summary>The server could not be reached, or did not answer in time.</summary>
+    Unreachable,
+
+    /// <summary>The server answered with a failure of its own.</summary>
+    ServerError,
+
+    /// <summary>The server's answer to an enrolment was not as the protocol says, so nothing was kept.</summary>
+    Malformed,
+
+    /// <summary>The server enrolled the computer, but its credential could not be kept: the school must enrol it again.</summary>
+    NotKept,
+}
+
+/// <summary>An enrolment's outcome, the reason when the server told it apart, and whether the server enrolled the computer again.</summary>
+public sealed record EnrolmentResult(EnrolmentOutcome Outcome, string? Reason = null, bool ReEnrolled = false);
+
+/// <summary>
+/// Redeems an enrolment code with the school's server (W35-S3-AC2, ADR-0079 decision 6). The code comes from setup's window, never a
+/// command line or a file; it is held only for the request and never logged. It is normalised as the server does and refused before
+/// anything is sent unless it is eight characters of the server's alphabet. The request carries the serial (ADR-0078 decision 6),
+/// the platform, the computer's name and the agent's version, and never a credential. A 201 must carry a UUID and the canonical
+/// base64url of 32 bytes, which are kept together before anything relies on them; a redirect is never followed.
+/// </summary>
+[SupportedOSPlatform("windows")]
+public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore store, HttpMessageInvoker http, string agentVersion, Action<string>? log = null)
+{
+    /// <summary>The server's code alphabet: no O or 0, no I, L or 1. W35-S1-AC8 keeps it the same as the server's.</summary>
+    public const string Alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+    /// <summary>The refusals the server tells apart, each reaching the parent as a sentence of its own (W35-S3-AC4).</summary>
+    public static readonly IReadOnlySet<string> ToldApart = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "machine_already_enrolled",
+        "student_has_computer",
+        "code_predates_withdrawal",
+        "computer_still_supervised",
+    };
+
+    // How long an enrolment may take in all, and the most of an answer that is read.
+    private static readonly TimeSpan _wait = TimeSpan.FromSeconds(30);
+    private const int LargestAnswer = 64 * 1024;
+
+    /// <summary>The code as the server reads it (trimmed, upper case, letters and digits only), or null when it cannot be a code.</summary>
+    public static string? NormalisedCode(string? typed)
+    {
+        if (typed is null)
+        {
+            return null;
+        }
+
+        string code = string.Concat(typed.Trim().ToUpperInvariant().Where(char.IsAsciiLetterOrDigit));
+        return code.Length == 8 && code.All(Alphabet.Contains) ? code : null;
+    }
+
+    /// <summary>The credential as the server sends it: the one canonical base64url spelling of 32 bytes, with no padding.</summary>
+    public static bool TryReadCredential(string? text, out byte[]? secret)
+    {
+        secret = null;
+        if (text is not { Length: 43 } || !Base64Url.IsValid(text))
+        {
+            return false;
+        }
+
+        // .NET's check already refuses stray bits and whitespace; the spelling is compared all the same, so the one-spelling rule (which
+        // also makes the 43 characters exactly 32 bytes) holds whatever a later .NET's check lets through.
+        byte[] bytes = Base64Url.DecodeFromChars(text);
+        if (!string.Equals(Base64Url.EncodeToString(bytes), text, StringComparison.Ordinal))
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+            return false;
+        }
+
+        secret = bytes;
+        return true;
+    }
+
+    /// <summary>A 201's answer: the device id, the credential and whether the computer was enrolled again; false when malformed.</summary>
+    public static bool TryReadAnswer(ReadOnlySpan<byte> json, out Guid deviceId, out byte[]? secret, out bool reEnrolled)
+    {
+        deviceId = Guid.Empty;
+        secret = null;
+        reEnrolled = false;
+        try
+        {
+            var reader = new Utf8JsonReader(json, new JsonReaderOptions { MaxDepth = 4 });
+            using JsonDocument answer = JsonDocument.ParseValue(ref reader);
+            JsonElement root = answer.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("deviceId", out JsonElement device) || device.ValueKind != JsonValueKind.String
+                || !Guid.TryParseExact(device.GetString(), "D", out Guid id) || id == Guid.Empty
+                || !root.TryGetProperty("credential", out JsonElement credential) || credential.ValueKind != JsonValueKind.String
+                || !root.TryGetProperty("reEnrolled", out JsonElement again) || again.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
+                || !TryReadCredential(credential.GetString(), out secret))
+            {
+                return false;
+            }
+
+            deviceId = id;
+            reEnrolled = again.ValueKind == JsonValueKind.True;
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Redeems the code the parent typed. Never throws for anything the network or the server does.</summary>
+    public async Task<EnrolmentResult> RedeemAsync(string typedCode, CancellationToken cancel = default)
+    {
+        if (NormalisedCode(typedCode) is not { } code)
+        {
+            return new EnrolmentResult(EnrolmentOutcome.CodeNotValid);
+        }
+
+        if (DeviceIdentity.Serial(where.Tenant) is not { } serial)
+        {
+            log?.Invoke("the computer's serial could not be read, so the code was not sent");
+            return new EnrolmentResult(EnrolmentOutcome.NoIdentity);
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(where.Server, "api/enrol/redeem"))
+        {
+            Content = new ByteArrayContent(Body(code, serial)),
+        };
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        timeout.CancelAfter(_wait);
+        try
+        {
+            using HttpResponseMessage response = await http.SendAsync(request, timeout.Token).ConfigureAwait(false);
+            return await Answered(response, timeout.Token).ConfigureAwait(false);
+        }
+        catch (HttpRequestException error) when (error.HttpRequestError == HttpRequestError.SecureConnectionError)
+        {
+            log?.Invoke("enrolment was refused because the school's server could not be trusted");
+            return new EnrolmentResult(EnrolmentOutcome.CertificateRefused);
+        }
+        catch (HttpRequestException error)
+        {
+            log?.Invoke($"the school's server could not be reached for enrolment ({error.HttpRequestError})");
+            return new EnrolmentResult(EnrolmentOutcome.Unreachable);
+        }
+        catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
+        {
+            log?.Invoke("the school's server did not answer the enrolment in time");
+            return new EnrolmentResult(EnrolmentOutcome.Unreachable);
+        }
+    }
+
+    private async Task<EnrolmentResult> Answered(HttpResponseMessage response, CancellationToken cancel)
+    {
+        int status = (int)response.StatusCode;
+        if (status is >= 300 and < 400)
+        {
+            log?.Invoke($"the school's server answered the enrolment with a redirect ({status}), which is never followed");
+            return new EnrolmentResult(EnrolmentOutcome.Redirected);
+        }
+
+        byte[]? answer = await Read(response.Content, cancel).ConfigureAwait(false);
+        if (status == 201)
+        {
+            if (answer is null || !TryReadAnswer(answer, out Guid deviceId, out byte[]? secret, out bool reEnrolled))
+            {
+                log?.Invoke("the school's server answered the enrolment in a form the agent does not take, so nothing was kept");
+                return new EnrolmentResult(EnrolmentOutcome.Malformed);
+            }
+
+            try
+            {
+                store.Save(where, deviceId, secret);
+                return new EnrolmentResult(EnrolmentOutcome.Enrolled, ReEnrolled: reEnrolled);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException)
+            {
+                log?.Invoke($"the school's server enrolled this computer, but its credential could not be kept ({error.GetType().Name}), so the school must enrol it again");
+                return new EnrolmentResult(EnrolmentOutcome.NotKept);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(secret);
+            }
+        }
+
+        if (status == 400 && answer is not null && ToldApartReason(answer) is { } reason)
+        {
+            return new EnrolmentResult(EnrolmentOutcome.Refused, reason);
+        }
+
+        if (status == 429)
+        {
+            return new EnrolmentResult(EnrolmentOutcome.TooManyTries);
+        }
+
+        if (status >= 500)
+        {
+            log?.Invoke($"the school's server failed the enrolment ({status})");
+            return new EnrolmentResult(EnrolmentOutcome.ServerError);
+        }
+
+        return new EnrolmentResult(EnrolmentOutcome.NotAccepted);
+    }
+
+    private byte[] Body(string code, string serial)
+    {
+        using var body = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(body))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("code", code);
+            writer.WriteString("serial", serial);
+            writer.WriteString("platform", "WINDOWS");
+            writer.WriteString("hostname", DeviceIdentity.Hostname);
+            writer.WriteString("agentVersion", agentVersion);
+            writer.WriteEndObject();
+        }
+
+        return body.ToArray();
+    }
+
+    // A refusal's reason, when it is one the server tells apart; any other reason, or none, is the one plain refusal.
+    private static string? ToldApartReason(byte[] answer)
+    {
+        try
+        {
+            using JsonDocument refusal = JsonDocument.Parse(answer, new JsonDocumentOptions { MaxDepth = 4 });
+            return refusal.RootElement.ValueKind == JsonValueKind.Object
+                && refusal.RootElement.TryGetProperty("error", out JsonElement error) && error.ValueEquals("enrolment_failed")
+                && refusal.RootElement.TryGetProperty("reason", out JsonElement reason) && reason.ValueKind == JsonValueKind.String
+                && reason.GetString() is { } named && ToldApart.Contains(named)
+                ? named
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    // At most the largest answer the agent takes; null for a longer one, read no further.
+    private static async Task<byte[]?> Read(HttpContent content, CancellationToken cancel)
+    {
+        using Stream stream = await content.ReadAsStreamAsync(cancel).ConfigureAwait(false);
+        using var kept = new MemoryStream();
+        byte[] buffer = new byte[8192];
+        int read;
+        while ((read = await stream.ReadAsync(buffer, cancel).ConfigureAwait(false)) > 0)
+        {
+            if (kept.Length + read > LargestAnswer)
+            {
+                return null;
+            }
+
+            kept.Write(buffer, 0, read);
+        }
+
+        return kept.ToArray();
+    }
+}
