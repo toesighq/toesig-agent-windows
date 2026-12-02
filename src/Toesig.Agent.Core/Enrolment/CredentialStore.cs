@@ -160,8 +160,8 @@ public sealed class CredentialStore(string path, Action<string>? log = null)
 
     /// <summary>
     /// Forgets the credential, with anything a save left beside it, however new (unenrolment, revocation). While another program holds
-    /// the file it tries again for about a second, then throws and the caller tries later; what saves left is cleared either way. A
-    /// save running at the same moment may fail, which an unenrolment wants.
+    /// the file it tries again for about a second, then throws and the caller tries later; what saves left is cleared either way. The
+    /// caller stops saving before it deletes: a save whose rename lands after this has finished keeps its credential again.
     /// </summary>
     public void Delete()
     {
