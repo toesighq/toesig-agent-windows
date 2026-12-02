@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 namespace Toesig.Agent.Core.Protocol;
@@ -47,7 +48,9 @@ public sealed class SchemaNode
 
     private static readonly HashSet<string> _types = ["object", "string", "integer", "number", "boolean", "array", "null"];
     private static readonly HashSet<string> _formats = ["uuid", "date-time", "uri"];
-    private static readonly TimeSpan _matchLimit = TimeSpan.FromMilliseconds(100);
+    // Ample for the copy's patterns, which run in microseconds on what the relay sends, and long enough that a pause on a slow,
+    // busy computer cannot turn a valid message into a refusal; a pattern that backtracks without end still stops.
+    private static readonly TimeSpan _matchLimit = TimeSpan.FromSeconds(1);
 
     // The largest integer JavaScript holds exactly; zod's integers stop there.
     private const double MaximumSafeInteger = 9007199254740991;
@@ -137,20 +140,95 @@ public sealed class SchemaNode
         }
     }
 
-    /// <summary>The first way the value fails this schema, or null when it passes.</summary>
-    public SchemaProblem? Validate(JsonElement value, string path = "")
+    /// <summary>The first way the value fails this schema, or null when it passes. Strict: a property the schema does not
+    /// declare is refused, as <c>additionalProperties: false</c> says, which is right for what the agent sends.</summary>
+    public SchemaProblem? Validate(JsonElement value, string path = "") => Check(value, path, inbound: false);
+
+    /// <summary>
+    /// As <see cref="Validate"/>, except that a property the schema does not declare is passed over, not refused: a newer relay
+    /// adds fields an older agent ignores (the protocol's rule for a minor version, and the macOS agent's decoder ignores them
+    /// too), so refusing them would strand an agent the day the relay is updated. <see cref="Known"/> then drops them.
+    /// </summary>
+    public SchemaProblem? ValidateInbound(JsonElement value) => Check(value, "", inbound: true);
+
+    /// <summary>The value with only what this schema declares: undeclared properties dropped, at every depth.</summary>
+    public JsonNode? Known(JsonElement value)
+    {
+        if (value.ValueKind == JsonValueKind.Object && _properties is not null && _anyOf is null && _oneOf is null)
+        {
+            var known = new JsonObject();
+            foreach (JsonProperty property in value.EnumerateObject())
+            {
+                if (_properties.TryGetValue(property.Name, out SchemaNode? schema))
+                {
+                    known[property.Name] = schema.Known(property.Value);
+                }
+            }
+
+            return known;
+        }
+
+        if (value.ValueKind == JsonValueKind.Array && Items is not null)
+        {
+            return new JsonArray([.. value.EnumerateArray().Select(Items.Known)]);
+        }
+
+        // An integer as a handler can read it: 5.0 and 1e2 pass as integers, as JavaScript reads them, and are written as 5 and
+        // 100, so reading one as a whole number cannot throw.
+        if (value.ValueKind == JsonValueKind.Number && Type == "integer" && value.TryGetDouble(out double whole))
+        {
+            return JsonValue.Create((long)whole);
+        }
+
+        return JsonNode.Parse(value.GetRawText());
+    }
+
+    /// <summary>
+    /// Where this schema holds a shape <see cref="Known"/> cannot narrow, or null when it holds none: a union, an object that
+    /// declares no properties, an array that declares no items, or a value with no type. A message the agent receives may hold none
+    /// of these, or something undeclared could pass through to the handler whole.
+    /// </summary>
+    public string? Unnarrowable(string path = "")
+    {
+        if (_anyOf is not null || _oneOf is not null)
+        {
+            return $"a union at {Shown(path)}";
+        }
+
+        if (Type is null && Const is null && _enum is null)
+        {
+            return $"a value with no type at {Shown(path)}";
+        }
+
+        if (Type == "object" && _properties is null)
+        {
+            return $"an object that declares no properties at {Shown(path)}";
+        }
+
+        if (Type == "array" && Items is null)
+        {
+            return $"an array that declares no items at {Shown(path)}";
+        }
+
+        return (_properties ?? new Dictionary<string, SchemaNode>()).Select(p => p.Value.Unnarrowable($"{path}/{p.Key}")).FirstOrDefault(found => found is not null)
+            ?? Items?.Unnarrowable($"{path}/items");
+
+        static string Shown(string at) => at.Length == 0 ? "/" : at;
+    }
+
+    private SchemaProblem? Check(JsonElement value, string path, bool inbound)
     {
         if (Type is not null && !IsType(value, Type))
         {
             return new SchemaProblem(path, "type");
         }
 
-        if (Const is { } constant && !JsonElement.DeepEquals(value, constant))
+        if (Const is { } constant && !SameValue(value, constant))
         {
             return new SchemaProblem(path, "const");
         }
 
-        if (_enum is not null && !_enum.Any(option => JsonElement.DeepEquals(value, option)))
+        if (_enum is not null && !_enum.Any(option => SameValue(value, option)))
         {
             return new SchemaProblem(path, "enum");
         }
@@ -159,8 +237,8 @@ public sealed class SchemaNode
         {
             JsonValueKind.String => ValidateString(value.GetString()!, path),
             JsonValueKind.Number => ValidateNumber(value, path),
-            JsonValueKind.Object => ValidateObject(value, path),
-            JsonValueKind.Array => ValidateArray(value, path),
+            JsonValueKind.Object => ValidateObject(value, path, inbound),
+            JsonValueKind.Array => ValidateArray(value, path, inbound),
             _ => null,
         };
         if (problem is not null)
@@ -168,18 +246,24 @@ public sealed class SchemaNode
             return problem;
         }
 
-        if (_anyOf is not null && !_anyOf.Any(branch => branch.Validate(value, path) is null))
+        if (_anyOf is not null && !_anyOf.Any(branch => branch.Check(value, path, inbound) is null))
         {
             return new SchemaProblem(path, "anyOf");
         }
 
-        if (_oneOf is not null && _oneOf.Count(branch => branch.Validate(value, path) is null) != 1)
+        if (_oneOf is not null && _oneOf.Count(branch => branch.Check(value, path, inbound) is null) != 1)
         {
             return new SchemaProblem(path, "oneOf");
         }
 
         return null;
     }
+
+    // Numbers as JavaScript compares them, by value: 1 and 1.0000000000000001 are the same number there, and different texts.
+    private static bool SameValue(JsonElement value, JsonElement expected) =>
+        value.ValueKind == JsonValueKind.Number && expected.ValueKind == JsonValueKind.Number
+            ? value.TryGetDouble(out double a) && expected.TryGetDouble(out double b) && a == b
+            : JsonElement.DeepEquals(value, expected);
 
     internal static SchemaNode Compile(JsonElement element, string where)
     {
@@ -309,8 +393,105 @@ public sealed class SchemaNode
         return result.ToString();
     }
 
+    /// <summary>
+    /// The first construct a pattern holds outside what JavaScript and .NET's ECMAScript mode read the same way, or null when it
+    /// holds none. Allowed: escaped punctuation; <c>\d \D \w \W \b \B \n \r \t \f \v</c>; <c>\0</c> not followed by a digit;
+    /// <c>\x</c> with two hex digits, <c>\u</c> with four, <c>\c</c> with a letter; and the groups <c>(?:</c>, <c>(?=</c> and
+    /// <c>(?!</c>. Refused: every other escape (<c>\s</c> and <c>\p</c> are Unicode in JavaScript and not here; <c>\A</c>,
+    /// <c>\Z</c>, <c>\z</c> and <c>\G</c> are anchors here and letters there), <c>.</c> outside a class (it matches the Unicode
+    /// line separators here and not there), an empty class (<c>[]</c> and <c>[^]</c> parse differently) and every other
+    /// <c>(?</c> group. An allowlist, so a construct nobody thought of is refused rather than half understood.
+    /// </summary>
+    internal static string? Unsupported(string pattern)
+    {
+        bool inClass = false;
+        for (int i = 0; i < pattern.Length; i++)
+        {
+            char c = pattern[i];
+            if (c == '\\')
+            {
+                if (i + 1 >= pattern.Length)
+                {
+                    return "a trailing backslash";
+                }
+
+                char next = pattern[++i];
+                if (!char.IsAsciiLetterOrDigit(next))
+                {
+                    continue;
+                }
+
+                switch (next)
+                {
+                    case 'd' or 'D' or 'w' or 'W' or 'b' or 'B' or 'n' or 'r' or 't' or 'f' or 'v':
+                        continue;
+                    case '0' when i + 1 >= pattern.Length || !char.IsAsciiDigit(pattern[i + 1]):
+                        continue;
+                    case 'x' when Hex(pattern, i + 1, 2):
+                        i += 2;
+                        continue;
+                    case 'u' when Hex(pattern, i + 1, 4):
+                        i += 4;
+                        continue;
+                    case 'c' when i + 1 < pattern.Length && char.IsAsciiLetter(pattern[i + 1]):
+                        i++;
+                        continue;
+                    default:
+                        return $"the escape \\{next}";
+                }
+            }
+
+            if (inClass)
+            {
+                inClass = c != ']';
+            }
+            else if (c == '[')
+            {
+                if (pattern.AsSpan(i).StartsWith("[]") || pattern.AsSpan(i).StartsWith("[^]"))
+                {
+                    return "an empty class";
+                }
+
+                inClass = true;
+            }
+            else if (c == '.')
+            {
+                return ". outside a class";
+            }
+            else if (c == '(' && i + 1 < pattern.Length && pattern[i + 1] == '?' && !(i + 2 < pattern.Length && pattern[i + 2] is ':' or '=' or '!'))
+            {
+                return "a (? group other than (?:, (?= and (?!";
+            }
+        }
+
+        return null;
+    }
+
+    private static bool Hex(string text, int start, int count)
+    {
+        if (start + count > text.Length)
+        {
+            return false;
+        }
+
+        for (int i = start; i < start + count; i++)
+        {
+            if (!char.IsAsciiHexDigit(text[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static Regex CompilePattern(string pattern, string at)
     {
+        if (Unsupported(pattern) is { } construct)
+        {
+            throw new SchemaLoadException($"{at} uses {construct}, whose meaning differs between JavaScript and .NET");
+        }
+
         try
         {
             return new Regex(JavaScriptAnchors(pattern), RegexOptions.ECMAScript, _matchLimit);
@@ -395,7 +576,7 @@ public sealed class SchemaNode
         return null;
     }
 
-    private SchemaProblem? ValidateObject(JsonElement value, string path)
+    private SchemaProblem? ValidateObject(JsonElement value, string path, bool inbound)
     {
         foreach (string name in _required)
         {
@@ -405,7 +586,7 @@ public sealed class SchemaNode
             }
         }
 
-        if (Closed && value.EnumerateObject().Any(p => _properties is null || !_properties.ContainsKey(p.Name)))
+        if (Closed && !inbound && value.EnumerateObject().Any(p => _properties is null || !_properties.ContainsKey(p.Name)))
         {
             // The object's path, not the stranger's name: that name is the peer's choice, and never logged.
             return new SchemaProblem(path, "additionalProperties");
@@ -414,7 +595,7 @@ public sealed class SchemaNode
         foreach (JsonProperty property in value.EnumerateObject())
         {
             if (_properties?.GetValueOrDefault(property.Name) is { } schema
-                && schema.Validate(property.Value, $"{path}/{Pointer(property.Name)}") is { } problem)
+                && schema.Check(property.Value, $"{path}/{Pointer(property.Name)}", inbound) is { } problem)
             {
                 return problem;
             }
@@ -423,7 +604,7 @@ public sealed class SchemaNode
         return null;
     }
 
-    private SchemaProblem? ValidateArray(JsonElement value, string path)
+    private SchemaProblem? ValidateArray(JsonElement value, string path, bool inbound)
     {
         int length = value.GetArrayLength();
         if (MinItems is { } min && length < min)
@@ -441,7 +622,7 @@ public sealed class SchemaNode
             int index = 0;
             foreach (JsonElement item in value.EnumerateArray())
             {
-                if (Items.Validate(item, $"{path}/{index++}") is { } problem)
+                if (Items.Check(item, $"{path}/{index++}", inbound) is { } problem)
                 {
                     return problem;
                 }

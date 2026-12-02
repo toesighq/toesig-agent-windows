@@ -57,7 +57,7 @@ internal static class LaunchConfigurationTests
             && Refused("https://" + "0x7f.1", Relay, Tenant, [_pin], null)
             && Refused("https://" + "[::1]", Relay, Tenant, [_pin], null),
             "an IP address is refused, however it is written");
-        h.Expect(Refused("https://" + "api。example.invalid", Relay, Tenant, [_pin], null), "a host with a character from another script is refused");
+        h.Expect(Refused("https://" + "api" + (char)0x3002 + "example.invalid", Relay, Tenant, [_pin], null), "a host with a character from another script is refused");
         h.Expect(Refused(Server, "wss://" + "1234/ws", Tenant, [_pin], null), "and the relay is held to the same rules");
 
         h.Section("two configurations are the same only when every value is");

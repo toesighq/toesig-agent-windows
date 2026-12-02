@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -7,7 +8,8 @@ namespace Toesig.Agent.Tests;
 /// <summary>
 /// @ac(W35-S1-AC7) What must never be in this public repository, checked over exactly the files Git tracks: an IPv4 address, key
 /// or certificate material, an email address other than GitHub's no-reply addresses, a URL to a host not on the short public list
-/// (or to an IP address), a <c>.env</c>-like file or a key or certificate file. The protocol schema must also be the copy the refresh
+/// (or to an IP address), a <c>.env</c>-like file or a key or certificate file; nor a direction-changing or invisible character in
+/// any file, nor a character outside ASCII in code or configuration. The protocol schema must also be the copy the refresh
 /// wrote: an edit of the schema alone fails (an edit of both files together is for the review to catch). The private server's own
 /// names cannot be listed in a public check; the refresh's guard and the review before each push keep those out.
 /// </summary>
@@ -37,6 +39,9 @@ internal static partial class PublicTreeTests
     // A binary file is refused unless it is one of these kinds.
     private static readonly string[] _binaryAllowed = [".png", ".ico"];
 
+    // Prose, which may hold characters beyond ASCII (a name, a word in Afrikaans or isiZulu); every other kind of file may not.
+    private static readonly string[] _proseExtensions = [".md", ".txt"];
+
     public static void Run(Harness h)
     {
         h.Section("the checks themselves can fail (planted, never written to a file)");
@@ -56,7 +61,7 @@ internal static partial class PublicTreeTests
         h.Expect(Refusals("https://" + "github.com" + "@" + "relay.example.org/ws").Contains(UrlRefusal), "and one hiding behind a listed host as its user part");
         h.Expect(Refusals("https://" + "relay.example.org" + "@" + "github.com/toesighq").Contains(UserPartRefusal), "and a name hidden in the user part of a URL to a listed host");
         h.Expect(Refusals("https://" + "github.com%2eprivate.example/").Contains(UrlRefusal), "and a listed host with more after it, escaped");
-        h.Expect(Refusals("https://" + "github.com。private.example/").Contains(UrlRefusal), "or joined by a full stop from another script");
+        h.Expect(Refusals("https://" + "github.com" + (char)0x3002 + "private.example/").Contains(UrlRefusal), "or joined by a full stop from another script");
         h.Expect(Refusals("https://" + "[fd00::1]/ws").Contains(IpUrlRefusal), "a URL to an IPv6 address is found");
         h.Expect(Refusals("https://" + "private-name.invalid/ws").Contains(UrlRefusal), "a name made to look reserved by putting .invalid after it is found");
         h.Expect(Refusals("https://" + "secret-name" + "@" + "api.example.invalid").Contains(UserPartRefusal), "and a name in the user part before the reserved host");
@@ -72,6 +77,10 @@ internal static partial class PublicTreeTests
         byte[] utf16 = [0xFF, 0xFE, .. Encoding.Unicode.GetBytes($"server {address}")];
         h.Expect(Decode(utf16) is { } text && Refusals(text).Count == 1, "a UTF-16 file is read, not skipped as binary");
         h.Expect(Decode([0x41, 0x00, 0x42]) is null, "a binary file that is not an allowed kind is not read as text");
+        string[] hidden = ["text" + (char)0x202E + "txet", "zero" + (char)0x200B + "width", "soft" + (char)0x00AD + "hyphen", "mark" + (char)0x061C, "tag" + char.ConvertFromUtf32(0xE0041), "selector" + (char)0xFE0F, "filler" + (char)0x3164, "joiner" + (char)0x034F, "bell" + (char)0x07];
+        h.Expect(hidden.All(Hidden) && !Hidden("plain\ttext\r\n"), "a direction-changing, invisible or control character is found, beyond the first plane too (planted), and a tab or line break is not");
+        h.Expect(BadName("src/" + (char)0x202E + "sc.evil") && BadName("src/caf" + (char)0xE9 + ".cs") && !BadName("src/Program.cs"), "a file name holding a hidden or non-ASCII character is found (planted)");
+        h.Expect(!AsciiOnly("Program.cs", "caf" + (char)0xE9) && !AsciiOnly("build.sh", "caf" + (char)0xE9) && AsciiOnly("README.md", "caf" + (char)0xE9) && AsciiOnly("Program.cs", "plain"), "and so is any character outside ASCII in anything but prose");
 
         h.Section("the repository's own tracked files");
 
@@ -93,6 +102,12 @@ internal static partial class PublicTreeTests
                     continue;
                 }
 
+                if (BadName(relative))
+                {
+                    problems.Add("a tracked file whose name holds a hidden or non-ASCII character");
+                    continue;
+                }
+
                 string full = Path.Combine(root, relative);
                 if (!File.Exists(full))
                 {
@@ -107,6 +122,16 @@ internal static partial class PublicTreeTests
                 else if (content is not null)
                 {
                     problems.AddRange(Refusals(content).Select(why => $"{relative}: {why}"));
+                    if (Hidden(content))
+                    {
+                        // Trojan Source: text that reads one way to a reviewer and another to the compiler.
+                        problems.Add($"{relative}: a direction-changing or invisible character");
+                    }
+
+                    if (!AsciiOnly(relative, content))
+                    {
+                        problems.Add($"{relative}: a character outside ASCII in source; write it as (char)0x... instead");
+                    }
                 }
             }
 
@@ -169,6 +194,36 @@ internal static partial class PublicTreeTests
         _publicHosts.Any(listed => host.Equals(listed, StringComparison.OrdinalIgnoreCase)) || IsReservedHost(host);
 
     private static bool IsReservedHost(string host) => _reservedHosts.Any(reserved => host.Equals(reserved, StringComparison.OrdinalIgnoreCase));
+
+    // What makes text read one way to a reviewer and another to a compiler, judged on whole characters (so a tag character beyond the
+    // first plane counts as one): the format characters (the bidirectional controls, zero-width characters, the soft hyphen and the
+    // like), control characters but tab, carriage return and line feed, the Unicode line and paragraph separators, variation selectors,
+    // and the characters that look like nothing (the combining grapheme joiner and the Hangul fillers).
+    private static bool Hidden(string text)
+    {
+        foreach (Rune rune in text.EnumerateRunes())
+        {
+            int value = rune.Value;
+            UnicodeCategory category = Rune.GetUnicodeCategory(rune);
+            if (category is UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator
+                || (category == UnicodeCategory.Control && value is not ('\t' or '\r' or '\n'))
+                || value is >= 0xFE00 and <= 0xFE0F or >= 0xE0100 and <= 0xE01EF
+                || value is 0x034F or 0x115F or 0x1160 or 0x3164 or 0xFFA0)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Everything but prose holds ASCII only, so every character in it is one a reviewer can see for what it is; prose (the README
+    // and the like) may hold more, and nothing hidden.
+    // A tracked file's name holds ASCII only and nothing hidden, since a name is read in review as much as a file is.
+    private static bool BadName(string relative) => Hidden(relative) || !relative.All(char.IsAscii);
+
+    private static bool AsciiOnly(string relative, string content) =>
+        _proseExtensions.Contains(Path.GetExtension(relative).ToLowerInvariant()) || content.All(char.IsAscii);
 
     private static bool IsSensitiveName(string name)
     {

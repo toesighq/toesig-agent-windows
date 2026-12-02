@@ -37,8 +37,8 @@ school. They are never written into this source code.
 
 Every message on that connection is described by [`protocol/schema.json`](protocol/schema.json), a JSON Schema generated
 from the server's protocol package, with the protocol version it was copied at beside it. The agent carries that file byte
-for byte and checks every message the server sends against it before acting on it: a message that fails is refused, and one
-of a kind the agent does not know, from a newer server, is ignored and counted.
+for byte, with a check that refuses any message that fails it and ignores, and counts, a kind of message it does not know
+from a newer server; the connection that feeds that check comes next.
 
 ## Building
 

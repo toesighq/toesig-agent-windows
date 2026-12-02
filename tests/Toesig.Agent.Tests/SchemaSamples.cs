@@ -4,14 +4,26 @@ using Toesig.Agent.Core.Protocol;
 
 namespace Toesig.Agent.Tests;
 
+/// <summary>One way of breaking a valid instance: what was done, where, the keyword that must refuse it (null where several
+/// could), and the broken whole.</summary>
+internal sealed record Break(string What, string Path, string? Keyword, JsonNode Broken);
+
+/// <summary>Another valid instance, which must be accepted too: an optional property left out, another enum member, a bound met
+/// exactly.</summary>
+internal sealed record Variant(string What, JsonNode Valid);
+
 /// <summary>
-/// Builds a valid instance of a message from its schema, and every way of breaking it once (ADR-0077): each required property
-/// removed, one unexpected property added, and each value replaced by one its own schema refuses (a wrong type, a value outside
-/// its const or enum, a string that misses its pattern or its lengths, a number past its bounds, an array of the wrong length).
-/// Each break names the path where it was made, which is where the validator must say it failed.
+/// Builds a valid instance of a message from its schema (ADR-0077), the other valid instances a validator could wrongly refuse, and
+/// the ways of breaking it once: each required property removed, one unexpected property added, a value of the wrong kind, a value
+/// outside its const or enum, a string that misses its pattern or crosses a length (keeping the pattern where a string can), a number
+/// past each bound, an array too short or too long and the second item of an array broken. Each break names the path where it was
+/// made and the keyword that must refuse it there.
 /// </summary>
 internal static class SchemaSamples
 {
+    // Arrays longer than this are not built out to their maximum: the bound is shown on the shorter ones.
+    private const int LongestArrayBuilt = 64;
+
     // A string sample is the first of these its schema accepts. A pattern none of them meets fails the tests: a new pattern in
     // the copy needs a sample here before the agent can be shown to follow it.
     private static readonly string[] _strings =
@@ -27,10 +39,7 @@ internal static class SchemaSamples
     ];
 
     // Strings tried, in turn, as one a pattern must refuse: punctuation, a bidirectional override, a line break after text.
-    private static readonly string[] _misses = ["!", "‮", "a\n"];
-
-    // Values tried, in turn, as a replacement the schema must refuse.
-    private static readonly JsonNode?[] _strangers = [JsonValue.Create(12345), JsonValue.Create("not-a-listed-value"), JsonValue.Create(true), new JsonObject(), new JsonArray(), JsonValue.Create(1.5), null];
+    private static readonly string[] _misses = ["!", ((char)0x202E).ToString(), "a\n"];
 
     public static JsonNode? Generate(SchemaNode node, string path = "")
     {
@@ -89,29 +98,35 @@ internal static class SchemaSamples
         }
     }
 
-    /// <summary>Every single break of a valid instance: what was done, where, and the broken whole.</summary>
-    public static List<(string What, string Path, JsonNode Broken)> Breaks(SchemaNode schema, JsonNode instance)
+    public static List<Break> Breaks(SchemaNode schema, JsonNode instance)
     {
-        var breaks = new List<(string, string, JsonNode)>();
-        Walk(schema, instance, [], breaks, instance);
+        var breaks = new List<Break>();
+        WalkBreaks(schema, instance, [], breaks, instance);
         return breaks;
     }
 
-    private static void Walk(SchemaNode node, JsonNode? value, List<object> at, List<(string, string, JsonNode)> breaks, JsonNode root)
+    public static List<Variant> Variants(SchemaNode schema, JsonNode instance)
+    {
+        var variants = new List<Variant>();
+        WalkVariants(schema, instance, [], variants, instance);
+        return variants;
+    }
+
+    private static void WalkBreaks(SchemaNode node, JsonNode? value, List<object> at, List<Break> breaks, JsonNode root)
     {
         string path = Pointer(at);
 
-        // A replacement this node refuses, whatever its kind: a wrong type, a value outside its const or enum, an object or array
-        // where neither belongs.
-        if (_strangers.FirstOrDefault(s => node.Validate(Element(s)) is not null) is var stranger && node.Validate(Element(stranger)) is not null)
+        // A value of another kind than the schema's type, built from the type alone: never chosen by asking the validator, so one
+        // that took every kind would be seen, not spared its test.
+        if (WrongKind(node) is { } wrong)
         {
-            breaks.Add(("a value its schema refuses", path, Replace(root, at, stranger?.DeepClone())));
+            breaks.Add(new Break("a value of the wrong kind", path, "type", Replace(root, at, wrong)));
         }
 
-        // A text of the right type that is not the one allowed, so a const or enum ignored is seen, which a wrong type is not.
+        // A text of the right kind that is not the one allowed, so a const or enum ignored is seen, which a wrong kind is not.
         if (node.Const is { ValueKind: JsonValueKind.String } || node.Enum is [{ ValueKind: JsonValueKind.String }, ..])
         {
-            breaks.Add(("outside its const or enum", path, Replace(root, at, JsonValue.Create("not-a-listed-value"))));
+            breaks.Add(new Break("outside its const or enum", path, node.Const is not null ? "const" : "enum", Replace(root, at, JsonValue.Create("not-a-listed-value"))));
         }
 
         if (node.Const is not null || node.Enum is not null || node.AnyOf is not null || node.OneOf is not null)
@@ -124,87 +139,185 @@ internal static class SchemaSamples
             case "object" when value is JsonObject obj:
                 foreach (string name in node.Required)
                 {
-                    breaks.Add(($"{name} removed", $"{path}/{name}", Remove(root, at, name)));
+                    breaks.Add(new Break($"{name} removed", $"{path}/{name}", "required", Remove(root, at, name)));
                 }
 
-                breaks.Add(("an unexpected property added", path, Add(root, at, "unexpectedProperty", JsonValue.Create(1))));
+                breaks.Add(new Break("an unexpected property added", path, "additionalProperties", Add(root, at, "unexpectedProperty", JsonValue.Create(1))));
                 foreach ((string name, SchemaNode child) in node.Properties ?? new Dictionary<string, SchemaNode>())
                 {
-                    Walk(child, obj[name], [.. at, name], breaks, root);
+                    WalkBreaks(child, obj[name], [.. at, name], breaks, root);
                 }
 
                 break;
             case "array" when value is JsonArray array:
                 if (node.MinItems is > 0)
                 {
-                    breaks.Add(("too few items", path, Replace(root, at, new JsonArray())));
+                    breaks.Add(new Break("too few items", path, "minItems", Replace(root, at, new JsonArray())));
                 }
 
                 if (node.MaxItems is { } most && array.Count > 0)
                 {
-                    var longer = new JsonArray();
-                    for (int i = 0; i <= most; i++)
-                    {
-                        longer.Add(array[0]!.DeepClone());
-                    }
-
-                    breaks.Add(("too many items", path, Replace(root, at, longer)));
+                    breaks.Add(new Break("too many items", path, "maxItems", Replace(root, at, Repeat(array[0]!, most + 1))));
                 }
 
                 if (node.Items is not null && array.Count > 0)
                 {
-                    Walk(node.Items, array[0], [.. at, 0], breaks, root);
+                    WalkBreaks(node.Items, array[0], [.. at, 0], breaks, root);
+
+                    // The second item broken, so a validator that stops after the first is seen.
+                    if (node.MaxItems is not < 2 && WrongKind(node.Items) is { } bad)
+                    {
+                        var two = new JsonArray(array[0]!.DeepClone(), bad);
+                        breaks.Add(new Break("its second item of the wrong kind", $"{path}/1", "type", Replace(root, at, two)));
+                    }
                 }
 
                 break;
             case "string":
                 if (node.MinLength is > 0 and var shortest)
                 {
-                    breaks.Add(("too short", path, Replace(root, at, JsonValue.Create(new string('a', shortest - 1)))));
+                    breaks.Add(new Break("too short", path, "minLength", Replace(root, at, JsonValue.Create(StringOfLength(node, shortest - 1)))));
                 }
 
                 if (node.MaxLength is { } longest)
                 {
-                    breaks.Add(("too long", path, Replace(root, at, JsonValue.Create(new string('a', longest + 1)))));
+                    breaks.Add(new Break("too long", path, "maxLength", Replace(root, at, JsonValue.Create(StringOfLength(node, longest + 1)))));
                 }
 
-                if (node.Pattern is not null && _misses.FirstOrDefault(v => !node.Matches(v)) is { } miss)
+                if (node.Pattern is not null && _misses.FirstOrDefault(v => !node.Matches(v)) is { } miss && (node.MinLength ?? 0) <= miss.Length && miss.Length <= (node.MaxLength ?? int.MaxValue))
                 {
-                    breaks.Add(("its pattern missed", path, Replace(root, at, JsonValue.Create(miss))));
+                    breaks.Add(new Break("its pattern missed", path, "pattern", Replace(root, at, JsonValue.Create(miss))));
                 }
 
                 if (node.Format == "uri")
                 {
-                    breaks.Add(("not an absolute URI", path, Replace(root, at, JsonValue.Create("not a uri"))));
+                    breaks.Add(new Break("not an absolute URI", path, "format", Replace(root, at, JsonValue.Create("not a uri"))));
                 }
 
                 break;
             case "integer" or "number":
                 if (node.Minimum is { } minimum)
                 {
-                    breaks.Add(("below its minimum", path, Replace(root, at, JsonValue.Create(minimum - 1))));
+                    breaks.Add(new Break("below its minimum", path, "minimum", Replace(root, at, JsonValue.Create(minimum - 1))));
                 }
 
+                // A maximum at JavaScript's largest exact integer is reached by the integer check first, at the same path.
                 if (node.Maximum is { } maximum)
                 {
-                    breaks.Add(("above its maximum", path, Replace(root, at, JsonValue.Create(maximum + 1))));
+                    breaks.Add(new Break("above its maximum", path, node.Type == "integer" && maximum >= 9007199254740991 ? "type" : "maximum", Replace(root, at, JsonValue.Create(maximum + 1))));
                 }
 
                 if (node.ExclusiveMinimum is { } floor)
                 {
-                    breaks.Add(("at its exclusive minimum", path, Replace(root, at, JsonValue.Create(floor))));
+                    breaks.Add(new Break("at its exclusive minimum", path, "exclusiveMinimum", Replace(root, at, JsonValue.Create(floor))));
                 }
 
                 break;
         }
     }
 
-    private static string StringFor(SchemaNode node, string path)
+    private static void WalkVariants(SchemaNode node, JsonNode? value, List<object> at, List<Variant> variants, JsonNode root)
+    {
+        string path = Pointer(at);
+        if (node.Enum is { Count: > 1 } options)
+        {
+            foreach (JsonElement option in options.Skip(1))
+            {
+                variants.Add(new Variant($"{path} as {option.GetRawText()}", Replace(root, at, JsonNode.Parse(option.GetRawText()))));
+            }
+        }
+
+        if (node.Const is not null || node.Enum is not null || node.AnyOf is not null || node.OneOf is not null)
+        {
+            return;
+        }
+
+        switch (node.Type)
+        {
+            case "object" when value is JsonObject obj:
+                foreach ((string name, SchemaNode child) in node.Properties ?? new Dictionary<string, SchemaNode>())
+                {
+                    if (!node.Required.Contains(name, StringComparer.Ordinal))
+                    {
+                        variants.Add(new Variant($"{path}/{name} left out", Remove(root, at, name)));
+                    }
+
+                    WalkVariants(child, obj[name], [.. at, name], variants, root);
+                }
+
+                break;
+            case "array" when value is JsonArray array && array.Count > 0:
+                if (node.MaxItems is { } most and > 1 and <= LongestArrayBuilt)
+                {
+                    variants.Add(new Variant($"{path} at its most items", Replace(root, at, Repeat(array[0]!, most))));
+                }
+
+                if (node.Items is not null)
+                {
+                    WalkVariants(node.Items, array[0], [.. at, 0], variants, root);
+                }
+
+                break;
+            // Judged by the schema's own numbers and pattern, never by the validator under test: a validator wrong at its upper
+            // bound would otherwise take its own test away.
+            case "string" when node.MaxLength is { } longest && StringOfLength(node, longest) is { } full && full.Length == longest
+                && node.Matches(full) && (node.Format != "uri" || Uri.TryCreate(full, UriKind.Absolute, out _)):
+                variants.Add(new Variant($"{path} at its longest", Replace(root, at, JsonValue.Create(full))));
+                break;
+            case "integer" or "number" when node.Maximum is { } maximum && maximum < 9007199254740991:
+                double top = node.Type == "integer" ? Math.Floor(maximum) : maximum;
+                if (top >= (node.Minimum ?? double.MinValue) && top > (node.ExclusiveMinimum ?? double.MinValue))
+                {
+                    variants.Add(new Variant($"{path} at its maximum", Replace(root, at, JsonValue.Create(top))));
+                }
+
+                break;
+        }
+    }
+
+    // A string of exactly the length asked for, meeting the node's pattern where padding a sample can do it, so a length break
+    // fails on its length alone; plain letters where no padding keeps the pattern.
+    private static string StringOfLength(SchemaNode node, int length)
+    {
+        string sample = StringFor(node, "");
+        if (sample.Length <= length)
+        {
+            string padding = new('a', length - sample.Length);
+            foreach (string candidate in new[] { padding + sample, sample + padding })
+            {
+                if (node.Matches(candidate))
+                {
+                    return candidate;
+                }
+            }
+        }
+        else if (node.Matches(sample[..length]))
+        {
+            return sample[..length];
+        }
+
+        return new string('a', length);
+    }
+
+    /// <summary>The first sample that meets the string's pattern, lengths and format, judged by those alone, never by the validator.</summary>
+    public static string StringFor(SchemaNode node, string path)
     {
         IEnumerable<string> candidates = _strings.Append(new string('a', Math.Max(node.MinLength ?? 1, 1)));
-        return candidates.FirstOrDefault(candidate => node.Validate(Element(JsonValue.Create(candidate))) is null)
+        return candidates.FirstOrDefault(candidate => node.Matches(candidate)
+                && candidate.Length >= (node.MinLength ?? 0) && candidate.Length <= (node.MaxLength ?? int.MaxValue)
+                && (node.Format != "uri" || Uri.TryCreate(candidate, UriKind.Absolute, out _)))
             ?? throw new InvalidOperationException($"no sample meets the string at {path} (pattern {node.Pattern ?? "none"}): add one to the table");
     }
+
+    // A value of a different JSON kind from the node's type, built from the type alone.
+    private static JsonNode? WrongKind(SchemaNode node) => node.Type switch
+    {
+        "string" => JsonValue.Create(12345),
+        "integer" or "number" or "boolean" or "null" => JsonValue.Create("a value of the wrong kind"),
+        "array" => new JsonObject(),
+        "object" => new JsonArray(),
+        _ => null,
+    };
 
     private static double NumberFor(SchemaNode node, bool whole)
     {
@@ -213,6 +326,8 @@ internal static class SchemaSamples
     }
 
     public static JsonElement Element(JsonNode? node) => JsonDocument.Parse(node?.ToJsonString() ?? "null").RootElement.Clone();
+
+    private static JsonArray Repeat(JsonNode item, int count) => new([.. Enumerable.Range(0, count).Select(_ => item.DeepClone())]);
 
     private static JsonNode Replace(JsonNode root, List<object> at, JsonNode? replacement)
     {
