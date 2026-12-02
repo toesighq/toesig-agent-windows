@@ -1,10 +1,12 @@
 using System.Buffers.Text;
+using System.Globalization;
 using System.Net;
 using System.Net.Http;
 using System.Net.WebSockets;
 using System.Runtime.Versioning;
 using System.Security.Authentication;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Toesig.Agent.Core.Configuration;
 using Toesig.Agent.Core.Enrolment;
@@ -74,11 +76,15 @@ public sealed class RelayConnection
     private readonly Action<string>? _log;
     private readonly Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? _connect;
     private bool _secondGreetingSaid;
+    private int _running;
+    private volatile bool _greeted;
+    private volatile object? _greeting;
 
     // What each run did not act on, by kind: the first of each is logged, the rest counted, so a relay cannot flood the log.
     private int _binary;
     private int _refused;
     private int _early;
+    private int _failed;
 
     public RelayConnection(LaunchConfiguration where, CredentialStore store, string agentVersion, Action<string>? log = null)
         : this(where, store, agentVersion, log, connect: null)
@@ -103,22 +109,42 @@ public sealed class RelayConnection
     public InboundMessages Inbound { get; } = InboundMessages.ForThisAgent();
 
     /// <summary>Whether the relay greeted the current run's connection and the agent answered it.</summary>
-    public bool Greeted { get; private set; }
+    public bool Greeted => _greeted;
 
     /// <summary>The relay's greeting on the current run's connection, as the schema took it: W35-S4 needs its timings.</summary>
-    public JsonElement? Greeting { get; private set; }
+    public JsonElement? Greeting => _greeting as JsonElement?;
 
     /// <summary>Each message the relay sent after its greeting that passed the schema and is one the agent acts on.</summary>
     public event Action<AcceptedMessage>? Received;
 
-    /// <summary>Connects, answers the relay's greeting and reads until the connection ends. Never throws for what the relay or the network does.</summary>
+    /// <summary>
+    /// Connects, answers the relay's greeting and reads until the connection ends. Never throws for what the relay or the network does;
+    /// it throws only when called while a run of this connection is already going, since a connection runs once at a time.
+    /// </summary>
     public async Task<RelayResult> RunAsync(CancellationToken cancel = default)
     {
+        if (Interlocked.Exchange(ref _running, 1) == 1)
+        {
+            throw new InvalidOperationException("this connection is already running, and it runs once at a time");
+        }
+
+        try
+        {
+            return await RunOnceAsync(cancel).ConfigureAwait(false);
+        }
+        finally
+        {
+            Volatile.Write(ref _running, 0);
+        }
+    }
+
+    private async Task<RelayResult> RunOnceAsync(CancellationToken cancel)
+    {
         // Each run starts afresh: nothing a previous connection saw is carried into this one.
-        Greeted = false;
-        Greeting = null;
+        _greeted = false;
+        _greeting = null;
         _secondGreetingSaid = false;
-        _binary = _refused = _early = 0;
+        _binary = _refused = _early = _failed = 0;
 
         CredentialState state = _store.Load(_where, out Guid device, out byte[]? secret);
         if (state != CredentialState.Kept)
@@ -237,7 +263,8 @@ public sealed class RelayConnection
                     received = await socket.ReceiveAsync(chunk, abandon).ConfigureAwait(false);
                     if (received.MessageType == WebSocketMessageType.Close)
                     {
-                        if (cancel.IsCancellationRequested)
+                        // The relay's answer to a stop's close; a close of its own, with another status, that crossed the stop is reported.
+                        if (cancel.IsCancellationRequested && socket.CloseStatus is null or WebSocketCloseStatus.NormalClosure)
                         {
                             return new RelayResult(RelayEnd.Stopped);
                         }
@@ -267,7 +294,7 @@ public sealed class RelayConnection
                     continue;
                 }
 
-                await Handle(socket, device, sending, Inbound.Accept(message.ToArray()), abandon).ConfigureAwait(false);
+                await Handle(socket, device, sending, Inbound.Accept(message.ToArray()), cancel, abandon).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
@@ -287,11 +314,11 @@ public sealed class RelayConnection
         }
     }
 
-    private async Task Handle(ClientWebSocket socket, Guid device, SemaphoreSlim sending, InboundResult result, CancellationToken abandon)
+    private async Task Handle(ClientWebSocket socket, Guid device, SemaphoreSlim sending, InboundResult result, CancellationToken stop, CancellationToken abandon)
     {
         switch (result)
         {
-            case AcceptedMessage { Schema: "ServerHello" } when Greeted:
+            case AcceptedMessage { Schema: "ServerHello" } when _greeted:
                 // A second greeting on one connection is ignored: answering it would restart the connection's timers on demand (W4).
                 if (!_secondGreetingSaid)
                 {
@@ -318,11 +345,16 @@ public sealed class RelayConnection
                     sending.Release();
                 }
 
-                Greeted = true;
-                Greeting = greeting.Body;
+                _greeted = true;
+                _greeting = greeting.Body;
                 break;
-            case AcceptedMessage accepted when Greeted:
-                Hand(accepted);
+            case AcceptedMessage accepted when _greeted:
+                // Once a stop is under way, no handler is given a message that was still in flight.
+                if (!stop.IsCancellationRequested)
+                {
+                    Hand(accepted);
+                }
+
                 break;
             case AcceptedMessage accepted:
                 Once(ref _early, $"the relay sent {accepted.Type} before its greeting; it was not acted on");
@@ -347,11 +379,17 @@ public sealed class RelayConnection
     // One line for the rest of each kind a run did not act on, when the connection ends.
     private void Summarise()
     {
-        foreach ((int count, string kind) in new[] { (_binary, "binary"), (_refused, "refused"), (_early, "early") })
+        foreach ((int count, string what) in new[]
+        {
+            (_binary, "binary messages from the relay, none of them acted on"),
+            (_refused, "refused messages from the relay, none of them acted on"),
+            (_early, "early messages from the relay, none of them acted on"),
+            (_failed, "messages the agent's handlers failed on"),
+        })
         {
             if (count > 1)
             {
-                _log?.Invoke($"and {count - 1} more {kind} messages from the relay, none of them acted on");
+                _log?.Invoke($"and {count - 1} more {what}");
             }
         }
     }
@@ -363,9 +401,9 @@ public sealed class RelayConnection
         {
             Received?.Invoke(accepted);
         }
-        catch (Exception error)
+        catch (Exception error) when (error is not OutOfMemoryException)
         {
-            _log?.Invoke($"the agent's handler for {accepted.Type} failed ({error.GetType().Name}); the connection goes on");
+            Once(ref _failed, $"the agent's handler for {accepted.Type} failed ({error.GetType().Name}); the connection goes on");
         }
     }
 
@@ -415,9 +453,41 @@ public sealed class RelayConnection
         }
     }
 
-    // The relay's own words, as plain text: its control characters replaced, so a reason can put nothing but text in a log line.
-    private static string? Plain(string? text) =>
-        text is null ? null : string.Concat(text.Take(123).Select(c => char.IsControl(c) ? '?' : c));
+    // The relay's own words, as plain text, at most 123 characters: anything that is not text a person reads (a control or format
+    // character, a line or paragraph separator, half a surrogate pair) replaced, so a reason can put nothing else in a log line.
+    private static string? Plain(string? text)
+    {
+        if (text is null)
+        {
+            return null;
+        }
+
+        var plain = new StringBuilder();
+        for (int i = 0; i < text.Length && plain.Length < 123; i++)
+        {
+            bool pair = char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]);
+            if (pair && plain.Length + 2 > 123)
+            {
+                break;
+            }
+
+            int point = pair ? char.ConvertToUtf32(text[i], text[i + 1]) : text[i];
+            bool readable = CharUnicodeInfo.GetUnicodeCategory(point) is not (UnicodeCategory.Control or UnicodeCategory.Format
+                or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator or UnicodeCategory.Surrogate);
+            if (readable && pair)
+            {
+                plain.Append(text[i]).Append(text[i + 1]);
+            }
+            else
+            {
+                plain.Append(readable ? text[i] : '?');
+            }
+
+            i += pair ? 1 : 0;
+        }
+
+        return plain.ToString();
+    }
 
     private static bool Found<T>(Exception error)
         where T : Exception

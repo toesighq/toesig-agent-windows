@@ -129,9 +129,17 @@ internal static class RelayConnectionTests
                 }
             }
 
+            await Send(socket, Greeting);
             await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
         });
-        var again = new RelayConnection(where, store, Version, null, twice.Connect);
+        var againSaid = new List<string>();
+        var again = new RelayConnection(where, store, Version, line =>
+        {
+            lock (againSaid)
+            {
+                againSaid.Add(line);
+            }
+        }, twice.Connect);
         using (var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
         {
             again.RunAsync(limit.Token).GetAwaiter().GetResult();
@@ -139,6 +147,7 @@ internal static class RelayConnectionTests
         }
 
         h.Expect(hellos.Count == 2, "a connection run twice answers each run's greeting, so a reconnect starts afresh");
+        h.Expect(againSaid.Count(line => line.Contains("a second time", StringComparison.Ordinal)) == 2, "and each run says once of its own second greeting, nothing carried over");
     }
 
     private static void Messages(Harness h, string folder)
@@ -167,11 +176,13 @@ internal static class RelayConnectionTests
         using (var newer = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: async (socket, _) =>
         {
             await Send(socket, Ack);
+            await Send(socket, Ack);
             await Send(socket, "{\"type\":\"somethingNewer\",\"detail\":1}");
             await Send(socket, Greeting);
             helloAfterNewer = await Receive(socket, TimeSpan.FromSeconds(5));
             await Send(socket, Ack.Replace("\"sequence\":1", "\"sequence\":2", StringComparison.Ordinal));
             await Send(socket, "{\"type\":\"heartbeatAck\",\"sequence\":3}");
+            await socket.SendAsync(Encoding.UTF8.GetBytes(Ack), WebSocketMessageType.Binary, endOfMessage: true, CancellationToken.None);
             await socket.SendAsync(Encoding.UTF8.GetBytes(Ack), WebSocketMessageType.Binary, endOfMessage: true, CancellationToken.None);
             await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
         }))
@@ -182,6 +193,7 @@ internal static class RelayConnectionTests
             h.Expect(received.Count == 1 && received[0].Contains("\"sequence\":2", StringComparison.Ordinal), "while one after it that passes the schema reaches the agent's handlers");
             h.Expect(connection.Inbound.Refused == 1 && said.Any(line => line.Contains("heartbeatAck message that fails its schema", StringComparison.Ordinal)), "and one after it that fails the schema is refused, never handed on");
             h.Expect(said.Any(line => line.Contains("binary message", StringComparison.Ordinal)), "and a binary message, which the relay never sends the agent, is not acted on, though it holds a message that would pass");
+            h.Expect(said.Any(line => line.Contains("and 1 more early messages", StringComparison.Ordinal)) && said.Any(line => line.Contains("and 1 more binary messages", StringComparison.Ordinal)), "the second of each kind counted, and said once when the connection ends");
             h.Expect(result.End == RelayEnd.Closed, "and the relay's close ends the connection");
         }
 
@@ -208,18 +220,17 @@ internal static class RelayConnectionTests
             await Receive(socket, TimeSpan.FromSeconds(5));
             await Send(socket, Ack);
             await Send(socket, Ack.Replace("\"sequence\":1", "\"sequence\":2", StringComparison.Ordinal));
+            await Send(socket, Ack.Replace("\"sequence\":1", "\"sequence\":3", StringComparison.Ordinal));
             await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
         }))
         {
             RelayResult result = Run(where, store, failing.Connect, out List<string> said, out _, onReceived: message =>
             {
                 handled.Add(message.Body.GetRawText());
-                if (handled.Count == 1)
-                {
-                    throw new InvalidOperationException("a handler's own fault");
-                }
+                throw new InvalidOperationException("a handler's own fault");
             });
-            h.Expect(handled.Count == 2 && result.End == RelayEnd.Closed && said.Any(line => line.Contains("handler for heartbeatAck failed (InvalidOperationException)", StringComparison.Ordinal)), "a handler that fails is logged by its kind, and the connection goes on to the next message");
+            h.Expect(handled.Count == 3 && result.End == RelayEnd.Closed && said.Count(line => line.Contains("handler for heartbeatAck failed (InvalidOperationException)", StringComparison.Ordinal)) == 1, "a handler that fails is logged by its kind, once, and the connection goes on to the next message");
+            h.Expect(said.Any(line => line.Contains("and 2 more messages the agent's handlers failed on", StringComparison.Ordinal)), "the rest counted, so a failing handler cannot flood the log either");
         }
 
         int? capClose = null;
@@ -278,13 +289,16 @@ internal static class RelayConnectionTests
             await Send(socket, Greeting);
             await Receive(socket, TimeSpan.FromSeconds(5));
             await stop.CancelAsync();
+            await Send(socket, Ack);
             await Receive(socket, TimeSpan.FromSeconds(5));
             (stopStatus, stopReason) = ((int?)socket.CloseStatus, socket.CloseStatusDescription);
             await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
         }))
         {
-            RelayResult result = Run(where, store, stopped.Connect, out _, out _, stop: stop);
+            var duringStop = new List<string>();
+            RelayResult result = Run(where, store, stopped.Connect, out _, out _, onReceived: message => duringStop.Add(message.Type), stop: stop);
             h.Expect(result.End == RelayEnd.Stopped && stopStatus == 1000 && stopReason == "stopped", "a stopped connection sends the relay a close, so the relay sees the agent leave rather than vanish");
+            h.Expect(duringStop.Count == 0, "and a message still in flight once the stop is under way reaches no handler");
         }
 
         using (var dropping = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: async (socket, _) =>
@@ -306,6 +320,71 @@ internal static class RelayConnectionTests
         {
             RelayResult result = Run(where, store, injecting.Connect, out List<string> said, out _);
             h.Expect(result.CloseReason == "line one?forged line" && !said.Any(line => line.Contains('\n', StringComparison.Ordinal)), "the relay's reason for a close is kept and logged as plain text, so it cannot forge a line of the log");
+        }
+
+        // A line separator and a direction override are not control characters, and could still break or disguise a line.
+        string disguised = "a" + (char)0x2028 + "b" + (char)0x202E + "c";
+        using (var disguising = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: async (socket, _) =>
+        {
+            await Send(socket, Greeting);
+            await Receive(socket, TimeSpan.FromSeconds(5));
+            await socket.CloseAsync(WebSocketCloseStatus.PolicyViolation, disguised, CancellationToken.None);
+        }))
+        {
+            h.Expect(Run(where, store, disguising.Connect, out _).CloseReason == "a?b?c", "and so are a line separator and a direction override, which are not control characters");
+        }
+
+        // A stop the relay never answers is given up on after a few seconds, never waited on for ever.
+        using var silentStop = new CancellationTokenSource();
+        using (var silent = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: async (socket, _) =>
+        {
+            await Send(socket, Greeting);
+            await Receive(socket, TimeSpan.FromSeconds(5));
+            await silentStop.CancelAsync();
+            await Task.Delay(TimeSpan.FromSeconds(9));
+        }))
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            RelayResult result = Run(where, store, silent.Connect, out _, out _, stop: silentStop);
+            h.Expect(result.End == RelayEnd.Stopped && clock.Elapsed < TimeSpan.FromSeconds(9), $"a stop the relay never answers ends after a few seconds all the same ({clock.Elapsed.TotalSeconds:F1} s)");
+        }
+
+        using (var early = new CancellationTokenSource())
+        {
+            early.Cancel();
+            using var never = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: (_, _) => Task.CompletedTask);
+            h.Expect(Run(where, store, never.Connect, out _, out _, stop: early).End == RelayEnd.Stopped, "and a stop before the connection is made stops it there");
+        }
+
+        // A connection runs once at a time: a second run while one is going is refused, never let loose on the first's state.
+        using var holding = new CancellationTokenSource();
+        using (var held = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: async (socket, _) =>
+        {
+            await Send(socket, Greeting);
+            await Receive(socket, TimeSpan.FromSeconds(5));
+            await Receive(socket, TimeSpan.FromSeconds(15));
+        }))
+        {
+            var once = new RelayConnection(where, store, Version, null, held.Connect);
+            Task<RelayResult> first = once.RunAsync(holding.Token);
+            var waiting = System.Diagnostics.Stopwatch.StartNew();
+            while (!once.Greeted && waiting.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                Thread.Sleep(20);
+            }
+
+            string? second = null;
+            try
+            {
+                once.RunAsync(CancellationToken.None).GetAwaiter().GetResult();
+            }
+            catch (InvalidOperationException error)
+            {
+                second = error.Message;
+            }
+
+            holding.Cancel();
+            h.Expect(once.Greeted && second is not null && second.Contains("once at a time", StringComparison.Ordinal) && first.GetAwaiter().GetResult().End == RelayEnd.Stopped, "a second run while one is going is refused, and the first goes on until it is stopped");
         }
     }
 
