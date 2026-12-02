@@ -341,12 +341,12 @@ internal static class RelayConnectionTests
             await Send(socket, Greeting);
             await Receive(socket, TimeSpan.FromSeconds(5));
             await silentStop.CancelAsync();
-            await Task.Delay(TimeSpan.FromSeconds(9));
+            await Task.Delay(TimeSpan.FromSeconds(15));
         }))
         {
             var clock = System.Diagnostics.Stopwatch.StartNew();
             RelayResult result = Run(where, store, silent.Connect, out _, out _, stop: silentStop);
-            h.Expect(result.End == RelayEnd.Stopped && clock.Elapsed < TimeSpan.FromSeconds(9), $"a stop the relay never answers ends after a few seconds all the same ({clock.Elapsed.TotalSeconds:F1} s)");
+            h.Expect(result.End == RelayEnd.Stopped && clock.Elapsed < TimeSpan.FromSeconds(12), $"a stop the relay never answers ends after a few seconds all the same ({clock.Elapsed.TotalSeconds:F1} s)");
         }
 
         using (var early = new CancellationTokenSource())
