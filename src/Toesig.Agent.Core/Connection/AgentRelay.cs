@@ -63,7 +63,10 @@ public sealed class AgentRelay : IDisposable
             return null;
         }
 
-        var connection = new RelayConnection(where, new CredentialStore(credentialPath), agentVersion, log, connect, time);
+        var connection = new RelayConnection(where, new CredentialStore(credentialPath), agentVersion, log, connect, time)
+        {
+            DistributionTier = Connection.DistributionTier.Of(System.Reflection.Assembly.GetEntryAssembly()),
+        };
         return new AgentRelay(new RelayLink(connection, log, time: time), log);
     }
 

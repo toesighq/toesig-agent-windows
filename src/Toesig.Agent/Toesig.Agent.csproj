@@ -13,4 +13,10 @@
   <ItemGroup>
     <ProjectReference Include="../Toesig.Agent.Core/Toesig.Agent.Core.csproj" />
   </ItemGroup>
+
+  <!-- The distribution tier, set by the installer's build (S16) as -p:ToesigDistributionTier=FAMILY and read at the start; a build
+       that sets none says DEVELOPER (ADR-0081 decision 5). -->
+  <ItemGroup Condition="'$(ToesigDistributionTier)' != ''">
+    <AssemblyMetadata Include="ToesigDistributionTier" Value="$(ToesigDistributionTier)" />
+  </ItemGroup>
 </Project>

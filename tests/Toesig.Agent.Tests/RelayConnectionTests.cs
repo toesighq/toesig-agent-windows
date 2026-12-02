@@ -14,7 +14,7 @@ using Toesig.Agent.Core.Protocol;
 namespace Toesig.Agent.Tests;
 
 /// <summary>
-/// @ac(W35-S2-AC1) @ac(W35-S3-AC5) The connection to the relay (ADR-0079 decision 8), against a relay inside the test under the
+/// @ac(W35-S2-AC1) @ac(W35-S3-AC5) @ac(W35-S4-AC8) The connection to the relay (ADR-0079 decision 8), against a relay inside the test under the
 /// reserved name. No connection is opened without a credential the store gives for this configuration: a computer not enrolled, and
 /// a configuration whose relay or server was repointed after enrolment, send nothing at all (W35-S3-AC5's half that the store could
 /// not show). With one, the upgrade carries the credential as a bearer token to the relay's address; the relay greets first and the
@@ -111,6 +111,8 @@ internal static class RelayConnectionTests
         h.Expect(Field(sent, "tenantId") == _tenant.ToString("D") && Field(sent, "deviceId") == device.ToString("D"), "naming the configuration's tenant and the device the store kept");
         h.Expect(Field(sent, "protocolVersion") == ProtocolVersion.Current && Field(sent, "agentVersion") == Version && Field(sent, "platform") == "windows", "with the protocol version, the agent's version and the platform");
         h.Expect(Field(sent, "signatureStatus") == "unknown" && IsNull(sent, "activeMembershipId") && IsNull(sent, "activeExamSessionId"), "the signature unknown and no membership or exam held, since a start holds nothing");
+        h.Expect(Field(sent, "screenPermission") == "unknown", "the screen permission unknown, since this agent cannot capture yet, so it cannot be admitted (ADR-0081)");
+        h.Expect(Field(sent, "distributionTier") == "DEVELOPER", "and the distribution tier its build gives, a developer's for a build that names none");
         h.Expect(more is null && connection.Greeted && connection.Greeting is { } kept && kept.GetProperty("heartbeatSeconds").GetInt32() == 15, "a second and a third greeting are ignored, never answered, and the first is kept for the heartbeat");
         h.Expect(said.Count(line => line.Contains("a second time", StringComparison.Ordinal)) == 1, "said once in the log, however many come");
         h.Expect(result is { End: RelayEnd.Closed, CloseStatus: 4003, CloseReason: "identity mismatch" }, $"when the relay closes, the agent reports its status and reason ({result.End} {result.CloseStatus})");

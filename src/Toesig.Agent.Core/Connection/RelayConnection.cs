@@ -156,6 +156,9 @@ public sealed class RelayConnection
     /// <summary>The first beat's sequence on each connection: 1, and another only in a test of the schema's ceiling.</summary>
     internal long FirstSequence { get; set; } = 1;
 
+    /// <summary>The tier the hello names (ADR-0081 decision 5): the build's, DEVELOPER unless set.</summary>
+    public string DistributionTier { get; init; } = "DEVELOPER";
+
     /// <summary>
     /// The socket each run opens, carrying the credential as a bearer token, with .NET's own keep-alive frame off: the beat keeps the
     /// connection alive, and the family pays for every byte (ADR-0080 decision 4).
@@ -450,7 +453,8 @@ public sealed class RelayConnection
 
                 break;
             case AcceptedMessage { Schema: "ServerHello" } greeting:
-                byte[] hello = AgentHello.Build(_where.Tenant, device, _agentVersion);
+                // The screen permission is unknown until this agent can capture (ADR-0081 decision 2).
+                byte[] hello = AgentHello.Build(_where.Tenant, device, _agentVersion, DistributionTier, "unknown");
                 if (AgentHello.Problem(hello) is { } problem)
                 {
                     Say($"the agent's own hello does not meet the schema ({problem}), so it was not sent");
