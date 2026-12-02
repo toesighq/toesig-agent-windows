@@ -117,8 +117,12 @@ internal static partial class AgentLogTests
             File.WriteAllText(old, "left by a trim that stopped");
             File.SetLastWriteTimeUtc(old, DateTime.UtcNow - TimeSpan.FromHours(1));
             File.WriteAllText(fresh, "a trim that may still be running");
+            string stranger = $"{squatted}.not-a-trim-of-ours.trim";
+            File.WriteAllText(stranger, "someone else's file");
+            File.SetLastWriteTimeUtc(stranger, DateTime.UtcNow - TimeSpan.FromHours(1));
             File.AppendAllText(squatted, string.Concat(Enumerable.Range(0, 50).Select(i => $"line {i:00}\n")));
             h.Expect(AgentLog.Trim(squatted, limit: 200, keep: 100) && !File.Exists(old) && File.Exists(fresh), "what a trim that stopped half-way left is cleared at the next, and what a running one is writing is let be");
+            h.Expect(File.Exists(stranger), "and a file not named as a trim names its own is never touched, however old (the third look, Q1)");
 
             h.Section("every start says what build it is");
 

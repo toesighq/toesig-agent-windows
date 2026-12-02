@@ -125,16 +125,20 @@ public sealed class AgentLog
         return true;
     }
 
-    // What a trim that stopped half-way left beside the log goes once it is ten minutes old, so a trim running now is let be.
+    // What a trim that stopped half-way left beside the log goes once it is ten minutes old, so a trim running now is let be. Only
+    // a file named as a trim names its own (the log's name, a GUID, .trim) is ever touched (the third look, Q1).
     private static void SweepLeftovers(string path)
     {
         try
         {
             string folder = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path))!;
+            string prefix = System.IO.Path.GetFileName(path) + ".";
             DateTime before = DateTime.UtcNow - TimeSpan.FromMinutes(10);
-            foreach (string leftover in Directory.EnumerateFiles(folder, System.IO.Path.GetFileName(path) + ".*.trim"))
+            foreach (string leftover in Directory.EnumerateFiles(folder, prefix + "*.trim"))
             {
-                if (File.GetLastWriteTimeUtc(leftover) < before)
+                string name = System.IO.Path.GetFileName(leftover);
+                int middle = name.Length - prefix.Length - ".trim".Length;
+                if (middle == 32 && Guid.TryParseExact(name.AsSpan(prefix.Length, middle), "N", out _) && File.GetLastWriteTimeUtc(leftover) < before)
                 {
                     Remove(leftover);
                 }
