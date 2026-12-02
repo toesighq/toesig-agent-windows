@@ -37,6 +37,8 @@ public sealed class EndOfSession : IDisposable
     private readonly Thread _thread;
     private nint _window;
     private volatile bool _closing;
+    private DateTime _lastIgnored = DateTime.MinValue;
+    private int _ignoredSince;
 
     /// <param name="longestHold">How long a believed notice may hold Windows back: four seconds unless a test says otherwise.</param>
     public EndOfSession(string program, Action<string> log, Func<bool>? sessionEnding = null, TimeSpan? longestHold = null)
@@ -180,7 +182,22 @@ public sealed class EndOfSession : IDisposable
         {
             if (!_sessionEnding())
             {
-                _log("a notice that the session is ending arrived while Windows says it is not, so it is ignored");
+                // The first notice Windows does not confirm is logged, then at most one line a minute saying how many more came, so a
+                // flood of forged ones cannot push the log's history out.
+                DateTime now = DateTime.UtcNow;
+                if (now - _lastIgnored >= TimeSpan.FromMinutes(1))
+                {
+                    _log(_ignoredSince == 0
+                        ? "a notice that the session is ending arrived while Windows says it is not, so it is ignored"
+                        : $"a notice that the session is ending arrived while Windows says it is not, so it is ignored ({_ignoredSince} more since the last such line)");
+                    _lastIgnored = now;
+                    _ignoredSince = 0;
+                }
+                else
+                {
+                    _ignoredSince++;
+                }
+
                 return;
             }
 
@@ -246,7 +263,7 @@ public sealed class EndOfSession : IDisposable
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern nint DefWindowProcW(nint window, uint message, nint wParam, nint lParam);
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern int GetMessageW(out Message message, nint window, uint first, uint last);
 

@@ -3,8 +3,9 @@ namespace Toesig.Agent.Core.RunModel;
 /// <summary>
 /// What the run model's end-to-end test may change, in a development build only: where the logs go, a suffix on the session locks
 /// so a test run cannot collide with a real agent or another run, the agent's path, the supervisor's waits shortened, a planted
-/// sequence of exit codes for the agent, a file the agent waits for before it stops, a planted crash and a session said to be ending
-/// while a file exists, so a planted end-of-session notice is taken as confirmed. A release build compiles
+/// sequence of exit codes for the agent, a file the agent waits for before it stops, a planted crash, a session said to be ending
+/// while a file exists (so a planted end-of-session notice is taken as confirmed) and that session going on at the last moment. A
+/// release build compiles
 /// every one of these to its default and reads no environment variable at all, so nothing set on a family's computer can change how
 /// the shipped agent runs; its tests look for the variables' names in the release binaries and find none.
 /// </summary>
@@ -28,6 +29,18 @@ public static class DevelopmentHooks
     /// again, and a planted end-of-session notice is taken as confirmed meanwhile.
     /// </summary>
     public static bool SessionEnding => Read("TOESIG_TEST_SESSION_ENDING") is { } file && File.Exists(file);
+
+    /// <summary>
+    /// Lets the session go on at the last moment, when the test asks: the agent deletes the file that said the session was ending
+    /// just before it exits for the end of the session, as a sign-out cancelled between its exit and the supervisor's question would.
+    /// </summary>
+    public static void SessionGoesOn()
+    {
+        if (Read("TOESIG_TEST_SESSION_GOES_ON") is not null && Read("TOESIG_TEST_SESSION_ENDING") is { } file)
+        {
+            File.Delete(file);
+        }
+    }
 
     public static TimeSpan Wait(TimeSpan normal) =>
         int.TryParse(Read("TOESIG_TEST_WAIT_MS"), out int milliseconds) ? TimeSpan.FromMilliseconds(milliseconds) : normal;
@@ -75,6 +88,10 @@ public static class DevelopmentHooks
     public static bool CrashIn(string program) => false;
 
     public static bool SessionEnding => false;
+
+    public static void SessionGoesOn()
+    {
+    }
 
     public static TimeSpan Wait(TimeSpan normal) => normal;
 

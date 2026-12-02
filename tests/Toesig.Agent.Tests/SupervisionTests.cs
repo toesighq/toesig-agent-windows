@@ -62,26 +62,36 @@ internal static class SupervisionTests
         Driven bug = Drive(_ => throw new FormatException("a fault of the supervisor's own"));
         h.Expect(bug.Thrown is FormatException && bug.Runs == 1, "and a fault of the supervisor's own is not hidden behind a retry");
 
-        h.Section("the session ending: nothing is started while Windows says it is, and the agent is started again if it goes on (ADR-0072 item 6)");
+        h.Section("the session ending: nothing is started while Windows says it is, and the agent is started again once it goes on (ADR-0072 item 6)");
 
         TimeSpan poll = SupervisorPolicy.SessionEndingPoll;
+        TimeSpan ten = TimeSpan.FromSeconds(10);
 
-        // Windows says the session is ending for the first three questions, then that it goes on: a sign-out cancelled.
+        SupervisorDecision ended = SupervisorPolicy.AfterExit(ExitCodes.SessionEnded);
+        h.Expect(ended.Restart && ended.Why.Contains("stopped for the end of the session", StringComparison.Ordinal) && ExitCodes.SessionEnded != ExitCodes.Clean && ExitCodes.SessionEnded != ExitCodes.LockHeld, "the agent's exit for the end of a session has a code of its own, answered by starting it again, never taken for a stop on purpose");
+
+        // Windows says the session is ending at the second and third questions, which come before the restart, then that it goes on.
         int asked = 0;
-        Driven crashWhileEnding = Drive([1, 1, ExitCodes.Clean], sessionEnding: () => ++asked <= 3);
-        h.Expect(crashWhileEnding.Thrown is null && crashWhileEnding.Runs == 3 && crashWhileEnding.Waits.SequenceEqual([poll, poll, poll, TimeSpan.FromSeconds(10)]), "an agent that crashes while the session ends is not started while it does: the supervisor asks Windows again and again, and starts it once the session goes on");
-        h.Expect(crashWhileEnding.Log.Count(line => line.Contains("the session is ending, so the agent is not started while it does", StringComparison.Ordinal)) == 1 && crashWhileEnding.Log.Count(line => line.Contains("the session went on after all", StringComparison.Ordinal)) == 1, "saying why each time");
+        Driven crashWhileEnding = Drive([1, 1, ExitCodes.Clean], sessionEnding: () => ++asked is 2 or 3);
+        h.Expect(crashWhileEnding.Thrown is null && crashWhileEnding.Runs == 3 && crashWhileEnding.Waits.SequenceEqual([ten, poll, poll, ten]), "an agent that crashes while the session ends is not started while it does: the supervisor asks Windows before every start, and starts it once the session goes on");
+        h.Expect(crashWhileEnding.Log.Count(line => line.Contains("the session is ending, so the agent is not started while it does", StringComparison.Ordinal)) == 1 && crashWhileEnding.Log.Count(line => line.Contains("the session went on, so the agent is started", StringComparison.Ordinal)) == 1, "saying why each time");
 
-        int askedClean = 0;
-        Driven cleanWhileEnding = Drive([ExitCodes.Clean, ExitCodes.Clean], sessionEnding: () => ++askedClean <= 1);
-        h.Expect(cleanWhileEnding.Thrown is null && cleanWhileEnding.Runs == 2, "even an agent that stopped cleanly while the session was said to be ending is started again if it goes on, so a notice forged during a sign-out that is then cancelled costs a pause, not the agent");
+        int askedEnded = 0;
+        Driven endedThenWentOn = Drive([ExitCodes.SessionEnded, ExitCodes.Clean], sessionEnding: () => ++askedEnded == 2);
+        h.Expect(endedThenWentOn.Thrown is null && endedThenWentOn.Runs == 2 && endedThenWentOn.Waits.SequenceEqual([ten, poll]), "an agent that stopped for the end of a session is started again once the session goes on, so a notice forged during a sign-out that is then cancelled costs a pause, not the agent");
+
+        Driven raced = Drive([ExitCodes.SessionEnded, ExitCodes.Clean], sessionEnding: () => false);
+        h.Expect(raced.Thrown is null && raced.Runs == 2, "even when the session went on before the supervisor could ask: the exit's own code says what it was, so no moment of a cancelled sign-out stops supervision");
+
+        Driven onPurpose = Drive([ExitCodes.Clean], sessionEnding: () => false);
+        h.Expect(onPurpose.Runs == 1 && onPurpose.Log.Count == 1 && onPurpose.Log[0].Contains("stopped cleanly", StringComparison.Ordinal), "while a clean exit, a stop on purpose, still ends the supervisor");
 
         int polls = (int)(SupervisorPolicy.SessionEndingLongest / poll);
         Driven stuck = Drive([1], sessionEnding: () => true);
-        h.Expect(stuck.Runs >= 2 && stuck.Waits.Take(polls).All(wait => wait == poll) && stuck.Log.Any(line => line.Contains("still says the session is ending after ten minutes", StringComparison.Ordinal)), "and Windows saying the session is ending for ten minutes on end is waited out, the agent then started again");
+        h.Expect(stuck.Runs >= 2 && stuck.Waits.Take(polls).All(wait => wait == poll) && stuck.Log.Any(line => line.Contains("still says the session is ending after ten minutes", StringComparison.Ordinal)), "and Windows saying the session is ending for ten minutes on end is waited out, the agent then started");
 
         Driven goesOn = Drive([1, 1, ExitCodes.Clean], sessionEnding: () => false);
-        h.Expect(goesOn.Runs == 3 && goesOn.Waits.SequenceEqual([TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10)]), "a session that is not ending changes nothing");
+        h.Expect(goesOn.Runs == 3 && goesOn.Waits.SequenceEqual([ten, ten]), "a session that is not ending changes nothing");
 
         using var stopWhileEnding = new CancellationTokenSource();
         int endingRuns = 0;
@@ -99,7 +109,7 @@ internal static class SupervisionTests
             _ => { },
             () => true);
         OperationCanceledException? escapedWhileEnding = Caught(() => endingLoop.RunAsync(stopWhileEnding.Token).GetAwaiter().GetResult());
-        h.Expect(escapedWhileEnding is null && endingRuns == 1, "and a stop request while it waits ends the supervisor quietly");
+        h.Expect(escapedWhileEnding is null && endingRuns == 0, "and a stop request while it waits ends the supervisor quietly, the agent never started into the end of a session");
 
         h.Section("a stop request ends the supervisor, whether it comes during a wait or while the agent runs");
 

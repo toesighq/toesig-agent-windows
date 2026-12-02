@@ -18,7 +18,8 @@ if (attempt.Lock is not { } mutex)
     return ExitCodes.LockHeld;
 }
 
-// The window outlives the lock: on a believed notice it holds Windows back until the agent has ended itself.
+// The window outlives the lock. On a believed notice it holds Windows back until the agent has ended itself below, so it is never
+// disposed on that path; the using is for the early returns (a planted code in a development build).
 using var endOfSession = new EndOfSession("agent", log.Write);
 using (mutex)
 {
@@ -48,7 +49,9 @@ using (mutex)
     }
 }
 
-// Ended here, the lock released, while Windows is still held back by the window: so the agent ends with code 0 before Windows can
-// end it, and the supervisor, which asks Windows after any exit, starts nothing while the session ends.
-Environment.Exit(ExitCodes.Clean);
-return ExitCodes.Clean;
+// Ended here, the lock released, while Windows is still held back by the window, so before Windows can end it, and with the code that
+// says why: the supervisor, which asks Windows before every start, starts nothing while the session ends and starts the agent again
+// if it goes on.
+DevelopmentHooks.SessionGoesOn();
+Environment.Exit(ExitCodes.SessionEnded);
+return ExitCodes.SessionEnded;

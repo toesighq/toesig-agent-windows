@@ -14,6 +14,13 @@ public static class ExitCodes
     /// takes the name first stop the agent with nothing logged. 75 is sysexits' "try again later".
     /// </summary>
     public const int LockHeld = 75;
+
+    /// <summary>
+    /// The agent stopped for the end of the session, on Windows' notice, confirmed (ADR-0072 item 6). A code of its own, never 0, so
+    /// the supervisor starts it again once the session goes on: a sign-out cancelled at any moment, even between this exit and the
+    /// supervisor's question to Windows, costs a pause and not the agent. Chosen beside the lock-held code.
+    /// </summary>
+    public const int SessionEnded = 76;
 }
 
 /// <summary>The names of the two session-local locks: one agent and one supervisor per user session (ADR-0072 item 4).</summary>
@@ -50,14 +57,15 @@ public static class SupervisorPolicy
 
     public const string WhileEnding = "the session is ending, so the agent is not started while it does";
 
-    public const string WentOn = "the session went on after all, so the agent is started again";
+    public const string WentOn = "the session went on, so the agent is started";
 
-    public const string StillEnding = "Windows still says the session is ending after ten minutes, so the agent is started again";
+    public const string StillEnding = "Windows still says the session is ending after ten minutes, so the agent is started";
 
     public static SupervisorDecision AfterExit(int exitCode) => exitCode switch
     {
         ExitCodes.Clean => new SupervisorDecision(false, TimeSpan.Zero, "the agent stopped cleanly, so it is not started again"),
         ExitCodes.LockHeld => new SupervisorDecision(true, LockRetryDelay, "another agent holds this session's lock; trying again in a minute"),
+        ExitCodes.SessionEnded => new SupervisorDecision(true, RestartDelay, "the agent stopped for the end of the session, so it is started again once the session goes on"),
         _ => new SupervisorDecision(true, RestartDelay, $"the agent exited with code {exitCode}; starting it again in ten seconds"),
     };
 
@@ -114,25 +122,9 @@ public sealed class SupervisorLoop(Func<CancellationToken, Task<int>> runAgent, 
     {
         while (!stop.IsCancellationRequested)
         {
-            SupervisorDecision decision;
-            try
-            {
-                decision = SupervisorPolicy.AfterExit(await runAgent(stop).ConfigureAwait(false));
-            }
-            catch (AgentNotStartedException failure)
-            {
-                // Windows would not start it: tried again later, never the end of the supervisor. Any other fault is the
-                // supervisor's own, and is not hidden behind a retry.
-                decision = SupervisorPolicy.AfterStartFailure(failure);
-            }
-            catch (OperationCanceledException) when (stop.IsCancellationRequested)
-            {
-                return;
-            }
-
-            // After any exit, Windows is asked whether the session is ending. While it says so, nothing is started; it is asked again
-            // until the session goes on (a sign-out cancelled, perhaps after a program ended the agent or forged a notice it believed)
-            // or ends (which ends the supervisor too), and then the agent is started again, whatever its exit was.
+            // Before every start, Windows is asked whether the session is ending. While it says so, nothing is started; it is asked
+            // again until the session goes on (a sign-out cancelled, perhaps after a program ended the agent or forged a notice it
+            // believed) or ends, which ends the supervisor too. Ten minutes at most.
             if (sessionEnding is not null && sessionEnding())
             {
                 log(SupervisorPolicy.WhileEnding);
@@ -152,7 +144,22 @@ public sealed class SupervisorLoop(Func<CancellationToken, Task<int>> runAgent, 
                 }
 
                 log(wentOn ? SupervisorPolicy.WentOn : SupervisorPolicy.StillEnding);
-                continue;
+            }
+
+            SupervisorDecision decision;
+            try
+            {
+                decision = SupervisorPolicy.AfterExit(await runAgent(stop).ConfigureAwait(false));
+            }
+            catch (AgentNotStartedException failure)
+            {
+                // Windows would not start it: tried again later, never the end of the supervisor. Any other fault is the
+                // supervisor's own, and is not hidden behind a retry.
+                decision = SupervisorPolicy.AfterStartFailure(failure);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+                return;
             }
 
             log(decision.Why);

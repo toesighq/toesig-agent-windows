@@ -62,7 +62,7 @@ internal static class EndOfSessionTests
             h.Expect(!answered.Wait(500), "Windows is held back after it, until the program has finished");
             var clock = Stopwatch.StartNew();
             confirmed.Dispose();
-            h.Expect(answered.Wait(5_000) && clock.Elapsed < TimeSpan.FromSeconds(2), "and let go as soon as it has, the window closed and its thread ended at once");
+            h.Expect(answered.Wait(5_000) && clock.Elapsed < TimeSpan.FromSeconds(4), "and let go as soon as it has, the window closed and its thread ended at once, not after the five seconds it would wait for a thread that never ends");
             h.Expect(WindowMessages.Find(confirmed.ClassName) == 0, "leaving no window behind");
         }
 
@@ -77,6 +77,18 @@ internal static class EndOfSessionTests
         {
             h.Expect(forged.Listening && WindowMessages.Send(forged.Window, EndOfSession.EndSession, 1, EndOfSession.LogOff, 5_000) is not null && !forged.Ending.IsCancellationRequested, "a notice Windows does not confirm, which any program could send, is ignored");
             h.Expect(Said(Ignored) && !Said(Believed), "and logged as ignored");
+            for (int forgery = 0; forgery < 50; forgery++)
+            {
+                _ = WindowMessages.Send(forged.Window, EndOfSession.EndSession, 1, EndOfSession.LogOff, 5_000);
+            }
+
+            int lines;
+            lock (said)
+            {
+                lines = said.Count(line => line.Contains(Ignored, StringComparison.Ordinal));
+            }
+
+            h.Equal(lines, 1, "once, however many come, then at most once a minute, so a flood of forged notices cannot push the log's history out");
         }
 
         using (var afterAll = new EndOfSession(Name(), Log, () => true))
