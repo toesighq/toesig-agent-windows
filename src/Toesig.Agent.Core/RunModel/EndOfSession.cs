@@ -37,7 +37,7 @@ public sealed class EndOfSession : IDisposable
     private readonly Thread _thread;
     private nint _window;
     private volatile bool _closing;
-    private DateTime _lastIgnored = DateTime.MinValue;
+    private long _lastIgnored = long.MinValue / 2;
     private int _ignoredSince;
 
     /// <param name="longestHold">How long a believed notice may hold Windows back: four seconds unless a test says otherwise.</param>
@@ -90,6 +90,12 @@ public sealed class EndOfSession : IDisposable
 
         if (ended)
         {
+            // What the once-a-minute line had not yet said is said now, so a flood that ends is still counted in the log.
+            if (_ignoredSince > 0)
+            {
+                _log($"{_ignoredSince} more notices that the session is ending, which Windows did not confirm, were ignored");
+            }
+
             _ending.Dispose();
             _finished.Dispose();
         }
@@ -184,8 +190,8 @@ public sealed class EndOfSession : IDisposable
             {
                 // The first notice Windows does not confirm is logged, then at most one line a minute saying how many more came, so a
                 // flood of forged ones cannot push the log's history out.
-                DateTime now = DateTime.UtcNow;
-                if (now - _lastIgnored >= TimeSpan.FromMinutes(1))
+                long now = Environment.TickCount64;
+                if (now - _lastIgnored >= 60_000)
                 {
                     _log(_ignoredSince == 0
                         ? "a notice that the session is ending arrived while Windows says it is not, so it is ignored"

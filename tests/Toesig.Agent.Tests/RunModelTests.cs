@@ -417,7 +417,7 @@ internal static class RunModelTests
             File.WriteAllText(endingFile, "");
             _ = WindowMessages.Send(racedWindow, EndOfSession.EndSession, 1, EndOfSession.LogOff, 10_000);
             bool racedBack = WaitFor(() => Occurrences(Shared(Path.Combine(racedLogs, "agent.log")), "started, version") == 2, TimeSpan.FromSeconds(15));
-            h.Expect(racedWindow != 0 && racedBack && !File.Exists(endingFile) && Shared(Path.Combine(racedLogs, "supervisor.log")).Contains("stopped for the end of the session", StringComparison.Ordinal), "a sign-out cancelled between the agent's exit and the supervisor's question still gets the agent back: its exit says it stopped for the end of a session, never on purpose");
+            h.Expect(racedWindow != 0 && racedBack && !File.Exists(endingFile) && Shared(Path.Combine(racedLogs, "supervisor.log")).Contains("the agent stopped for the end of the session, so it is started again once the session goes on", StringComparison.Ordinal), "a sign-out cancelled between the agent's exit and the supervisor's question still gets the agent back: its exit says it stopped for the end of a session, never on purpose");
             Ended(chiefRaced, 0);
 
             // An agent that crashes while the session is ending: not started while it does, and started again once it goes on, its next

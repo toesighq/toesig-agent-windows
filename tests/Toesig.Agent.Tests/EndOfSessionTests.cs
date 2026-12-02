@@ -91,6 +91,8 @@ internal static class EndOfSessionTests
             h.Equal(lines, 1, "once, however many come, then at most once a minute, so a flood of forged notices cannot push the log's history out");
         }
 
+        h.Expect(Said("50 more notices that the session is ending, which Windows did not confirm, were ignored"), "and the ones not yet counted are counted when the window closes, so a flood that ends is still in the log");
+
         using (var afterAll = new EndOfSession(Name(), Log, () => true))
         {
             h.Expect(afterAll.Listening && WindowMessages.Send(afterAll.Window, EndOfSession.EndSession, 0, 0, 5_000) is not null && !afterAll.Ending.IsCancellationRequested, "a notice that the session is not ending after all changes nothing");
