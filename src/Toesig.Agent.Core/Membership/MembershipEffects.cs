@@ -1,0 +1,311 @@
+using System.Text.Json;
+using Toesig.Agent.Core.Capture;
+using Toesig.Agent.Core.Connection;
+using Toesig.Agent.Core.Surfaces;
+
+namespace Toesig.Agent.Core.Membership;
+
+/// <summary>An effect that was not applied, and why, in at most the schema's 200 characters.</summary>
+public sealed record FailedEffect(string Effect, string Detail);
+
+/// <summary>What became of a list of effects: those applied, and those that were not with their reasons.</summary>
+public sealed record EffectOutcome(IReadOnlyList<string> Applied, IReadOnlyList<FailedEffect> Failed);
+
+/// <summary>What starts and stops capture for the effects (the capture service in the running agent).</summary>
+public interface ICaptureControl
+{
+    /// <summary>Whether capture runs, or frames captured before a stop are still being written.</summary>
+    bool IsCapturing { get; }
+
+    /// <summary>Starts capture for <paramref name="held"/> in <paramref name="scope"/>; false when it did not start.</summary>
+    bool StartCapture(HeldMembership held, CaptureScope scope);
+
+    /// <summary>Stops capture and drops every frame not yet handed over, waiting a little for those that were; harmless when nothing runs.</summary>
+    void StopCapture();
+}
+
+/// <summary>What an admission names for its effects to act on.</summary>
+public sealed record Admission(Guid Membership, CaptureScope Scope, string? RoomName, string? Watchers);
+
+/// <summary>
+/// The effects of an admission and a release (ADR-0015, ADR-0033), as the macOS agent applies them: each named is applied and reported, and
+/// one this build cannot truly apply is reported failed with its reason, never acknowledged. Rules that hold whatever the relay sends
+/// (CLAUDE.md section 8): capture never starts unless the indicator is on the student's screen, as Windows reports it, naming this
+/// membership's room; the indicator is never cleared while capture runs or its frames are still being written, so capture stops first; a
+/// release can only stop, clear and lift, and the membership it names is never held again; a second membership is never captured while
+/// one is held. Stopping capture is never gated, and a release ends the membership whatever the stop says. Any failure of a part is
+/// reported as that effect failed, so an acknowledgement always goes. Not thread-safe: the relay's receive loop calls it.
+/// </summary>
+public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureControl capture)
+{
+    public const string IndicatorShow = "INDICATOR_SHOW";
+    public const string CaptureStart = "CAPTURE_START";
+    public const string PolicyApply = "POLICY_APPLY";
+    public const string PolicyLift = "POLICY_LIFT";
+    public const string CaptureStop = "CAPTURE_STOP";
+    public const string IndicatorClear = "INDICATOR_CLEAR";
+
+    private const int DetailLength = 200;
+
+    private static readonly string[] _admissionEffects = [IndicatorShow, CaptureStart, PolicyApply];
+    private static readonly string[] _releaseEffects = [CaptureStop, IndicatorClear, PolicyLift];
+
+    private readonly IIndicatorSurface _indicator = indicator;
+    private readonly ICaptureControl _capture = capture;
+    private readonly HashSet<Guid> _released = [];
+    private Guid? _indicatorFor;
+
+    /// <summary>The membership capture runs under, while it does.</summary>
+    public HeldMembership? Held { get; private set; }
+
+    /// <summary>Applies an admission's effects for the membership it names.</summary>
+    public EffectOutcome ApplyAdmission(Admission admission, IEnumerable<string> effects)
+    {
+        ArgumentNullException.ThrowIfNull(admission);
+        ArgumentNullException.ThrowIfNull(effects);
+        return Apply([.. effects], _admissionEffects, "an admission", effect => effect switch
+        {
+            IndicatorShow => Show(admission),
+            CaptureStart => Start(admission),
+            PolicyApply => "restrictions are not implemented in this agent build yet",
+            _ => null,
+        });
+    }
+
+    /// <summary>Applies a release's effects for the membership it names, which is never held again, capture's stop before the indicator's clear.</summary>
+    public EffectOutcome ApplyRelease(Guid membership, IEnumerable<string> effects)
+    {
+        ArgumentNullException.ThrowIfNull(effects);
+        _released.Add(membership);
+        if (Held is { } held && held.Id == membership)
+        {
+            held.Release();
+        }
+
+        List<string> named = [.. effects];
+        int stop = named.IndexOf(CaptureStop), clear = named.IndexOf(IndicatorClear);
+        if (stop > clear && clear >= 0)
+        {
+            named.RemoveAt(stop);
+            named.Insert(clear, CaptureStop);
+        }
+
+        return Apply(named, _releaseEffects, "a release", effect => effect switch
+        {
+            CaptureStop => Stop(membership),
+            IndicatorClear => Clear(membership),
+
+            // This build applies no policy, so none is in force: lifting it is already true, and a release is never held back by an
+            // effect that is already true (ADR-0015). It must change when restrictions arrive, and its test says so.
+            PolicyLift => null,
+            _ => null,
+        });
+    }
+
+    private static string Truncated(string text) => text.Length > DetailLength ? text[..DetailLength] : text;
+
+    private static EffectOutcome Apply(List<string> named, string[] allowed, string what, Func<string, string?> apply)
+    {
+        var applied = new List<string>();
+        var failed = new List<FailedEffect>();
+        foreach (string effect in named)
+        {
+            string? problem;
+            if (!allowed.Contains(effect))
+            {
+                problem = _admissionEffects.Contains(effect) || _releaseEffects.Contains(effect)
+                    ? $"{effect} is not part of {what}"
+                    : $"this agent build does not know {(effect.Length > 40 ? effect[..40] : effect)}";
+            }
+            else
+            {
+                try
+                {
+                    problem = apply(effect);
+                }
+#pragma warning disable CA1031 // A part that fails in a way nobody foresaw is that effect failed, by its kind, and the acknowledgement still goes.
+                catch (Exception failure)
+#pragma warning restore CA1031
+                {
+                    problem = $"{effect} failed: {failure.GetType().Name}";
+                }
+            }
+
+            if (problem is null)
+            {
+                applied.Add(effect);
+            }
+            else
+            {
+                failed.Add(new FailedEffect(effect, Truncated(problem)));
+            }
+        }
+
+        return new EffectOutcome(applied, failed);
+    }
+
+    private string? Show(Admission admission)
+    {
+        // The indicator never names another room while a membership is captured: that one must be released first.
+        if (Held is { IsActive: true } current && current.Id != admission.Membership)
+        {
+            return "another membership is still held; the indicator keeps naming its room until it is released";
+        }
+
+        if (_released.Contains(admission.Membership))
+        {
+            return "this membership has been released";
+        }
+
+        try
+        {
+            _indicator.Show(IndicatorContent.Unbranded(admission.RoomName, admission.Watchers));
+            _indicatorFor = admission.Membership;
+            return null;
+        }
+        catch (IndicatorException problem)
+        {
+            // No capture without the indicator: if it could not be shown again for the membership being captured, capture stops.
+            _indicatorFor = null;
+            if (Held is { } held && held.Id == admission.Membership)
+            {
+                held.Release();
+                Held = null;
+                _capture.StopCapture();
+            }
+
+            return problem.Message;
+        }
+    }
+
+    private string? Start(Admission admission)
+    {
+        if (_released.Contains(admission.Membership))
+        {
+            return "this membership has been released, so it is never captured again";
+        }
+
+        if (Held is { IsActive: true } current && current.Id != admission.Membership)
+        {
+            return "another membership is still held; it must be released first";
+        }
+
+        // No monitoring without the indicator (CLAUDE.md section 8): asked of the screen, and naming this membership's room.
+        if (_indicatorFor != admission.Membership)
+        {
+            return "the indicator on the screen does not name this room, so capture did not start";
+        }
+
+        if (!_indicator.IsShowing)
+        {
+            return "the indicator is not on the student's screen, so capture did not start";
+        }
+
+        if (Held is { IsActive: true } same && same.Id == admission.Membership && _capture.IsCapturing)
+        {
+            return null;
+        }
+
+        var held = new HeldMembership(admission.Membership);
+        if (!_capture.StartCapture(held, admission.Scope))
+        {
+            held.Release();
+            return "capture could not start on this computer";
+        }
+
+        Held = held;
+        return null;
+    }
+
+    private string? Stop(Guid membership)
+    {
+        // A release naming a membership other than the one captured: its capture is already stopped, and the one held is not touched.
+        if (Held is { IsActive: true } other && other.Id != membership)
+        {
+            return null;
+        }
+
+        // Never gated: refusing to stop strands a family's screen. The membership was ended above whatever this says.
+        Held = null;
+
+        _capture.StopCapture();
+        return _capture.IsCapturing ? "capture or its frames were still going after the stop" : null;
+    }
+
+    private string? Clear(Guid membership)
+    {
+        // A release naming another membership than the one the indicator names: that membership's indicator is already gone.
+        if (_indicatorFor is { } shown && shown != membership)
+        {
+            return null;
+        }
+
+        if (_capture.IsCapturing)
+        {
+            return "capture is still running, so the indicator stays on the screen";
+        }
+
+        try
+        {
+            _indicator.Clear();
+            _indicatorFor = null;
+            return null;
+        }
+        catch (IndicatorException problem)
+        {
+            return problem.Message;
+        }
+    }
+}
+
+/// <summary>The acknowledgements of an admission and a release, each checked against the schema copy before it is sent.</summary>
+public static class MembershipAcks
+{
+    private static readonly string[] _known =
+        [MembershipEffects.IndicatorShow, MembershipEffects.CaptureStart, MembershipEffects.PolicyApply, MembershipEffects.PolicyLift, MembershipEffects.CaptureStop, MembershipEffects.IndicatorClear];
+
+    public static byte[] Admit(Guid tenant, Guid device, Guid membership, EffectOutcome outcome) => Build("admitAck", tenant, device, membership, outcome);
+
+    public static byte[] Release(Guid tenant, Guid device, Guid membership, EffectOutcome outcome) => Build("releaseAck", tenant, device, membership, outcome);
+
+    public static string? AdmitProblem(ReadOnlyMemory<byte> ack) => Outbound.Problem(ack, "AdmitAck");
+
+    public static string? ReleaseProblem(ReadOnlyMemory<byte> ack) => Outbound.Problem(ack, "ReleaseAck");
+
+    // Only the schema's effect names can be acknowledged; one the relay invented (which the schema copy refuses inbound) is left out
+    // rather than make the acknowledgement fail to send.
+    private static byte[] Build(string type, Guid tenant, Guid device, Guid membership, EffectOutcome outcome)
+    {
+        ArgumentNullException.ThrowIfNull(outcome);
+        using var body = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(body))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("type", type);
+            writer.WriteString("tenantId", tenant.ToString("D"));
+            writer.WriteString("deviceId", device.ToString("D"));
+            writer.WriteString("protocolVersion", ProtocolVersion.Current);
+            writer.WriteString("membershipId", membership.ToString("D"));
+            writer.WriteStartArray("applied");
+            foreach (string effect in outcome.Applied.Where(_known.Contains))
+            {
+                writer.WriteStringValue(effect);
+            }
+
+            writer.WriteEndArray();
+            writer.WriteStartArray("failed");
+            foreach (FailedEffect failure in outcome.Failed.Where(f => _known.Contains(f.Effect)))
+            {
+                writer.WriteStartObject();
+                writer.WriteString("effect", failure.Effect);
+                writer.WriteString("detail", failure.Detail);
+                writer.WriteEndObject();
+            }
+
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+        }
+
+        return body.ToArray();
+    }
+}

@@ -34,8 +34,9 @@ internal enum FrameAction
 /// only that copy is read back, and it is scaled here to the send width; nothing full-size is read, kept or sent. A picture is kept for
 /// its display and width and handed back only while Windows reports no change. Any failure forgets every picture and copy kept for that
 /// display, and a lost graphics card closes everything opened on it. A study room's masking is W35-S5-AC6's: until it exists, a study room
-/// is a gap, never the desktop (ADR-0020). A rotated display is refused rather than sent on its side. Not thread-safe: the loop's one
-/// thread calls it.
+/// is a gap, never the desktop (ADR-0020). A rotated display is refused rather than sent on its side. Not thread-safe: the capture
+/// service serialises every call with its lock (DXGI's objects may be used from any thread, one at a time), and pictures are encoded
+/// only on the capture thread, which keeps Windows Imaging Component's factory there.
 /// </summary>
 /// <remarks>
 /// <see cref="Discard"/> lists the displays again and forgets every kept picture. It keeps a display's open duplication and the last
