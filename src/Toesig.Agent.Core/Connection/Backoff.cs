@@ -9,8 +9,9 @@ namespace Toesig.Agent.Core.Connection;
 /// </summary>
 public sealed class Backoff
 {
-    // A power of two past this is far beyond any cap, and computing it is how arithmetic overflows after a day of retrying.
-    private const int MaximumExponent = 32;
+    // A power of two past this is far beyond any cap, and computing it is how arithmetic overflows after a day of retrying; the link's
+    // attempt count stops here too, since no further count changes a delay.
+    internal const int MaximumExponent = 32;
 
     private readonly Func<double> _random;
 

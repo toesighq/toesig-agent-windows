@@ -201,7 +201,7 @@ internal sealed class TestAuthority : IDisposable
 /// <summary>A request as the test server read it.</summary>
 internal sealed record ServedRequest(string Method, string Path, IReadOnlyDictionary<string, string> Headers, byte[] Body);
 
-/// <summary>An answer for the test server to give.</summary>
+/// <summary>An answer for the test server to give; a status of nought is no answer at all, the connection held until the server's limit.</summary>
 internal sealed record ServedAnswer(int Status, string Body = "", string? Location = null);
 
 /// <summary>
@@ -340,6 +340,12 @@ internal sealed class TestHttpsServer : IDisposable
                 }
 
                 ServedAnswer answer = _answer(request);
+                if (answer.Status == 0)
+                {
+                    // Held, as a proxy that completed the handshake and then went quiet would hold it, until the limit ends it.
+                    await Task.Delay(Timeout.InfiniteTimeSpan, limit.Token).ConfigureAwait(false);
+                }
+
                 byte[] body = Encoding.UTF8.GetBytes(answer.Body);
                 var head = new StringBuilder();
                 head.Append(System.Globalization.CultureInfo.InvariantCulture, $"HTTP/1.1 {answer.Status} Answer\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n");

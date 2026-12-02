@@ -20,10 +20,10 @@ internal sealed class TestRelay : IDisposable
     private (int? Status, string? Reason)? _closed;
 
     /// <param name="answer">Given each message the agent sends, the text the relay sends back, or null for none.</param>
-    /// <param name="closeAfterHello">Whether the relay closes each connection (1000) as soon as the agent's hello arrives.</param>
+    /// <param name="closeAfter">Given each message the agent sends, whether the relay closes the connection (1000) once it has answered it.</param>
     /// <param name="holdAfterClose">Whether the relay, once it has read the agent's close, never answers it and holds the connection
     /// open for twenty seconds, as a relay that has gone would.</param>
-    public TestRelay(TestAuthority authority, string? greeting, Func<string, string?>? answer = null, bool closeAfterHello = false, bool holdAfterClose = false)
+    public TestRelay(TestAuthority authority, string? greeting, Func<string, string?>? answer = null, Func<string, bool>? closeAfter = null, bool holdAfterClose = false)
     {
         _server = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: async (socket, _) =>
         {
@@ -34,16 +34,17 @@ internal sealed class TestRelay : IDisposable
 
             while (await Receive(socket, TimeSpan.FromSeconds(60)) is { } text)
             {
-                _heard.Add(text);
-                if (closeAfterHello && text.Contains("\"type\":\"hello\"", StringComparison.Ordinal))
-                {
-                    await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "goodbye", CancellationToken.None);
-                    return;
-                }
-
+                // Answered before it is handed to the test, so a test that has seen a message knows its answer is on its way.
                 if (answer?.Invoke(text) is { } reply)
                 {
                     await Send(socket, reply);
+                }
+
+                _heard.Add(text);
+                if (closeAfter?.Invoke(text) == true)
+                {
+                    await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "goodbye", CancellationToken.None);
+                    return;
                 }
             }
 

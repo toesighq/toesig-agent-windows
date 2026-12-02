@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Toesig.Agent.Core.Protocol;
 
 namespace Toesig.Agent.Core.Connection;
 
@@ -32,24 +31,4 @@ public static class AgentHeartbeat
 
     /// <summary>Why a beat does not meet the schema copy, or null when it does.</summary>
     public static string? Problem(ReadOnlyMemory<byte> beat) => Outbound.Problem(beat, "Heartbeat");
-}
-
-/// <summary>The check each message the agent builds passes before it is sent: the schema copy's, as the relay's messages pass it.</summary>
-internal static class Outbound
-{
-    /// <summary>Why <paramref name="message"/> does not meet the schema copy's <paramref name="schema"/>, or null when it does.</summary>
-    public static string? Problem(ReadOnlyMemory<byte> message, string schema)
-    {
-        try
-        {
-            using JsonDocument document = JsonDocument.Parse(message);
-            return ProtocolSchema.Embedded.Messages.TryGetValue(schema, out SchemaNode? node)
-                ? node.Validate(document.RootElement)?.ToString()
-                : $"the schema copy has no {schema}";
-        }
-        catch (JsonException)
-        {
-            return "it is not JSON";
-        }
-    }
 }

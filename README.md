@@ -51,11 +51,13 @@ server and relay, the relay greets first and the agent answers with a hello the 
 message before it passes.
 
 Once it has answered the greeting, the agent sends a heartbeat at the cadence the relay names, held between five seconds and
-a minute, each one checked against the same file. A relay that does not greet a connection within thirty seconds, or says
-nothing at all for its grace period, is sent a close and given up on. After any ending but a stop, the agent tries again
-after a random delay that doubles with each failure, up to a minute, and starts again from a second once a relay has greeted
-it, so computers that lost their connection together do not all come back at once. Picking up a room's membership after a
-reconnect comes with the membership itself.
+a minute, each one checked against the same file. A relay that does not answer the connection within thirty seconds, or then
+greet it within thirty more, is given up on, and so is one that acknowledges none of the agent's beats for its grace period,
+held between two beats and five minutes: only the relay's acknowledgement of a beat shows the agent is being counted present.
+After any ending but a stop, the agent tries again after a random delay that doubles with each failure, up to a minute, and
+starts again from a second once a relay has acknowledged a beat, so computers that lost their connection together do not all
+come back at once, and a relay that greets and closes at once is not tried again and again without pause. Picking up a room's
+membership after a reconnect comes with the membership itself.
 
 ## How it runs
 

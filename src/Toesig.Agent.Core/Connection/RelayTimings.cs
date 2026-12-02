@@ -10,6 +10,9 @@ namespace Toesig.Agent.Core.Connection;
 /// </summary>
 internal sealed record RelayTimings(TimeSpan Beat, TimeSpan Silence, double AskedBeat, double AskedGrace)
 {
+    /// <summary>How long a relay has to answer the upgrade, from the start of the connection (ADR-0080 decision 3).</summary>
+    public static readonly TimeSpan UpgradeDeadline = TimeSpan.FromSeconds(30);
+
     /// <summary>How long a relay has to greet a connection after the upgrade (ADR-0080 decision 3).</summary>
     public static readonly TimeSpan GreetingDeadline = TimeSpan.FromSeconds(30);
 

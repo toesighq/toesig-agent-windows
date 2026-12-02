@@ -39,7 +39,7 @@ public enum RelayEnd
     /// <summary>The relay answered the upgrade with another status, its credential check or its rate limit among them.</summary>
     Refused,
 
-    /// <summary>The relay could not be reached, or the connection broke.</summary>
+    /// <summary>The relay could not be reached, did not answer the upgrade in time, or the connection broke.</summary>
     Unreachable,
 
     /// <summary>The relay closed the connection, with the status and reason it gave.</summary>
@@ -54,27 +54,31 @@ public enum RelayEnd
     /// <summary>The relay did not greet the connection in time, so the agent sent it a close (ADR-0080 decision 3).</summary>
     NotGreeted,
 
-    /// <summary>Nothing came from the relay for the silence limit, so the agent took the connection as dead and sent a close (decision 4).</summary>
+    /// <summary>The relay acknowledged no beat for the silence limit, so the agent took the connection as dead and sent a close (decision 4).</summary>
     Silent,
 }
 
 /// <summary>How a connection to the relay ended: why, with the relay's close status and reason, or the status it answered the upgrade with.</summary>
 public sealed record RelayResult(RelayEnd End, int? CloseStatus = null, string? CloseReason = null, int? UpgradeStatus = null)
 {
-    /// <summary>Whether the relay greeted the connection and the agent answered it, which resets the link's attempt count (ADR-0080 decision 5).</summary>
+    /// <summary>Whether the relay greeted the connection and the agent answered it.</summary>
     public bool Greeted { get; init; }
+
+    /// <summary>Whether the relay acknowledged a beat the connection sent, which resets the link's attempt count (ADR-0080 decision 5).</summary>
+    public bool Answered { get; init; }
 }
 
 /// <summary>
 /// The connection to the relay (W35-S2-AC1, ADR-0079 decision 8, with its beat and deadlines from ADR-0080). No connection is opened
 /// without a credential the store gives for this configuration, so a repointed configuration sends nothing (W35-S3-AC5). With one, the
-/// relay's address is opened through the agent's one handler (decision 1), the credential as a bearer token. The relay greets first;
-/// the agent answers with its hello, checked against the schema copy before it is sent, and a second greeting on one connection is
-/// ignored. Then it beats at the relay's cadence, held within bounds, the first beat an interval after the hello (W35-S4-AC1). Every
-/// message is checked against the schema copy before anything acts on it (ADR-0077); those that pass, after the greeting, go to
-/// <see cref="Received"/>, and a handler that fails is logged and the connection goes on. A relay that does not greet within thirty
-/// seconds, or sends nothing for the silence limit, is sent a close and the run ends. One run at a time; each starts afresh. Stopping
-/// sends the relay a close. Running it again after an ending is the link's (<see cref="RelayLink"/>).
+/// relay's address is opened through the agent's one handler (decision 1), the credential as a bearer token, and the upgrade must be
+/// answered within thirty seconds. The relay greets first; the agent answers with its hello, checked against the schema copy before it
+/// is sent, and a second greeting on one connection is ignored. Then it beats at the relay's cadence, held within bounds, the first
+/// beat an interval after the hello (W35-S4-AC1). Every message is checked against the schema copy before anything acts on it
+/// (ADR-0077); those that pass, after the greeting, go to <see cref="Received"/>, and a handler that fails is logged and the connection
+/// goes on. A relay that does not greet within thirty seconds, or acknowledges no beat for the silence limit, is sent a close and the
+/// run ends. One run at a time; each starts afresh. Stopping sends the relay a close. Running it again after an ending is the link's
+/// (<see cref="RelayLink"/>).
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class RelayConnection
@@ -93,13 +97,18 @@ public sealed class RelayConnection
     private volatile bool _greeted;
     private volatile object? _greeting;
 
-    // The run's timings, once greeted, and when it last heard anything from the relay, on the time provider's clock.
+    // The run's timings, once greeted; when the relay last acknowledged a beat (the greeting until the first), on the time provider's
+    // clock; whether it has acknowledged one; and the sequence of the last beat put on the wire, which an acknowledgement must not pass.
     private volatile RelayTimings? _timings;
-    private long _lastHeard;
+    private long _lastAnswered;
+    private volatile bool _answered;
+    private long _lastSent;
 
-    // Why the run gave the relay up, once it has (ADR-0080 decisions 3 and 4); the run's beat, once it beats; and whether a beat of
-    // the agent's own that failed the schema has been said on this run.
+    // Why the run gave the relay up, once it has (ADR-0080 decisions 3 and 4); what wakes the watch when the greeting comes, so the
+    // silence limit takes over at once; the run's beat, once it beats; and whether a beat of the agent's own that failed the schema has
+    // been said on this run.
     private volatile object? _gaveUp;
+    private CancellationTokenSource? _greetedWake;
     private Task? _beating;
     private bool _beatSaid;
 
@@ -185,6 +194,8 @@ public sealed class RelayConnection
         _greeted = false;
         _greeting = null;
         _timings = null;
+        _answered = false;
+        Volatile.Write(ref _lastSent, 0);
         _gaveUp = null;
         _beating = null;
         _beatSaid = false;
@@ -209,7 +220,7 @@ public sealed class RelayConnection
             // One send at a time, as the socket allows: the hello, the beats and a close.
             using var sending = new SemaphoreSlim(1, 1);
             RelayResult result = await ReadAsync(socket, device, sending, cancel).ConfigureAwait(false);
-            return result with { Greeted = _greeted };
+            return result with { Greeted = _greeted, Answered = _answered };
         }
         finally
         {
@@ -237,14 +248,23 @@ public sealed class RelayConnection
 
     private async Task<RelayResult?> ConnectAsync(ClientWebSocket socket, HttpMessageInvoker invoker, CancellationToken cancel)
     {
+        // The upgrade must be answered in time too: a proxy that completes the handshake and then says nothing would otherwise hold the
+        // run, and the link, for ever (ADR-0080 decision 3). Disposed as soon as the upgrade is done, so it times nothing after it.
+        using var upgrade = new CancellationTokenSource(RelayTimings.UpgradeDeadline, _time);
+        using var either = CancellationTokenSource.CreateLinkedTokenSource(cancel, upgrade.Token);
         try
         {
-            await socket.ConnectAsync(_where.Relay, invoker, cancel).ConfigureAwait(false);
+            await socket.ConnectAsync(_where.Relay, invoker, either.Token).ConfigureAwait(false);
             return null;
         }
-        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        catch (Exception error) when (cancel.IsCancellationRequested && error is OperationCanceledException or WebSocketException or HttpRequestException)
         {
             return new RelayResult(RelayEnd.Stopped);
+        }
+        catch (Exception error) when (upgrade.IsCancellationRequested && error is OperationCanceledException or WebSocketException or HttpRequestException)
+        {
+            _log?.Invoke($"the relay did not answer the connection within {Number(RelayTimings.UpgradeDeadline.TotalSeconds)} s");
+            return new RelayResult(RelayEnd.Unreachable);
         }
         catch (Exception error) when (error is WebSocketException or HttpRequestException or InvalidOperationException)
         {
@@ -279,15 +299,17 @@ public sealed class RelayConnection
         using var abandon = new CancellationTokenSource();
         // Ends the run's watch and its beat when the run ends, however it ends.
         using var ending = new CancellationTokenSource();
+        using var greetedWake = new CancellationTokenSource();
+        _greetedWake = greetedWake;
+        Task? stopClose = null;
         using CancellationTokenRegistration stopping = cancel.Register(() =>
         {
-            _ = CloseAsync(socket, sending, WebSocketCloseStatus.NormalClosure, "stopped");
+            stopClose = CloseAsync(socket, sending, WebSocketCloseStatus.NormalClosure, "stopped");
             abandon.CancelAfter(_closeWait);
         });
 
         long upgraded = _time.GetTimestamp();
-        Volatile.Write(ref _lastHeard, upgraded);
-        Task watching = WatchAsync(socket, sending, abandon, upgraded, ending.Token);
+        Task watching = WatchAsync(socket, sending, abandon, upgraded, greetedWake.Token, ending.Token);
         byte[] chunk = new byte[16 * 1024];
         try
         {
@@ -295,13 +317,23 @@ public sealed class RelayConnection
         }
         finally
         {
+            // No stop's close starts after this, and one under way has started; then nothing the run started may wait on the socket any
+            // longer, so the run's end can never be held by a send stuck on a peer that has stopped reading.
+            await stopping.DisposeAsync().ConfigureAwait(false);
             await ending.CancelAsync().ConfigureAwait(false);
+            await abandon.CancelAsync().ConfigureAwait(false);
             await watching.ConfigureAwait(false);
             if (_beating is { } beating)
             {
                 await beating.ConfigureAwait(false);
             }
 
+            if (stopClose is not null)
+            {
+                await stopClose.ConfigureAwait(false);
+            }
+
+            _greetedWake = null;
             Summarise();
         }
     }
@@ -324,8 +356,6 @@ public sealed class RelayConnection
                 do
                 {
                     received = await socket.ReceiveAsync(chunk, abandon).ConfigureAwait(false);
-                    // Anything at all from the relay shows that it is there (ADR-0080 decision 4).
-                    Volatile.Write(ref _lastHeard, _time.GetTimestamp());
                     if (received.MessageType == WebSocketMessageType.Close)
                     {
                         // The relay's answer to a stop's close; a close of its own, with another status, that crossed the stop is reported.
@@ -404,6 +434,13 @@ public sealed class RelayConnection
         CancellationToken abandon,
         CancellationToken ending)
     {
+        // An acknowledgement of a beat this connection sent is what shows the relay has recorded presence (ADR-0080 decisions 4 and 5).
+        if (_greeted && result is AcceptedMessage { Schema: "HeartbeatAck" } acknowledgement && Acknowledges(acknowledgement.Body))
+        {
+            Volatile.Write(ref _lastAnswered, _time.GetTimestamp());
+            _answered = true;
+        }
+
         switch (result)
         {
             case AcceptedMessage { Schema: "ServerHello" } when _greeted:
@@ -423,22 +460,20 @@ public sealed class RelayConnection
                     break;
                 }
 
-                await sending.WaitAsync(abandon).ConfigureAwait(false);
-                try
+                if (!await SendIfOpenAsync(socket, hello, sending, null, stop, abandon).ConfigureAwait(false))
                 {
-                    await socket.SendAsync(hello, WebSocketMessageType.Text, endOfMessage: true, abandon).ConfigureAwait(false);
-                }
-                finally
-                {
-                    sending.Release();
+                    break;
                 }
 
-                // The timings before the greeted mark, which the watch reads them by.
+                // The timings before the greeted mark, which the watch reads them by; the silence is counted from the greeting until the
+                // relay acknowledges the first beat; and the watch is woken, so the silence limit takes over from the greeting's deadline.
                 RelayTimings timings = RelayTimings.From(greeting.Body);
                 Adjusted(timings);
                 _timings = timings;
                 _greeting = greeting.Body;
+                Volatile.Write(ref _lastAnswered, _time.GetTimestamp());
                 _greeted = true;
+                await (_greetedWake?.CancelAsync() ?? Task.CompletedTask).ConfigureAwait(false);
                 _beating = BeatAsync(socket, device, Nonce(greeting.Body), timings.Beat, sending, stop, abandon, ending);
                 break;
             case AcceptedMessage accepted when _greeted:
@@ -461,10 +496,16 @@ public sealed class RelayConnection
         }
     }
 
+    // Whether an acknowledgement names a beat this connection has put on the wire: one naming any other is not an answer to the agent.
+    private bool Acknowledges(JsonElement acknowledgement) =>
+        acknowledgement.TryGetProperty("sequence", out JsonElement sequence) && sequence.TryGetInt64(out long number)
+        && number >= FirstSequence && number <= Volatile.Read(ref _lastSent);
+
     // A beat at the interval, the first an interval after the hello, each due an interval after the one before was due, so the beats
     // do not drift; one sent a whole interval or more late starts the cadence again from itself, so a computer that slept makes up
-    // with one beat, never a burst. Each is checked against the schema copy, and none is sent once a stop is under way (ADR-0080
-    // decision 1).
+    // with one beat, never a burst. The moment it was sent is taken once the send is done, so a send held up by a congested link counts
+    // as lateness too, and is not followed at once by another. Each is checked against the schema copy, and none is sent once a stop is
+    // under way (ADR-0080 decision 1).
     private async Task BeatAsync(
         ClientWebSocket socket,
         Guid device,
@@ -489,7 +530,8 @@ public sealed class RelayConnection
                     await Task.Delay(left, _time, over.Token).ConfigureAwait(false);
                 }
 
-                byte[] beat = AgentHeartbeat.Build(_where.Tenant, device, sequence++, nonce);
+                long number = sequence++;
+                byte[] beat = AgentHeartbeat.Build(_where.Tenant, device, number, nonce);
                 if (AgentHeartbeat.Problem(beat) is { } problem)
                 {
                     if (!_beatSaid)
@@ -498,14 +540,14 @@ public sealed class RelayConnection
                         _log?.Invoke($"the agent's own beat does not meet the schema ({problem}), so it was not sent");
                     }
                 }
-                else if (!await SendBeatAsync(socket, beat, sending, stop, abandon).ConfigureAwait(false))
+                else if (!await SendIfOpenAsync(socket, beat, sending, () => Volatile.Write(ref _lastSent, number), stop, abandon).ConfigureAwait(false))
                 {
                     return;
                 }
 
                 TimeSpan sent = _time.GetElapsedTime(origin);
                 due += interval;
-                if (due < sent)
+                if (due <= sent)
                 {
                     due = sent + interval;
                 }
@@ -517,8 +559,9 @@ public sealed class RelayConnection
         }
     }
 
-    // A beat through the send gate, unless a stop is under way or the socket can no longer send; false when it was not sent for that.
-    private static async Task<bool> SendBeatAsync(ClientWebSocket socket, byte[] beat, SemaphoreSlim sending, CancellationToken stop, CancellationToken abandon)
+    // A message through the send gate, unless a stop is under way or the socket can no longer send: false when it was not sent for that.
+    // What is about to be sent is noted first, inside the gate, so an answer to it can never arrive before the note.
+    private static async Task<bool> SendIfOpenAsync(ClientWebSocket socket, byte[] message, SemaphoreSlim sending, Action? noting, CancellationToken stop, CancellationToken abandon)
     {
         await sending.WaitAsync(abandon).ConfigureAwait(false);
         try
@@ -528,7 +571,8 @@ public sealed class RelayConnection
                 return false;
             }
 
-            await socket.SendAsync(beat, WebSocketMessageType.Text, endOfMessage: true, abandon).ConfigureAwait(false);
+            noting?.Invoke();
+            await socket.SendAsync(message, WebSocketMessageType.Text, endOfMessage: true, abandon).ConfigureAwait(false);
             return true;
         }
         finally
@@ -537,10 +581,17 @@ public sealed class RelayConnection
         }
     }
 
-    // A relay that has not greeted the connection within thirty seconds of the upgrade, or has sent nothing for the silence limit
-    // since it did, is given up on: it is sent a close that says why, no answer is waited for, and the run ends (ADR-0080 decisions 3
-    // and 4).
-    private async Task WatchAsync(ClientWebSocket socket, SemaphoreSlim sending, CancellationTokenSource abandon, long upgraded, CancellationToken ending)
+    // A relay that has not greeted the connection within thirty seconds of the upgrade, or has acknowledged no beat for the silence
+    // limit since the greeting or its last acknowledgement, is given up on: it is sent a close that says why, no answer is waited for,
+    // and the run ends (ADR-0080 decisions 3 and 4). The greeting wakes the watch, so a silence limit shorter than the greeting's
+    // deadline is kept. After a sleep longer than the silence limit the watch wakes past it, and the connection is replaced at once.
+    private async Task WatchAsync(
+        ClientWebSocket socket,
+        SemaphoreSlim sending,
+        CancellationTokenSource abandon,
+        long upgraded,
+        CancellationToken greeted,
+        CancellationToken ending)
     {
         try
         {
@@ -549,19 +600,34 @@ public sealed class RelayConnection
                 RelayTimings? timings = _greeted ? _timings : null;
                 TimeSpan left = timings is null
                     ? RelayTimings.GreetingDeadline - _time.GetElapsedTime(upgraded)
-                    : timings.Silence - _time.GetElapsedTime(Volatile.Read(ref _lastHeard));
+                    : timings.Silence - _time.GetElapsedTime(Volatile.Read(ref _lastAnswered));
                 if (left <= TimeSpan.Zero)
                 {
                     _gaveUp = timings is null ? RelayEnd.NotGreeted : RelayEnd.Silent;
                     _log?.Invoke(timings is null
                         ? $"the relay did not greet the connection within {Number(RelayTimings.GreetingDeadline.TotalSeconds)} s, so it was closed"
-                        : $"nothing came from the relay for {Number(timings.Silence.TotalSeconds)} s, so the connection was taken as dead and closed");
+                        : $"the relay acknowledged no beat for {Number(timings.Silence.TotalSeconds)} s, so the connection was taken as dead and closed");
                     await CloseAsync(socket, sending, WebSocketCloseStatus.NormalClosure, timings is null ? "no greeting" : "silent").ConfigureAwait(false);
                     await abandon.CancelAsync().ConfigureAwait(false);
                     return;
                 }
 
-                await Task.Delay(left, _time, ending).ConfigureAwait(false);
+                if (timings is null)
+                {
+                    using var waking = CancellationTokenSource.CreateLinkedTokenSource(ending, greeted);
+                    try
+                    {
+                        await Task.Delay(left, _time, waking.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!ending.IsCancellationRequested)
+                    {
+                        // Greeted: the silence limit takes over at once.
+                    }
+                }
+                else
+                {
+                    await Task.Delay(left, _time, ending).ConfigureAwait(false);
+                }
             }
         }
         catch (OperationCanceledException) when (ending.IsCancellationRequested)

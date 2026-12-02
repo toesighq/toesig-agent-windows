@@ -13,6 +13,9 @@ internal sealed class TestClock : TimeProvider
     private static readonly DateTimeOffset _start = new(2026, 12, 2, 10, 0, 0, TimeSpan.Zero);
     private readonly Lock _gate = new();
     private readonly List<ClockTimer> _timers = [];
+    // How many times a timer has been set for each moment, counting those since fired or disposed: two timers can fall on one moment,
+    // as the upgrade's deadline and the greeting's do when the upgrade takes no time on this clock.
+    private readonly Dictionary<long, int> _settings = [];
     private long _now;
 
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
@@ -56,10 +59,24 @@ internal sealed class TestClock : TimeProvider
     }
 
     /// <summary>Waits in real time, ten seconds at most, for something to set a timer for exactly <paramref name="at"/>.</summary>
-    public bool WaitFor(TimeSpan at)
+    public bool WaitFor(TimeSpan at) => Until(() => Waiting(at));
+
+    /// <summary>
+    /// Waits in real time, ten seconds at most, until timers have been set for exactly <paramref name="at"/> as many times as
+    /// <paramref name="times"/>, those since fired or disposed among them, and one is still set for it.
+    /// </summary>
+    public bool WaitFor(TimeSpan at, int times) => Until(() =>
+    {
+        lock (_gate)
+        {
+            return _settings.GetValueOrDefault(at.Ticks) >= times && _timers.Exists(timer => timer.Due == at.Ticks);
+        }
+    });
+
+    private static bool Until(Func<bool> condition)
     {
         var waiting = Stopwatch.StartNew();
-        while (!Waiting(at))
+        while (!condition())
         {
             if (waiting.Elapsed > TimeSpan.FromSeconds(10))
             {
@@ -183,6 +200,7 @@ internal sealed class TestClock : TimeProvider
                 Due = clock._now + Math.Max(0, dueTime.Ticks);
                 Period = period == Timeout.InfiniteTimeSpan || period <= TimeSpan.Zero ? 0 : period.Ticks;
                 clock._timers.Add(this);
+                clock._settings[Due] = clock._settings.GetValueOrDefault(Due) + 1;
                 return true;
             }
         }
