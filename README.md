@@ -94,6 +94,13 @@ characters with nothing invisible in it, text that can be read on the colour beh
 at most 512 KiB and 2,048 by 2,048 pixels, measured from its own header before anything decodes it. Anything that breaks a rule
 leaves what was kept; with nothing kept the bar is Toesig's own and says the school's branding is unavailable.
 
+The bar is built for a student who uses Narrator or needs larger, clearer text. Its accessible name is exactly what it draws, and
+Windows is told of an alert when it appears or what it says changes, once each time, so Narrator reads it without the student moving
+to it. Its text is always at least 4.5 to 1 on its colour: a school's colours that are not are replaced by Toesig's own. With a
+high-contrast theme on, it uses the theme's highlight colours instead of the school's, and it draws its text larger when the student
+makes text larger in Windows' settings. It has nothing to press and never takes the keyboard. These are tested on the real window,
+read through Windows' accessibility interface; how Narrator actually sounds is still to be heard by a person.
+
 ## How it runs
 
 Two small programs, both running as the signed-in Windows user with no console window, and neither ever asking for

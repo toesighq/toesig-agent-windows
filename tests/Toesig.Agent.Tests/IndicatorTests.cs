@@ -69,6 +69,21 @@ internal static class IndicatorTests
         bool reported = !indicator.IsShowing || indicator.Restorations > restored;
         h.Expect(reported, "minimised by another program, it does not claim to be showing while it is not");
         h.Expect(Eventually.Reaches(() => indicator.IsShowing ? 1 : 0, 1) && indicator.Restorations > restored, "and the watchdog puts it back within moments, counting it");
+        bool promptly = true;
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            NativeMethods.ShowWindow(window, 6);
+            var since = System.Diagnostics.Stopwatch.StartNew();
+            while (NativeMethods.IsIconic(window) && since.ElapsedMilliseconds < 300)
+            {
+                Thread.Sleep(10);
+            }
+
+            promptly &= !NativeMethods.IsIconic(window);
+            Thread.Sleep(50);
+        }
+
+        h.Expect(promptly, "and each time at once, well inside the watchdog's second: three minimises in a row, each undone within 300 ms");
 
         indicator.Show(IndicatorContent.Unbranded(new string('A', 600)));
         NativeMethods.GetWindowRect(window, out Rect wide);

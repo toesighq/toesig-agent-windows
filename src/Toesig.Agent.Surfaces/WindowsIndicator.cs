@@ -21,6 +21,14 @@ namespace Toesig.Agent.Surfaces;
 public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, IDisposable
 {
     private readonly InterfaceThread _ui = ui;
+    private readonly IndicatorSettings _settings = IndicatorSettings.Windows;
+
+    /// <summary>An indicator that reads the student's settings from <paramref name="settings"/>, for the tests.</summary>
+    internal WindowsIndicator(InterfaceThread ui, IndicatorSettings settings)
+        : this(ui)
+    {
+        _settings = settings;
+    }
     private IndicatorForm? _form;
 
     public bool IsShowing
@@ -44,6 +52,15 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
     /// <summary>The window's handle, for the tests that ask Windows about it directly.</summary>
     internal IntPtr Handle => _ui.Run(() => _form?.Handle ?? IntPtr.Zero);
 
+    /// <summary>The colours the bar would be drawn in for <paramref name="content"/>, for the tests that measure them.</summary>
+    internal static (Color Back, Color Fore) IndicatorFormPalette(IndicatorContent content, bool highContrast) => IndicatorForm.Palette(content, highContrast);
+
+    /// <summary>The colours each line is drawn in, as the window's own controls hold them, for the tests that measure their contrast.</summary>
+    internal (Color Back, Color Fore)[] DrawnColours => _ui.Run(() => _form?.DrawnColours() ?? []);
+
+    /// <summary>The size in points of each line's font, for the tests that check the student's text size is honoured.</summary>
+    internal float[] DrawnFontSizes => _ui.Run(() => _form?.DrawnFontSizes() ?? []);
+
     public void Show(IndicatorContent content)
     {
         ArgumentNullException.ThrowIfNull(content);
@@ -52,7 +69,7 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
         {
             shown = _ui.Run(() =>
             {
-                _form ??= new IndicatorForm();
+                _form ??= new IndicatorForm(_settings);
                 _form.Present(content);
                 return _form.Seen();
             });
@@ -120,16 +137,23 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
         private const int Gap = 12;
         private readonly FlowLayoutPanel _lines = new() { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
         private readonly System.Windows.Forms.Timer _watchdog = new() { Interval = 1000 };
-        private readonly Font _bold = new("Segoe UI", 11f, FontStyle.Bold);
-        private readonly Font _regular = new("Segoe UI", 9.5f, FontStyle.Regular);
+        private readonly IndicatorSettings _settings;
+        private Font _bold = new("Segoe UI", 11f, FontStyle.Bold);
+        private Font _regular = new("Segoe UI", 9.5f, FontStyle.Regular);
+        private int _textScale = 100;
         private readonly PictureBox _logo = new() { SizeMode = PictureBoxSizeMode.Zoom, Visible = false, AccessibleRole = AccessibleRole.Graphic };
         private byte[]? _logoBytes;
         private bool _moving;
         private bool _wasSeen;
         private IndicatorContent? _content;
+        private string? _announced;
 
-        public IndicatorForm()
+        /// <summary>What the bar is, as a screen reader describes it.</summary>
+        internal const string Description = "Toesig's indicator, shown while this computer is supervised. It cannot be closed.";
+
+        public IndicatorForm(IndicatorSettings settings)
         {
+            _settings = settings;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             TopMost = true;
@@ -181,11 +205,13 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
             }
 
             _watchdog.Start();
+            Announce(Message(content));
         }
 
         public void Withdraw()
         {
             Meant = false;
+            _announced = null;
             _watchdog.Stop();
             _moving = true;
             try
@@ -276,6 +302,11 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
                     // Another program's hide, which Windows refuses below: not let through to Windows Forms either, which would
                     // otherwise believe it hidden.
                     return;
+                case NativeMethods.SizeMessage when Meant && !_moving && m.WParam == NativeMethods.Minimised:
+                    // Minimised by a route Windows does not let a window refuse: put back now, counted, rather than at the next tick.
+                    base.WndProc(ref m);
+                    BeginInvoke(Guard);
+                    return;
                 case NativeMethods.WindowPositionChanging when Meant && !_moving:
                     // Another program's hide, move, resize or drop below other windows: refused, keeping it where the agent put it.
                     var position = Marshal.PtrToStructure<NativeMethods.WindowPosition>(m.LParam);
@@ -358,6 +389,27 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
             {
                 NativeMethods.CloseDesktop(desktop);
             }
+        }
+
+        /// <summary>
+        /// The colours the bar is drawn in (W35-S6-AC5): with a high-contrast theme on, the theme's highlight colours, which it makes
+        /// readable and sets apart from ordinary windows, so the bar never melts into a window of the same colour; otherwise the
+        /// school's, but only when its text can be read on its accent at least 4.5 to 1 (WCAG 2's AA for body text), and Toesig's own
+        /// when it cannot, whatever the content says.
+        /// </summary>
+        internal static (Color Back, Color Fore) Palette(IndicatorContent content, bool highContrast)
+        {
+            if (highContrast)
+            {
+                return (SystemColors.Highlight, SystemColors.HighlightText);
+            }
+
+            if (Toesig.Agent.Core.Theme.ThemeBranding.IsReadable(content.AccentColour, content.ForegroundColour))
+            {
+                return (Parse(content.AccentColour, IndicatorContent.DefaultAccent), Parse(content.ForegroundColour, IndicatorContent.DefaultForeground));
+            }
+
+            return (Parse(IndicatorContent.DefaultAccent, IndicatorContent.DefaultAccent), Parse(IndicatorContent.DefaultForeground, IndicatorContent.DefaultForeground));
         }
 
         private static Color Parse(string text, string fallback) =>
@@ -446,13 +498,8 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
 
         private void Apply(IndicatorContent content)
         {
-            Color accent = Parse(content.AccentColour, IndicatorContent.DefaultAccent);
-            Color foreground = Parse(content.ForegroundColour, IndicatorContent.DefaultForeground);
-            if (accent.ToArgb() == foreground.ToArgb())
-            {
-                accent = Parse(IndicatorContent.DefaultAccent, IndicatorContent.DefaultAccent);
-                foreground = Parse(IndicatorContent.DefaultForeground, IndicatorContent.DefaultForeground);
-            }
+            (Color accent, Color foreground) = Palette(content, _settings.HighContrast());
+            Scale(_settings.TextScale());
 
             Rectangle area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1024, 768);
             // The school's logo, which is not on the macOS indicator: at most 32 by 96 logical pixels beside the lines, decoded once for
@@ -483,16 +530,17 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
 
             int widest = Math.Max(200, area.Width - (4 * Gap) - (2 * Inset) - (left - Gap));
             BackColor = accent;
+            ForeColor = foreground;
             _lines.SuspendLayout();
             DisposeLabels();
             bool roomFirst = !string.IsNullOrWhiteSpace(content.RoomName);
             int index = 0;
-            foreach (string line in content.Lines.Take(MaximumLines))
+            foreach (string line in Drawn(content))
             {
                 Font font = index == 0 && roomFirst ? _bold : _regular;
                 _lines.Controls.Add(new Label
                 {
-                    Text = line.Length > MaximumCharacters ? string.Concat(line.AsSpan(0, MaximumCharacters - 1), "\u2026") : line,
+                    Text = line,
                     AutoSize = true,
                     MaximumSize = new Size(widest, font.Height * 2),
                     ForeColor = foreground,
@@ -507,8 +555,57 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
             _lines.Location = new Point(left, Gap / 2);
             _lines.ResumeLayout();
             Padding = new Padding(0, 0, Gap, Gap / 2);
-            AccessibleName = "Toesig";
-            AccessibleDescription = string.Join(". ", content.Lines);
+            // What Narrator reads: the bar's own words as its name, and what the bar is as its description (W35-S6-AC5).
+            AccessibleName = Message(content);
+            AccessibleDescription = Description;
+        }
+
+        public (Color Back, Color Fore)[] DrawnColours() =>
+            [.. _lines.Controls.Cast<Control>().Select(line => (line.BackColor, line.ForeColor)), (BackColor, ForeColor)];
+
+        /// <summary>The lines as the bar draws them: at most five, each cut to 120 characters with an ellipsis.</summary>
+        internal static IReadOnlyList<string> Drawn(IndicatorContent content) =>
+            [.. content.Lines.Take(MaximumLines).Select(line => line.Length > MaximumCharacters ? string.Concat(line.AsSpan(0, MaximumCharacters - 1), "\u2026") : line)];
+
+        /// <summary>
+        /// What the bar says, read as its name and announced: exactly the lines it draws, one sentence after another, so a student using
+        /// Narrator hears what a student who can see the bar reads and nothing more.
+        /// </summary>
+        internal static string Message(IndicatorContent content) =>
+            string.Join(" ", Drawn(content).Select(line => line.Length > 0 && ".?!:;\u2026".Contains(line[^1], StringComparison.Ordinal) ? line : line + "."));
+
+        // The fonts at the size the student chose for text in Windows' settings, from 100% to 225%.
+        private void Scale(int percent)
+        {
+            percent = Math.Clamp(percent, 100, 225);
+            if (percent == _textScale)
+            {
+                return;
+            }
+
+            Font bold = _bold, regular = _regular;
+            _bold = new Font("Segoe UI", 11f * percent / 100, FontStyle.Bold);
+            _regular = new Font("Segoe UI", 9.5f * percent / 100, FontStyle.Regular);
+            _textScale = percent;
+            DisposeLabels();
+            bold.Dispose();
+            regular.Dispose();
+        }
+
+        public float[] DrawnFontSizes() => [.. _lines.Controls.Cast<Control>().Select(line => line.Font.SizeInPoints)];
+
+        // Narrator is told when the bar appears or what it says changes, as an alert from a window whose name is what it says, so a
+        // student who cannot see the screen still learns that it is supervised (W35-S6-AC5, as W13-S5-AC5 on macOS). Only the alert:
+        // Windows passes it on to UI Automation as a system alert, and a notification beside it would be spoken a second time.
+        private void Announce(string message)
+        {
+            if (message == _announced)
+            {
+                return;
+            }
+
+            _announced = message;
+            AccessibilityNotifyClients(AccessibleEvents.SystemAlert, -1);
         }
 
         private static Bitmap? Drawn(byte[]? logo, int height, int widest)
@@ -571,6 +668,8 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
         public const int SystemCommandMessage = 0x0112;
         public const int WindowPositionChanging = 0x0046;
         public const int ShowWindowMessage = 0x0018;
+        public const int SizeMessage = 0x0005;
+        public static readonly IntPtr Minimised = new(1);
         public const int StyleChanging = 0x007C;
         public const int DisplayChange = 0x007E;
         public const int SettingChange = 0x001A;
@@ -665,4 +764,44 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool DeleteObject(IntPtr handle);
     }
+}
+
+/// <summary>
+/// What the indicator reads of the student's settings: whether a high-contrast theme is on and the text size chosen in Windows' settings,
+/// each asked of Windows directly every time the bar is drawn, never from a value kept since the agent started.
+/// </summary>
+internal sealed record IndicatorSettings(Func<bool> HighContrast, Func<int> TextScale)
+{
+    public static readonly IndicatorSettings Windows = new(ReadHighContrast, ReadTextScale);
+
+    private static bool ReadHighContrast()
+    {
+        var contrast = new HighContrastInfo { Size = (uint)Marshal.SizeOf<HighContrastInfo>() };
+        return SystemParametersInfoW(0x0042, contrast.Size, ref contrast, 0) && (contrast.Flags & 0x1) != 0;
+    }
+
+    private static int ReadTextScale()
+    {
+        try
+        {
+            using Microsoft.Win32.RegistryKey? key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Accessibility");
+            return key?.GetValue("TextScaleFactor") is int percent ? percent : 100;
+        }
+        catch (Exception error) when (error is System.Security.SecurityException or IOException or UnauthorizedAccessException)
+        {
+            return 100;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HighContrastInfo
+    {
+        public uint Size;
+        public uint Flags;
+        public IntPtr Scheme;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SystemParametersInfoW(uint action, uint param, ref HighContrastInfo value, uint flags);
 }
