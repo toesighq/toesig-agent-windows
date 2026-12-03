@@ -263,7 +263,7 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
             Rectangle bounds = Bounds;
             if (bounds.Width < 40 || bounds.Height < 16 || !Screen.AllScreens.Any(s => s.WorkingArea.Contains(bounds)))
             {
-                return "too small, or not wholly inside a display's work area";
+                return $"too small, or not wholly inside a display's work area ({bounds} in {string.Join(", ", Screen.AllScreens.Select(s => s.WorkingArea))})";
             }
 
             if (NativeMethods.SHQueryUserNotificationState(out int state) == 0 && state == 3)
