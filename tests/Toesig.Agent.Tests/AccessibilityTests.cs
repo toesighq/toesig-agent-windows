@@ -57,7 +57,15 @@ internal static class AccessibilityTests
         using var ui = new InterfaceThread();
         using var indicator = new WindowsIndicator(ui);
         var content = new IndicatorContent("Ridge High", "#1a4d8f", "#ffffff", true, null, "Grade 9 Mathematics", "Ms Dube is watching", Logo: Png(64, 32));
-        indicator.Show(content);
+        try
+        {
+            indicator.Show(content);
+        }
+        finally
+        {
+            Console.WriteLine($"  layout: {indicator.Arrangement}");
+        }
+
         IntPtr window = indicator.Handle;
 
         IAccessible bar = Client(window);
@@ -257,6 +265,12 @@ internal static class AccessibilityTests
         }
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
     private static class NativeMethods
     {
         public delegate void WinEventProc(IntPtr hook, uint kind, IntPtr window, int objectId, int childId, uint thread, uint time);
@@ -305,5 +319,9 @@ internal static class AccessibilityTests
 
         [DllImport("user32.dll")]
         public static extern IntPtr GetWindowLongPtrW(IntPtr window, int index);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetWindowRect(IntPtr window, out Rect rect);
     }
 }

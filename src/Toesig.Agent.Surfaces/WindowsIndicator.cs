@@ -61,6 +61,9 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
     /// <summary>The size in points of each line's font, for the tests that check the student's text size is honoured.</summary>
     internal float[] DrawnFontSizes => _ui.Run(() => _form?.DrawnFontSizes() ?? []);
 
+    /// <summary>Where each part of the bar is laid out, for a test's diagnosis.</summary>
+    internal string Arrangement => _ui.Run(() => _form?.Arrangement() ?? "");
+
     public void Show(IndicatorContent content)
     {
         ArgumentNullException.ThrowIfNull(content);
@@ -558,6 +561,9 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
             _lines.Location = new Point(left, Gap / 2);
             _lines.ResumeLayout();
             Padding = new Padding(0, 0, Gap, Gap / 2);
+            // Never wider or taller than the display's work area allows, however the lines lay out: a bar that does not fit is a bar
+            // the student cannot wholly see, and capture would be refused for it.
+            MaximumSize = new Size(Math.Max(200, area.Width - (2 * Inset)), Math.Max(60, area.Height / 2));
             // What Narrator reads: the bar's own words as its name, and what the bar is as its description (W35-S6-AC5).
             AccessibleName = Message(content);
             AccessibleDescription = Description;
@@ -594,6 +600,8 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
             bold.Dispose();
             regular.Dispose();
         }
+
+        public string Arrangement() => string.Join("; ", Controls.Cast<Control>().Concat(_lines.Controls.Cast<Control>()).Select(c => $"{c.GetType().Name} {c.Bounds} max {c.MaximumSize}")) + $"; form {Bounds} max {MaximumSize}";
 
         public float[] DrawnFontSizes() => [.. _lines.Controls.Cast<Control>().Select(line => line.Font.SizeInPoints)];
 
