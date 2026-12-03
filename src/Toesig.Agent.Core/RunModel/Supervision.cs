@@ -38,6 +38,9 @@ public static class SessionLocks
     public const string Agent = @"Local\Toesig.Agent";
 
     public const string Supervisor = @"Local\Toesig.Supervisor";
+
+    /// <summary>Setup's own lock: one setup at a time in a session, so two windows never each redeem a code.</summary>
+    public const string Setup = @"Local\Toesig.Setup";
 }
 
 /// <summary>What the supervisor does after the agent exits: start it again after a wait, or stop.</summary>

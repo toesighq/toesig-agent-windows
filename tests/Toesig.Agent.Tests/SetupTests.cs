@@ -2,12 +2,15 @@ using System.Buffers.Text;
 using System.Net.Http;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Win32;
 using Toesig.Agent.Core.Configuration;
 using Toesig.Agent.Core.Enrolment;
+using Toesig.Agent.Core.Extension;
 using Toesig.Agent.Core.Setup;
 using Toesig.Agent.Core.Transport;
+using Toesig.Agent.Surfaces;
 
 namespace Toesig.Agent.Tests;
 
@@ -30,6 +33,9 @@ internal static class SetupTests
         Resume(h);
         Copy(h);
         Startup(h);
+        Window(h);
+        Arguments(h);
+        Steps(h);
 #if TOESIG_DEVELOPMENT
         string folder = Path.Combine(Path.GetTempPath(), "toesig-setup-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -103,7 +109,7 @@ internal static class SetupTests
         late.BrowsersDone();
         revoked.Notice = null;
         revoked.NoticeAnswer = DeviceAnswer.Unknown;
-        h.Expect(late.ConfirmIndicatorAsync(seen: true).GetAwaiter().GetResult() == SetupCopy.StartAgain && late.Step == SetupStep.Welcome && revoked.StartupWrites == 0, "a computer the server no longer knows, found at the very end, takes setup back to the start to enter a code, not told to with no code to enter");
+        h.Expect(late.ConfirmIndicatorAsync(seen: true).GetAwaiter().GetResult() == SetupCopy.ForAnswer(DeviceAnswer.Unknown) && late.Step == SetupStep.Welcome && revoked.StartupWrites == 0, "a computer the server no longer knows, found at the very end, takes setup back to the start to enter a code, not told to with no code to enter");
         var withdrawn = new MadeUpSteps { Kept = true, AcceptAnswer = DeviceAnswer.Withdrawn };
         var again = new SetupFlow(withdrawn);
         _ = again.ResumeAsync().GetAwaiter().GetResult();
@@ -129,8 +135,10 @@ internal static class SetupTests
         h.Expect(!stuck.Begin() && stuck.Step == SetupStep.Welcome, "a computer already enrolled, its server not reached, is never asked for a code: a code would be spent or refused");
         var none = new SetupFlow(new MadeUpSteps { Kept = false });
         h.Expect(none.ResumeAsync().GetAwaiter().GetResult() is null && none.Step == SetupStep.Welcome, "no credential: the welcome");
-        var forgotten = new SetupFlow(new MadeUpSteps { Kept = true, Status = DeviceAnswer.Unknown });
-        h.Expect(forgotten.ResumeAsync().GetAwaiter().GetResult() is null && forgotten.Step == SetupStep.Welcome, "a credential the server does not know: the welcome, to enter a code again");
+        var unknown = new MadeUpSteps { Kept = true, Status = DeviceAnswer.Unknown };
+        var forgotten = new SetupFlow(unknown);
+        h.Expect(forgotten.ResumeAsync().GetAwaiter().GetResult() is { } once && once.Contains("does not recognise", StringComparison.Ordinal) && forgotten.Step == SetupStep.Welcome && unknown.Forgotten == 0 && !forgotten.Begin(), "a credential the server says once it does not know is kept, and the parent told to check again: one passing mistake never wipes it");
+        h.Expect(forgotten.ResumeAsync().GetAwaiter().GetResult() is not null && unknown.Forgotten == 1 && forgotten.Begin(), "said a second time, on a second ask, it is forgotten, and the welcome goes on to a new code");
         var unread = new SetupFlow(new MadeUpSteps { Kept = true, Notice = _notice });
         h.Expect(unread.ResumeAsync().GetAwaiter().GetResult() is null && unread.Step == SetupStep.Disclosure && unread.Shown == _notice, "known, the notice not accepted: the notice");
         var accepted = new SetupFlow(new MadeUpSteps { Kept = true, Notice = _notice with { Accepted = true } });
@@ -192,6 +200,172 @@ internal static class SetupTests
         {
             Registry.CurrentUser.DeleteSubKeyTree(keyName, throwOnMissingSubKey: false);
             Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    private static void Window(Harness h)
+    {
+        h.Section("setup's window takes the parent through each step, the notice's accept closed until it is read to its end (W35-S8-AC1, AC3)");
+
+        using var ui = new InterfaceThread();
+        var steps = new MadeUpSteps { Notice = new Disclosure(9, string.Join(System.Environment.NewLine, Enumerable.Repeat("Toesig captures this computer's screen only during a supervised school session.", 80)), false) };
+        var flow = new SetupFlow(steps);
+        var previews = new List<bool>();
+        SetupWindow window = ui.Run(() =>
+        {
+            var made = new SetupWindow(flow, show =>
+            {
+                lock (previews)
+                {
+                    previews.Add(show);
+                }
+            });
+            made.Show();
+            return made;
+        });
+        try
+        {
+            h.Expect(Eventually.Reaches(() => ui.Run(() => window.Ready) ? 1 : 0, 1), "it opens at once and asks the school where setup is from there");
+            h.Expect(ui.Run(() => window.StepShown) == SetupStep.Welcome && ui.Run(() => window.ActionText) == "Begin", "it opens at the welcome");
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.StepShown) == SetupStep.Code, "then asks for the code");
+            steps.Enrolment = new EnrolmentResult(EnrolmentOutcome.NotAccepted);
+            ui.Run(() => window.Type("ABCD-EFGH"));
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.StepShown) == SetupStep.Code && ui.Run(() => window.Problem).Contains("not accepted", StringComparison.Ordinal), "a code not accepted is said in the window, and the code is asked for again");
+            steps.Enrolment = new EnrolmentResult(EnrolmentOutcome.Enrolled);
+            steps.Kept = true;
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.StepShown) == SetupStep.Disclosure, "an accepted code goes to the notice");
+            h.Expect(!ui.Run(() => window.ActionEnabled) && ui.Run(() => window.Problem) == SetupCopy.ScrollToEnd, "whose accept stays closed, saying why, until the notice is read to its end");
+            ui.Run(() => window.Type("Thandi Mokoena", "Mother"));
+            ui.Run(window.ScrollToEnd);
+            h.Expect(ui.Run(() => window.ActionEnabled) && ui.Run(() => window.ActionText) == SetupCopy.AcceptButton, "scrolled to its end, it opens");
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.StepShown) == SetupStep.Browsers && steps.Accepted.SingleOrDefault() == ("Thandi Mokoena", "Mother", 9), "accepting sends the name, the relationship and the version read, and goes to the browsers");
+            h.Expect(ui.Run(() => window.BrowsersText).Contains("Microsoft Edge: ready for Toesig's extension", StringComparison.Ordinal) && ui.Run(() => window.BrowsersText).Contains(SetupCopy.Firefox, StringComparison.Ordinal), "the browsers step says which browsers have Toesig, and that it cannot be added to Firefox");
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.StepShown) == SetupStep.Indicator && Eventually.Reaches(() => Last(previews) ? 1 : 0, 1), "the indicator step shows the real bar as a preview");
+            h.Expect(steps.StartupWrites == 0, "and nothing is set to start until the parent has seen it");
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.StepShown) == SetupStep.Done && steps.StartupWrites == 1 && Eventually.Reaches(() => Last(previews) ? 0 : 1, 1), "seen, the startup entry is written last, the preview taken down, and setup is done");
+            h.Expect(ui.Faults == 0, "and nothing on the interface thread failed throughout");
+        }
+        finally
+        {
+            ui.Run(window.Close);
+        }
+
+        var offline = new MadeUpSteps { Kept = true, Status = DeviceAnswer.Unreachable };
+        SetupWindow waiting = ui.Run(() =>
+        {
+            var made = new SetupWindow(new SetupFlow(offline), _ => { });
+            made.Show();
+            return made;
+        });
+        try
+        {
+            h.Expect(Eventually.Reaches(() => ui.Run(() => waiting.Ready) ? 1 : 0, 1) && ui.Run(() => waiting.Problem).Contains("could not reach", StringComparison.Ordinal), "opened with the school out of reach, the window says so");
+            Press(ui, waiting);
+            h.Expect(ui.Run(() => waiting.StepShown) == SetupStep.Welcome && ui.Run(() => waiting.ActionEnabled), "and pressing on asks again, never asking an enrolled computer for a code, the button still usable");
+            offline.Status = DeviceAnswer.Unknown;
+            Press(ui, waiting);
+            h.Expect(offline.Forgotten == 0 && ui.Run(() => waiting.StepShown) == SetupStep.Welcome && ui.Run(() => waiting.Problem).Contains("check again", StringComparison.Ordinal), "the server saying once it does not know the computer: the parent is asked to check again, the credential kept");
+            Press(ui, waiting);
+            h.Expect(offline.Forgotten == 1 && !offline.Kept && ui.Run(() => waiting.StepShown) == SetupStep.Code, "a computer the server says it does not know has its credential forgotten, and the parent goes on to enter the school's new code");
+            offline.Enrolment = null!;
+            ui.Run(() => waiting.Type("ABCD-EFGH"));
+            Press(ui, waiting);
+            h.Expect(ui.Run(() => waiting.ActionEnabled) && ui.Run(() => waiting.Problem).Length > 0 && ui.Faults == 0, "and a step that throws leaves a sentence and a usable button, never a dead window");
+        }
+        finally
+        {
+            ui.Run(waiting.Close);
+        }
+    }
+
+    private static void Arguments(Harness h)
+    {
+        h.Section("setup's command line: the school's server from the installer, never the code (ADR-0076)");
+
+        string pin = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes("a test key")));
+        string server = "https" + "://" + "relay.example.invalid";
+        string relay = "wss" + "://" + "relay.example.invalid/ws";
+        string tenant = Guid.NewGuid().ToString("D");
+        h.Expect(SetupArguments.Asked(["setup"]) && SetupArguments.Asked(["SETUP", "--server", server]) && !SetupArguments.Asked([]) && !SetupArguments.Asked(["run"]), "setup is asked for by its first word");
+        h.Expect(SetupArguments.Parse(["setup"]) is null, "opened again by the parent with nothing, it gives no configuration, and the one written is used");
+        h.Expect(SetupArguments.Parse(["setup", "--server", server, "--relay", relay, "--tenant", tenant, "--pin", pin])?.Configuration is { } made && made.Tenant == Guid.Parse(tenant), "the installer's server, relay, tenant and pin make the configuration");
+        h.Expect(SetupArguments.Parse(["setup", "--server", server, "--code", "ABCD-EFGH"]) is { Configuration: null, Problems: [var unknown] } && !unknown.Contains("ABCD", StringComparison.Ordinal) && !unknown.Contains("code", StringComparison.Ordinal), "an argument setup does not know is refused by its position, never repeated, so a code given by mistake is never logged");
+        h.Expect(SetupArguments.Parse(["setup", "--server"]) is { Configuration: null, Problems: [var last] } && last.Contains("no value", StringComparison.Ordinal) && SetupArguments.Parse(["setup", "--server", "--relay", relay]) is { Configuration: null, Problems: [var next] } && next.Contains("no value", StringComparison.Ordinal), "an argument with no value is refused as having none, the next argument never taken for it");
+        h.Expect(SetupArguments.Parse(["setup", "--server", server, "--relay", relay, "--tenant", tenant]) is { Configuration: null }, "and a configuration with no pin is refused");
+    }
+
+    private static void Steps(Harness h)
+    {
+        h.Section("setup on Windows: the bridge registered for this user's browsers, and the startup entry naming the installed supervisor (W35-S8-AC1, AC4)");
+
+        string folder = Path.Combine(Path.GetTempPath(), "toesig-setup-steps-" + Guid.NewGuid().ToString("N"));
+        string keyName = @"Software\Toesig\Tests\" + Guid.NewGuid().ToString("N");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            using RegistryKey root = Registry.CurrentUser.CreateSubKey(keyName);
+            LaunchConfiguration where = LaunchConfiguration.Create("https://" + "relay.example.invalid", "wss://" + "relay.example.invalid/ws", Guid.NewGuid().ToString("D"), [Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes("a test key")))], null).Configuration
+                ?? throw new InvalidOperationException("the test's configuration is refused");
+            using var http = new HttpClient();
+            var store = new CredentialStore(Path.Combine(folder, "credential"));
+            var steps = new WindowsSetupSteps(where, store, http, "0.1.0", folder, Path.Combine(folder, "native"), root, _ => { });
+            h.Expect(!steps.CredentialKept(), "no credential is kept before the code");
+            store.Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
+            h.Expect(steps.CredentialKept(), "one saved is read as kept");
+            steps.ForgetCredential();
+            h.Expect(!steps.CredentialKept() && !File.Exists(store.Path), "and one the server no longer knows is forgotten, so a new code can be entered");
+            IReadOnlyList<BrowserCoverage> none = steps.AddToBrowsers();
+            h.Expect(none.All(b => !b.Added) && none.Any(b => b.Name == "Firefox" && !b.Supported), "with no bridge installed, no browser is reached, and that is what is said");
+            h.Expect(Throws<IOException>(steps.WriteStartupEntry) && StartupEntry.Read(root) is null, "with no supervisor installed, nothing is set to start, and setup says so");
+
+            File.WriteAllBytes(Path.Combine(folder, "Toesig.Bridge.exe"), [0x4D, 0x5A]);
+            File.WriteAllBytes(Path.Combine(folder, "Toesig.Supervisor.exe"), [0x4D, 0x5A]);
+            IReadOnlyList<BrowserCoverage> added = steps.AddToBrowsers();
+            h.Expect(added.Where(b => b.Supported).All(b => b.Added) && added.Count(b => b.Supported) == 3 && NativeMessagingRegistration.Browsers.All(b => root.OpenSubKey(b.Key) is not null), "installed, the bridge is registered under this user's own keys for Chrome, Edge and Brave, each reported");
+            steps.WriteStartupEntry();
+            h.Expect(StartupEntry.Read(root) == $"\"{Path.Combine(folder, "Toesig.Supervisor.exe")}\"", "and the startup entry names the supervisor installed beside the agent");
+        }
+        finally
+        {
+            Registry.CurrentUser.DeleteSubKeyTree(keyName, throwOnMissingSubKey: false);
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    private static void Press(InterfaceThread ui, SetupWindow window)
+    {
+        Task pressed = ui.Run(window.PressAsync);
+        if (!pressed.Wait(TimeSpan.FromSeconds(10)))
+        {
+            throw new TimeoutException("the setup window's action did not finish");
+        }
+    }
+
+    private static bool Last(List<bool> previews)
+    {
+        lock (previews)
+        {
+            return previews.Count > 0 && previews[^1];
+        }
+    }
+
+    private static bool Throws<T>(Action act)
+        where T : Exception
+    {
+        try
+        {
+            act();
+            return false;
+        }
+        catch (T)
+        {
+            return true;
         }
     }
 
@@ -310,7 +484,7 @@ internal static class SetupTests
             return Kept;
         }
 
-        public Task<EnrolmentResult> RedeemAsync(string code) => Task.FromResult(Enrolment);
+        public Task<EnrolmentResult> RedeemAsync(string code) => Enrolment is null ? throw new InvalidOperationException("the test's enrolment throws") : Task.FromResult(Enrolment);
 
         public Task<DeviceAnswer> StatusAsync() => Task.FromResult(Status);
 
@@ -332,6 +506,14 @@ internal static class SetupTests
         }
 
         public IReadOnlyList<BrowserCoverage> AddToBrowsers() => [new("Microsoft Edge", true, true), new("Google Chrome", true, true), new("Firefox", false, false)];
+
+        public int Forgotten { get; private set; }
+
+        public void ForgetCredential()
+        {
+            Forgotten++;
+            Kept = false;
+        }
 
         public void WriteStartupEntry()
         {

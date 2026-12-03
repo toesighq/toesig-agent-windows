@@ -35,6 +35,9 @@ public interface ISetupSteps
 
     /// <summary>Writes the startup entry (ADR-0072 item 2).</summary>
     void WriteStartupEntry();
+
+    /// <summary>Forgets the credential the server no longer knows, so a new code can be entered.</summary>
+    void ForgetCredential();
 }
 
 /// <summary>
@@ -49,6 +52,7 @@ public sealed class SetupFlow(ISetupSteps steps)
 {
     private readonly ISetupSteps _steps = steps ?? throw new ArgumentNullException(nameof(steps));
     private int _sending;
+    private int _unknownAnswers;
 
     /// <summary>Where setup is.</summary>
     public SetupStep Step { get; private set; } = SetupStep.Welcome;
@@ -73,10 +77,15 @@ public sealed class SetupFlow(ISetupSteps steps)
         }
 
         DeviceAnswer status = await _steps.StatusAsync().ConfigureAwait(false);
-        if (status is DeviceAnswer.Unknown or DeviceAnswer.NoCredential)
+        if (status is DeviceAnswer.NoCredential)
         {
-            Go(SetupStep.Welcome);
+            _ = Said(status);
             return null;
+        }
+
+        if (status == DeviceAnswer.Unknown)
+        {
+            return Said(status);
         }
 
         if (status != DeviceAnswer.Ok)
@@ -293,6 +302,15 @@ public sealed class SetupFlow(ISetupSteps steps)
     {
         if (answer is DeviceAnswer.Unknown or DeviceAnswer.NoCredential or DeviceAnswer.Withdrawn)
         {
+            // A credential whose consent the server says was withdrawn, or that it has said twice, on two separate asks, it does not know,
+            // is forgotten: kept, it would stop the parent ever entering the new code the school gives. One answer of not known is not
+            // enough, so a server's passing mistake never wipes a working credential; the parent pressing on asks again.
+            if (answer == DeviceAnswer.Withdrawn || (answer == DeviceAnswer.Unknown && ++_unknownAnswers >= 2))
+            {
+                _steps.ForgetCredential();
+                _unknownAnswers = 0;
+            }
+
             Shown = null;
             Go(SetupStep.Welcome);
         }

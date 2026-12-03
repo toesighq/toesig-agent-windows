@@ -13,6 +13,7 @@ using Toesig.Agent.Core.Inventory;
 using Toesig.Agent.Core.Membership;
 using Toesig.Agent.Core.Policy;
 using Toesig.Agent.Core.RunModel;
+using Toesig.Agent.Core.Setup;
 using Toesig.Agent.Core.Surfaces;
 using Toesig.Agent.Core.Theme;
 using Toesig.Agent.Core.Transport;
@@ -27,6 +28,13 @@ using Toesig.Agent.Surfaces;
 
 var log = new AgentLog(Path.Combine(DevelopmentHooks.LogDirectory ?? AgentLog.Folder, "agent.log"));
 Crashes.Quietly(log, "the agent");
+
+// Setup (W35-S8): its own mode, opened by the installer or the parent, which takes no session lock and starts no link to the relay.
+if (SetupArguments.Asked(args))
+{
+    return SetupMode.Run(args, log, Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown");
+}
+
 LockAttempt attempt = SessionLock.Take(SessionLocks.Agent + DevelopmentHooks.LockSuffix);
 if (attempt.Lock is not { } mutex)
 {

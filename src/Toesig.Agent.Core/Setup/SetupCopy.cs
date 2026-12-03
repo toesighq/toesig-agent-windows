@@ -74,7 +74,8 @@ public static class SetupCopy
     /// <summary>The sentence for a call to the server that did not go as it should.</summary>
     public static string ForAnswer(DeviceAnswer answer) => answer switch
     {
-        DeviceAnswer.Unknown or DeviceAnswer.NoCredential => StartAgain,
+        DeviceAnswer.Unknown => "Your child's school does not recognise this computer's enrolment. Press Begin to check again; if it still does not, you will be asked for a new code from the school.",
+        DeviceAnswer.NoCredential => StartAgain,
         DeviceAnswer.SchoolNotReady => "Your child's school has not finished setting up its part of the notice yet. Please try again later, or ask the school.",
         DeviceAnswer.Stale => DisclosureChanged,
         DeviceAnswer.Withdrawn => "Consent for this computer was withdrawn, so it cannot be set up again with this enrolment. Please ask your child's school for a new code.",
