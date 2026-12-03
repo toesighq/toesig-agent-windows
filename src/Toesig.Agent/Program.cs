@@ -26,6 +26,15 @@ using Toesig.Agent.Surfaces;
 // chosen code, or crash.
 [assembly: SupportedOSPlatform("windows")]
 
+// The version, and nothing else (ADR-0085 decision 6): what the updater's health check runs a new build with. It opens no log, takes no
+// lock and reaches nothing, so a build that cannot even say its version is never made current.
+if (args is ["version"])
+{
+    string said = Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
+    Console.Out.WriteLine(said.Split('+')[0]);
+    return 0;
+}
+
 var log = new AgentLog(Path.Combine(DevelopmentHooks.LogDirectory ?? AgentLog.Folder, "agent.log"));
 Crashes.Quietly(log, "the agent");
 
