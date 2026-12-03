@@ -64,14 +64,14 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
     public void Show(IndicatorContent content)
     {
         ArgumentNullException.ThrowIfNull(content);
-        bool shown;
+        string? unseen;
         try
         {
-            shown = _ui.Run(() =>
+            unseen = _ui.Run(() =>
             {
                 _form ??= new IndicatorForm(_settings);
                 _form.Present(content);
-                return _form.Seen();
+                return _form.Unseen();
             });
         }
         catch (Exception problem) when (problem is TimeoutException or ObjectDisposedException or InvalidOperationException)
@@ -79,9 +79,9 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
             throw new IndicatorException("the interface did not answer, so the indicator may not be on the screen", problem);
         }
 
-        if (!shown)
+        if (unseen is not null)
         {
-            throw new IndicatorException("the indicator is not on the screen after being shown");
+            throw new IndicatorException($"the indicator is not on the screen after being shown: {unseen}");
         }
     }
 
@@ -225,23 +225,26 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
         }
 
         // What the student can actually see of it.
-        public bool Seen()
+        public bool Seen() => Unseen() is null;
+
+        // Why the student cannot see the bar, in fixed words, or null when they can.
+        public string? Unseen()
         {
             IntPtr window = Handle;
             if (!NativeMethods.IsWindowVisible(window) || NativeMethods.IsIconic(window))
             {
-                return false;
+                return "not visible, or minimised";
             }
 
             long extended = NativeMethods.GetWindowLongPtrW(window, NativeMethods.ExtendedStyle).ToInt64();
             if ((extended & NativeMethods.Topmost) == 0 || (extended & (NativeMethods.Layered | NativeMethods.Transparent)) != 0)
             {
-                return false;
+                return "not above other windows, or made transparent";
             }
 
             if (NativeMethods.DwmGetWindowAttribute(window, 14, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
             {
-                return false;
+                return "on another virtual desktop";
             }
 
             IntPtr region = NativeMethods.CreateRectRgn(0, 0, 0, 0);
@@ -249,7 +252,7 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
             {
                 if (NativeMethods.GetWindowRgn(window, region) != 0)
                 {
-                    return false;
+                    return "cut to a shape";
                 }
             }
             finally
@@ -260,17 +263,17 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
             Rectangle bounds = Bounds;
             if (bounds.Width < 40 || bounds.Height < 16 || !Screen.AllScreens.Any(s => s.WorkingArea.Contains(bounds)))
             {
-                return false;
+                return "too small, or not wholly inside a display's work area";
             }
 
             if (NativeMethods.SHQueryUserNotificationState(out int state) == 0 && state == 3)
             {
-                return false;
+                return "behind a full-screen game";
             }
 
             if (!OnInputDesktop())
             {
-                return false;
+                return "not on the desktop the student is using";
             }
 
             // The window really at its own centre, or at three of its five points, must be this one or a part of it: a small toolbar or
@@ -282,7 +285,7 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
                 new(bounds.Left + 2, bounds.Bottom - 3), new(bounds.Right - 3, bounds.Bottom - 3),
             ];
             bool[] ours = [.. points.Select(p => NativeMethods.GetAncestor(NativeMethods.WindowFromPoint(p), 2) == window)];
-            return ours[0] && ours.Count(o => o) >= 3;
+            return ours[0] && ours.Count(o => o) >= 3 ? null : $"covered by another window at {(ours[0] ? "its corners" : "its centre")}";
         }
 
         protected override void WndProc(ref Message m)
