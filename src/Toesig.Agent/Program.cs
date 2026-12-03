@@ -101,7 +101,15 @@ using (mutex)
         // it over (RunModelTests). At the end the link is stopped first, its close sent, waiting at most a second.
         // A link that ends on its own, which nothing should ever cause, ends the agent with a crash's code, for the supervisor to start
         // it again in ten seconds rather than leave it waiting with no connection.
-        if (WaitHandle.WaitAny([endOfSession.Ending.WaitHandle, ((IAsyncResult)relay.Running).AsyncWaitHandle]) == 1)
+        int ended = WaitHandle.WaitAny([endOfSession.Ending.WaitHandle, ((IAsyncResult)relay.Running).AsyncWaitHandle, surfaces.UpdateReady.WaitHandle]);
+        if (ended == 2)
+        {
+            // An update made current outside a membership (ADR-0085 decision 8): the link closed, and the supervisor starts the new version at once.
+            relay.Stop();
+            return ExitCodes.Updated;
+        }
+
+        if (ended == 1)
         {
             log.Write($"the link to the relay ended without being stopped{(relay.Running.Exception?.InnerException is { } error ? $" ({error.GetType().Name})" : "")}, so the agent stops for the supervisor to start it again");
             return LinkEndedOnItsOwn;
@@ -141,6 +149,11 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
     private HttpMessageInvoker? _themeHttp;
     private Task? _themeRunning;
     private ExtensionPipe? _extensionPipe;
+    private readonly CancellationTokenSource _updatesStop = new();
+    private Task? _updates;
+
+    /// <summary>Set when an update has been made current and the agent should end for the supervisor to start it.</summary>
+    public ManualResetEventSlim UpdateReady { get; } = new();
     private PolicyController? _policy;
 
     public void Attach(RelayConnection connection)
@@ -187,6 +200,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             extensions,
             policy);
         OpenExtensionChannel(extensions, _session, policy);
+        StartUpdates(connection, _session);
 
         // The school's branding, fetched at the start and hourly into the cache the indicator reads (W35-S6-AC3).
         _themeHttp = new HttpMessageInvoker(AgentConnections.Handler(connection.Where, log));
@@ -295,8 +309,76 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         pipe.Start();
     }
 
+    // The updates (W35-S15, ADR-0085): run only for an agent installed in this user's program folder, its version folders beneath it; the
+    // feed on its own schedule, five minutes after the start and every six hours after.
+    private void StartUpdates(RelayConnection connection, AgentSession session)
+    {
+        string programs;
+        try
+        {
+            programs = Toesig.Agent.Core.Install.InstallPlaces.ForUser().Programs;
+        }
+        catch (InvalidOperationException)
+        {
+            return;
+        }
+
+        string here = Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppContext.BaseDirectory)) + Path.DirectorySeparatorChar;
+        string installed = Path.TrimEndingDirectorySeparator(Path.GetFullPath(programs)) + Path.DirectorySeparatorChar;
+        if (!here.StartsWith(installed, StringComparison.OrdinalIgnoreCase))
+        {
+            log("the agent is not running from the installed program folder, so it does not update itself");
+            return;
+        }
+
+        string said = Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "0.0.0";
+        Version running = Version.TryParse(said.Split('+')[0], out Version? parsed) ? parsed : new Version(0, 0, 0);
+        // Plain invokers, never HttpClient, which would read a whole body into memory before the download's own size limit could apply.
+        var pinned = new HttpMessageInvoker(AgentConnections.Handler(connection.Where, log));
+        var download = new HttpMessageInvoker(new SocketsHttpHandler { AllowAutoRedirect = true, MaxAutomaticRedirections = 5, ConnectTimeout = TimeSpan.FromSeconds(30) });
+        var steps = new Toesig.Agent.Core.Update.WindowsUpdateSteps(connection.Where, connection.Store, pinned, download, running, () => session.InMembership, UpdateReady.Set, log);
+        var updater = new Toesig.Agent.Core.Update.Updater(steps, programs, Path.Combine(Path.GetTempPath(), "toesig-updates"), TimeProvider.System, log)
+        {
+            RunningFrom = Path.GetFileName(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory)),
+        };
+        CancellationToken stop = _updatesStop.Token;
+        _updates = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(Toesig.Agent.Core.Update.Updater.FirstCheck, stop).ConfigureAwait(false);
+                while (!stop.IsCancellationRequested)
+                {
+                    // A restart waiting for a membership to end is tried every minute, so the new version starts soon after it does.
+                    Toesig.Agent.Core.Update.UpdateOutcome outcome = await updater.CheckAsync().ConfigureAwait(false);
+                    await Task.Delay(outcome == Toesig.Agent.Core.Update.UpdateOutcome.RestartPending ? TimeSpan.FromMinutes(1) : Toesig.Agent.Core.Update.Updater.Interval, stop).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // The agent is stopping.
+            }
+            finally
+            {
+                pinned.Dispose();
+                download.Dispose();
+            }
+        });
+    }
+
     public void Dispose()
     {
+        _updatesStop.Cancel();
+        try
+        {
+            _ = _updates?.Wait(TimeSpan.FromSeconds(2));
+        }
+        catch (AggregateException)
+        {
+            // The updates' end, whatever it was, never keeps the rest from being put away.
+        }
+
+        _updatesStop.Dispose();
         _policy?.Dispose();
         _extensionPipe?.Dispose();
         _themeStop.Cancel();

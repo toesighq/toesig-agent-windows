@@ -5,6 +5,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <Deterministic>true</Deterministic>
+    <!-- The product every program names in its version information, which the updater checks a new build by (ADR-0085). -->
+    <Product>Toesig</Product>
 
     <!-- Analysers as errors: a warning that may be ignored is a warning that will be. -->
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

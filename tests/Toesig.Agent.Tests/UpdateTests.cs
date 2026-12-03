@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
+using Toesig.Agent.Core.RunModel;
 using Toesig.Agent.Core.Update;
 
 namespace Toesig.Agent.Tests;
@@ -28,6 +29,11 @@ internal static class UpdateTests
             Package(h, root);
             Pointer(h, root);
             Updating(h, root);
+            Rollback(h, root);
+            OnWindows(h);
+#if TOESIG_DEVELOPMENT
+            Server(h, root);
+#endif
         }
         finally
         {
@@ -121,6 +127,18 @@ internal static class UpdateTests
         h.Expect(VersionPointer.Read(programs, "previous") == "1.2.3" && VersionPointer.Back(programs) && VersionPointer.Read(programs) == "1.2.3", "moving on keeps the version before, and the pointer can go back to it");
         h.Expect(Throws(() => VersionPointer.Point(programs, "../1.2.3")), "and is never pointed at anything but a version");
 
+        foreach (string old in new[] { "1.0.0", "1.0.5" })
+        {
+            Directory.CreateDirectory(Path.Combine(VersionPointer.VersionsOf(programs), old));
+        }
+
+        VersionPointer.Point(programs, "1.3.0");
+        VersionPointer.Prune(programs, "1.0.5");
+        h.Expect(Directory.Exists(Path.Combine(VersionPointer.VersionsOf(programs), "1.0.5")), "the folder the running agent came from is never pruned under it");
+        VersionPointer.Prune(programs);
+        h.Expect(Directory.EnumerateDirectories(VersionPointer.VersionsOf(programs)).Select(Path.GetFileName).Order().SequenceEqual(["1.2.3", "1.3.0"]), "older version folders are pruned, the current and the one before kept for a rollback");
+        h.Expect(VersionPointer.Resolve(programs) == (Path.Combine(VersionPointer.VersionsOf(programs), "1.3.0", "Toesig.Agent.exe"), "1.3.0"), "and the supervisor reads the agent and its version together, from one read");
+
         string first = Path.Combine(root, "first");
         Directory.CreateDirectory(Path.Combine(VersionPointer.VersionsOf(first), "1.1.0"));
         File.WriteAllText(Path.Combine(VersionPointer.VersionsOf(first), "1.1.0", "Toesig.Agent.exe"), "agent");
@@ -211,6 +229,138 @@ internal static class UpdateTests
         steps.OfferVersion(new Version(1, 2, 0));
         h.Expect(updater.CheckAsync().GetAwaiter().GetResult() == UpdateOutcome.Current, "a version read with two parts is the same version, never older than itself");
     }
+
+    private static void Rollback(Harness h, string root)
+    {
+        h.Section("the supervisor's rollback: a new version whose agent keeps failing to start goes back to the one before (ADR-0085 decision 7)");
+
+        h.Expect(SupervisorPolicy.AfterExit(ExitCodes.Updated) is { Restart: true } updated && updated.After == TimeSpan.Zero, "an agent that ended itself for an update is started again at once");
+        var watch = new RollbackWatch();
+        var now = new DateTimeOffset(2026, 12, 4, 6, 0, 0, TimeSpan.Zero);
+        h.Expect(!watch.Exited("1.1.0", 1, now) && !watch.Exited("1.1.0", 1, now.AddSeconds(20)) && watch.Exited("1.1.0", 1, now.AddSeconds(40)), "three failed starts of a new version within two minutes call for a rollback");
+        h.Expect(!watch.Exited("1.1.0", 1, now.AddMinutes(5)) && !watch.Exited("1.1.0", 1, now.AddMinutes(8)) && !watch.Exited("1.1.0", 1, now.AddMinutes(11)), "failures spread wider than two minutes do not");
+        int[] expected = [ExitCodes.Clean, ExitCodes.LockHeld, ExitCodes.SessionEnded, ExitCodes.NotConfigured, ExitCodes.Updated];
+        var calm = new RollbackWatch();
+        h.Expect(expected.All(code => !calm.Exited("1.1.0", code, now) && !calm.Exited("1.1.0", code, now) && !calm.Exited("1.1.0", code, now)), "an exit the supervisor expects (stopped, the lock held, the session ending, no configuration, an update) is never counted");
+        var root0 = new RollbackWatch();
+        h.Expect(!root0.Exited(null, 1, now) && !root0.Exited(null, 1, now) && !root0.Exited(null, 1, now), "nor is the agent at the folder's root, which has nothing to roll back to");
+
+        string programs = Path.Combine(root, "rollback");
+        Directory.CreateDirectory(programs);
+        var unstartable = new RollbackWatch();
+        h.Expect(!unstartable.NotStarted("1.1.0") && !unstartable.NotStarted("1.1.0") && unstartable.NotStarted("1.1.0"), "a version whose agent cannot even be started three times in a row is rolled back, though those tries are a minute apart");
+        var recovered = new RollbackWatch();
+        _ = recovered.NotStarted("1.1.0");
+        _ = recovered.NotStarted("1.1.0");
+        _ = recovered.Exited("1.1.0", ExitCodes.Clean, now);
+        h.Expect(!recovered.NotStarted("1.1.0"), "while one that started in between begins its count again");
+        h.Expect(UpdateFailures.Remember(programs, new Version(1, 1, 0), now) && UpdateFailures.FailedAt(programs, new Version(1, 1, 0)) == now && UpdateFailures.FailedAt(programs, new Version(1, 2, 0)) is null, "a rolled-back version is kept as failed, for the updater not to install it again for a day");
+    }
+
+    private static void OnWindows(Harness h)
+    {
+        h.Section("on Windows: the new agent's version information and signature, and its health check, against the agent the tests build (W35-S15-AC1, AC3)");
+
+#if TOESIG_DEVELOPMENT
+        const string Built = "Debug";
+#else
+        const string Built = "Release";
+#endif
+        string folder = Path.Combine(Repository.Root(), "src", "Toesig.Agent", "bin", Built, "net10.0-windows");
+        string said = System.Diagnostics.FileVersionInfo.GetVersionInfo(Path.Combine(folder, "Toesig.Agent.exe")).ProductVersion?.Split('+')[0] ?? "";
+        Version built = Version.Parse(said);
+        h.Expect(WindowsUpdateSteps.SignatureOf(folder, built, _ => "valid") is null, "a build whose programs are all signed and whose agent names Toesig and the version offered passes");
+        h.Expect(WindowsUpdateSteps.SignatureOf(folder, new Version(9, 9, 9), _ => "valid") is { } other && other.Contains("version information", StringComparison.Ordinal), "one whose agent names another version is refused");
+        h.Expect(WindowsUpdateSteps.SignatureOf(folder, built, _ => "unsigned") is { } unsigned && unsigned.Contains("unsigned", StringComparison.Ordinal) && WindowsUpdateSteps.SignatureOf(folder, built, _ => "unknown") is not null && WindowsUpdateSteps.SignatureOf(folder, built, _ => "mismatch") is not null, "and one whose programs are unsigned, signed otherwise, or whose signature Windows cannot say, is refused unconditionally");
+        var paths = new List<string>();
+        _ = WindowsUpdateSteps.SignatureOf(folder, built, given =>
+        {
+            paths.AddRange(given);
+            return "valid";
+        });
+        h.Expect(paths.Any(path => path.EndsWith("Toesig.Agent.exe", StringComparison.OrdinalIgnoreCase)) && paths.Any(path => path.EndsWith("Toesig.Agent.Core.dll", StringComparison.OrdinalIgnoreCase)) && paths.All(path => path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)), "every program and library in the build is checked, the agent and its libraries among them");
+
+        string hooked = Path.Combine(Path.GetTempPath(), "toesig-settings-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(hooked);
+        try
+        {
+            File.WriteAllText(Path.Combine(hooked, "Toesig.Agent.runtimeconfig.json"), """{"runtimeOptions":{"configProperties":{"System.StartupHookProvider.IsSupported":true}}}""");
+            h.Expect(WindowsUpdateSteps.Settings(hooked) is { } hook && hook.Contains("outside what was checked", StringComparison.Ordinal), "a build whose runtime configuration turns startup hooks back on is refused: it would load code the signatures never covered");
+            File.WriteAllText(Path.Combine(hooked, "Toesig.Agent.runtimeconfig.json"), """{"runtimeOptions":{"additionalProbingPaths":["C:/elsewhere"]}}""");
+            h.Expect(WindowsUpdateSteps.Settings(hooked) is not null, "and so is one adding probing paths");
+            File.WriteAllText(Path.Combine(hooked, "Toesig.Agent.runtimeconfig.json"), """{"runtimeOptions":{"configProperties":{"STARTUP_HOOKS":"evil.dll"}}}""");
+            h.Expect(WindowsUpdateSteps.Settings(hooked) is not null, "and one naming a startup hook by the runtime's other spelling: only the options a genuine build writes are let through");
+            File.WriteAllText(Path.Combine(hooked, "Toesig.Agent.runtimeconfig.json"), """{"runtimeOptions":{"additionalProbingPaths":["x"]},"runtimeOptions":{"tfm":"net10.0"}}""");
+            h.Expect(WindowsUpdateSteps.Settings(hooked) is not null, "and one saying an option twice, the runtime reading the first and .NET the last");
+            File.WriteAllText(Path.Combine(hooked, "Toesig.Agent.runtimeconfig.json"), """{"runtimeOptions":{"configProperties":{"System.StartupHookProvider.IsSupported":false}}}""");
+            string[] reaching = ["""{"libraries":{"x":{"path":"../outside"}}}""", """{"targets":{"t":{"x":{"runtime":{"C:/x/evil.dll":{}}}}}}""", """{"targets":{"t":{"x":{"runtime":{"//attacker/share/evil.dll":{}}}}}}""", "{\"libraries\":{\"x\":{\"path\":\"\\u002e\\u002e/evil\"}}}"];
+            bool allRefused = true;
+            foreach (string deps in reaching)
+            {
+                File.WriteAllText(Path.Combine(hooked, "Toesig.Agent.deps.json"), deps);
+                allRefused &= WindowsUpdateSteps.Settings(hooked) is { } refusal && refusal.Contains("deps.json", StringComparison.Ordinal);
+            }
+
+            h.Expect(allRefused, "and one whose dependency list reaches outside its folder: up and out, to a drive, to another computer, or written with escapes");
+            File.Delete(Path.Combine(hooked, "Toesig.Agent.deps.json"));
+            File.WriteAllText(Path.Combine(hooked, "appsettings.json"), "{}");
+            h.Expect(WindowsUpdateSteps.Settings(hooked) is { } extra && extra.Contains("does not use", StringComparison.Ordinal), "and one holding a settings file the runtime does not use");
+            File.Delete(Path.Combine(hooked, "appsettings.json"));
+            h.Expect(WindowsUpdateSteps.Settings(hooked) is null && WindowsUpdateSteps.Settings(folder) is null, "while hooks turned off, and the build the tests make, pass");
+        }
+        finally
+        {
+            Directory.Delete(hooked, recursive: true);
+        }
+
+        var steps = new WindowsUpdateSteps(null!, null!, null!, null!, new Version(0, 0, 0), () => false, () => { }, _ => { });
+        h.Expect(steps.HealthyAsync(folder, built).GetAwaiter().GetResult(), "the new agent, run as Toesig.Agent.exe version, says its version: healthy");
+        h.Expect(!steps.HealthyAsync(folder, new Version(9, 9, 9)).GetAwaiter().GetResult(), "one that says another version is not");
+    }
+
+#if TOESIG_DEVELOPMENT
+    private static void Server(Harness h, string root)
+    {
+        h.Section("the Windows feed asked with the credential, a build that is not a Windows one never taken, and the download bounded (W35-S15-AC1, development build)");
+
+        using var authority = new TestAuthority();
+        string answer = "zip";
+        byte[] build = File.ReadAllBytes(Zip(root, ("Toesig.Agent.exe", "agent")));
+        using var server = new TestHttpsServer(authority.Server, request => (request.Path.Split('?')[0], answer) switch
+        {
+            ("/api/agent/release", "zip") => new ServedAnswer(200, $$"""{"version":"2.0.0","url":"{{Address(TestAuthority.Host + "/builds/toesig-2.0.0.zip")}}","sha256":"{{_hash}}"}"""),
+            ("/api/agent/release", "pkg") => new ServedAnswer(200, $$"""{"version":"2.0.0","url":"{{Address(TestAuthority.Host + "/builds/toesig-2.0.0.pkg")}}","sha256":"{{_hash}}"}"""),
+            ("/api/agent/release", "none") => new ServedAnswer(200, """{"version":null}"""),
+            ("/api/agent/release", _) => new ServedAnswer(500, "{}"),
+            ("/builds/toesig-2.0.0.zip", _) => new ServedAnswer(200, Bytes: build, ContentType: "application/zip"),
+            _ => new ServedAnswer(404),
+        });
+        string folder = Path.Combine(root, "server");
+        Directory.CreateDirectory(folder);
+        Toesig.Agent.Core.Configuration.LaunchConfiguration where = Toesig.Agent.Core.Configuration.LaunchConfiguration.Create("https://" + TestAuthority.Host, "wss://" + TestAuthority.Host + "/ws", Guid.NewGuid().ToString("D"), [TestAuthority.PinOf(authority.Server)], authority.WriteRoot(folder)).Configuration
+            ?? throw new InvalidOperationException("the test's configuration is refused");
+        var store = new Toesig.Agent.Core.Enrolment.CredentialStore(Path.Combine(folder, "credential"));
+        using var http = new System.Net.Http.HttpClient(Toesig.Agent.Core.Transport.AgentConnections.Handler(where, _ => { }, server.Connect));
+        var said = new List<string>();
+        var steps = new WindowsUpdateSteps(where, store, http, http, new Version(1, 0, 0), () => false, () => { }, said.Add);
+
+        h.Expect(steps.FeedAsync().GetAwaiter().GetResult() is (true, null) && server.Requests.Count == 0, "with no credential kept, the feed is not asked");
+        store.Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
+        (bool read, OfferedRelease? offered) = steps.FeedAsync().GetAwaiter().GetResult();
+        h.Expect(read && offered is { Version: { Major: 2 } } && server.Requests[^1].Path == "/" + WindowsUpdateSteps.FeedPath && server.Requests[^1].Headers.ContainsKey("Authorization"), "the Windows feed is asked with the credential, and a Windows build read");
+        answer = "pkg";
+        h.Expect(steps.FeedAsync().GetAwaiter().GetResult() is (true, null) && said.Count(line => line.Contains("not a Windows one", StringComparison.Ordinal)) == 1, "a build that is not a Windows one (the Mac's, from a server that does not yet tell platforms apart) is never taken, and said once");
+        h.Expect(steps.FeedAsync().GetAwaiter().GetResult() is (true, null) && said.Count(line => line.Contains("not a Windows one", StringComparison.Ordinal)) == 1, "not again and again");
+        answer = "none";
+        h.Expect(steps.FeedAsync().GetAwaiter().GetResult() is (true, null), "no build is none");
+        answer = "fault";
+        h.Expect(steps.FeedAsync().GetAwaiter().GetResult() is (false, null), "and a feed that fails is a feed not read");
+
+        string downloaded = Path.Combine(folder, "build.zip");
+        h.Expect(offered is not null && steps.DownloadAsync(offered, downloaded).GetAwaiter().GetResult() is null && File.ReadAllBytes(downloaded).SequenceEqual(build), "the build is downloaded whole");
+        h.Expect(offered is not null && steps.DownloadAsync(offered with { Url = new Uri(Address(TestAuthority.Host + "/builds/missing.zip")) }, Path.Combine(folder, "missing.zip")).GetAwaiter().GetResult() is { } missing && missing.Contains("404", StringComparison.Ordinal), "and one not there is said as not downloaded");
+    }
+#endif
 
     private static bool Throws(Action act)
     {

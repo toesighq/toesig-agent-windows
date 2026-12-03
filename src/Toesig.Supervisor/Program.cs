@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Reflection;
 using Toesig.Agent.Core.Diagnostics;
 using Toesig.Agent.Core.RunModel;
+using Toesig.Agent.Core.Update;
 
 // The supervisor (ADR-0072 item 3): one per user session, held by its own session-local lock, so a second one stops cleanly and
 // leaves the first in charge. A name held by something that is not a lock is tried again once a minute, saying so each time, until
@@ -38,10 +39,15 @@ using (mutex)
             throw new InvalidOperationException("a crash planted by the run model's test");
         }
 
-        string agent = DevelopmentHooks.AgentPath ?? Path.Combine(AppContext.BaseDirectory, "Toesig.Agent.exe");
+        // The agent the pointer names (ADR-0085 decision 1), read before each start, or the folder's own; and a new version whose agent
+        // keeps failing to start rolled back to the one before, and kept as failed so it is not installed again for a day (decision 7).
+        string programs = AppContext.BaseDirectory;
+        var rollback = new RollbackWatch();
         var loop = new SupervisorLoop(
             async stop =>
             {
+                (string agent, string? current) = DevelopmentHooks.AgentPath is { } planted ? (planted, null) : VersionPointer.Resolve(programs);
+
                 // Only the start can fail as "not started": a failure while waiting on a running agent is not one.
                 Process process;
                 try
@@ -51,12 +57,27 @@ using (mutex)
                 }
                 catch (Exception error) when (error is Win32Exception or InvalidOperationException)
                 {
+                    // A version whose agent cannot even be started counts towards its rollback too.
+                    if (rollback.NotStarted(current) && current is not null && Version.TryParse(current, out Version? broken))
+                    {
+                        _ = UpdateFailures.Remember(programs, broken, DateTimeOffset.UtcNow);
+                        log.Write(VersionPointer.Back(programs) ? $"version {current} could not be started, so it was rolled back to the one before" : $"version {current} could not be started, and there was no version to roll back to");
+                    }
+
                     throw new AgentNotStartedException(error);
                 }
 
                 using (process)
                 {
                     await process.WaitForExitAsync(stop).ConfigureAwait(false);
+                    if (rollback.Exited(current, process.ExitCode, DateTimeOffset.UtcNow) && current is not null && Version.TryParse(current, out Version? failed))
+                    {
+                        _ = UpdateFailures.Remember(programs, failed, DateTimeOffset.UtcNow);
+                        log.Write(VersionPointer.Back(programs)
+                            ? $"version {current} kept failing to start, so it was rolled back to the one before"
+                            : $"version {current} kept failing to start, and there was no version to roll back to");
+                    }
+
                     return process.ExitCode;
                 }
             },

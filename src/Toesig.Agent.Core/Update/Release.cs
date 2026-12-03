@@ -260,8 +260,30 @@ public static class VersionPointer
     }
 
     /// <summary>The agent the supervisor starts: the current version's, when the pointer names a sound folder, else the root's.</summary>
-    public static string AgentToStart(string programs) =>
-        Read(programs) is { } version && Start(programs, version) is { } agent ? agent : Path.Combine(programs, "Toesig.Agent.exe");
+    public static string AgentToStart(string programs) => Resolve(programs).Agent;
+
+    /// <summary>The agent to start and the version it is, from one read of the pointer: the version is null for the root's agent.</summary>
+    public static (string Agent, string? Version) Resolve(string programs) =>
+        Read(programs) is { } version && Start(programs, version) is { } agent ? (agent, version) : (Path.Combine(programs, "Toesig.Agent.exe"), null);
+
+    /// <summary>Removes every version folder but the current, the previous and <paramref name="running"/> (the one the agent runs from), as far as Windows lets it.</summary>
+    public static void Prune(string programs, string? running = null)
+    {
+        string versions = VersionsOf(programs);
+        if (!Directory.Exists(versions))
+        {
+            return;
+        }
+
+        string?[] keep = [Read(programs), Read(programs, "previous"), running];
+        foreach (string folder in Directory.EnumerateDirectories(versions))
+        {
+            if (!keep.Contains(Path.GetFileName(folder)) && !new DirectoryInfo(folder).Attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                ReleasePackage.RemoveQuietly(folder);
+            }
+        }
+    }
 
     // A version's agent, when its folder exists, is not a link, and holds the agent.
     private static string? Start(string programs, string version)

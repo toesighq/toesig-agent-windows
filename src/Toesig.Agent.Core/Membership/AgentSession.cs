@@ -121,6 +121,9 @@ public sealed class AgentSession : IFrameSink, IDisposable
     /// <summary>The admission whose indicator is on the screen, or null: what the notification-area icon says the student is in.</summary>
     public Admission? Admitted => _effects.Admitted;
 
+    /// <summary>Whether a membership is active now, asked of the live state: what the updater asks before anything it changes (ADR-0085 decision 5).</summary>
+    public bool InMembership => _effects.Held is { IsActive: true };
+
     /// <summary>The capture service, which the beat asks whether capture is interrupted.</summary>
     public CaptureService Capture => _capture;
 

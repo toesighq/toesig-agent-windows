@@ -70,6 +70,9 @@ internal static class InstallTests
         }
 
         h.Expect(StartupEntry.Read(places.User) is null, "and no startup entry: setup writes that, last");
+        File.WriteAllText(Path.Combine(places.Programs, "current"), "0.1.5");
+        File.WriteAllText(Path.Combine(places.Programs, "previous"), "0.1.4");
+        h.Expect(Installation.Install(package, places, "0.2.0") == agent && !File.Exists(Path.Combine(places.Programs, "current")) && !File.Exists(Path.Combine(places.Programs, "previous")), "installed again, an update's pointers are cleared, so the package just installed is what starts");
         h.Expect(Installation.Install(package, places, "0.2.0") == agent && places.User.OpenSubKey(Installation.UninstallKey)?.GetValue("DisplayVersion") as string == "0.2.0", "installed again, the files and the entry are replaced");
     }
 

@@ -98,6 +98,13 @@ public static class Installation
         }
 
         string agent = Path.Combine(to, AgentProgram);
+
+        // Installed again, the package at the root is what starts: an update's pointer left from before would keep an older version running.
+        foreach (string pointer in new[] { "current", "previous" })
+        {
+            File.Delete(Path.Combine(to, pointer));
+        }
+
         using RegistryKey entry = places.User.CreateSubKey(UninstallKey, writable: true);
         entry.SetValue("DisplayName", "Toesig", RegistryValueKind.String);
         entry.SetValue("Publisher", "Toesig", RegistryValueKind.String);

@@ -1,5 +1,3 @@
-using System.Globalization;
-
 namespace Toesig.Agent.Core.Update;
 
 /// <summary>What one update check came to.</summary>
@@ -79,6 +77,9 @@ public sealed class Updater(IUpdateSteps steps, string programs, string workspac
     public static readonly TimeSpan CoolOff = TimeSpan.FromDays(1);
 
     private int _checking;
+
+    /// <summary>The version folder this agent runs from, if any, which is never pruned under it.</summary>
+    public string? RunningFrom { get; init; }
     private bool _restartPending;
 
     /// <summary>One check, start to end; one at a time.</summary>
@@ -202,6 +203,7 @@ public sealed class Updater(IUpdateSteps steps, string programs, string workspac
             ReleasePackage.RemoveQuietly(folder);
             Directory.Move(fresh, folder);
             VersionPointer.Point(programs, offered.ToString(3));
+            VersionPointer.Prune(programs, RunningFrom);
             log($"version {offered} is now current");
             _restartPending = true;
         }
@@ -248,47 +250,11 @@ public sealed class Updater(IUpdateSteps steps, string programs, string workspac
         return outcome;
     }
 
-    // The failures, kept beside the pointer as "version time" lines, so a restarted or rolled-back agent does not try the same build again.
-    private string FailuresFile => Path.Combine(programs, "failed");
-
-    private DateTimeOffset? FailedAt(Version version)
-    {
-        try
-        {
-            if (!File.Exists(FailuresFile) || new FileInfo(FailuresFile).Length > 16 * 1024)
-            {
-                return null;
-            }
-
-            foreach (string line in File.ReadAllLines(FailuresFile))
-            {
-                string[] parts = line.Split(' ');
-                if (parts.Length == 2 && parts[0] == version.ToString(3) && DateTimeOffset.TryParse(parts[1], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset at))
-                {
-                    return at;
-                }
-            }
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            // Unreadable, nothing is known to have failed.
-        }
-
-        return null;
-    }
+    private DateTimeOffset? FailedAt(Version version) => UpdateFailures.FailedAt(programs, version);
 
     private void Remember(Version version, DateTimeOffset at)
     {
-        try
-        {
-            Directory.CreateDirectory(programs);
-            string[] kept = File.Exists(FailuresFile) && new FileInfo(FailuresFile).Length <= 16 * 1024 ? File.ReadAllLines(FailuresFile) : [];
-            string[] lines = [.. kept.Where(line => !line.StartsWith(version.ToString(3) + " ", StringComparison.Ordinal)).TakeLast(20), $"{version.ToString(3)} {at.UtcDateTime.ToString("O", CultureInfo.InvariantCulture)}"];
-            string written = FailuresFile + ".new-" + Guid.NewGuid().ToString("N");
-            File.WriteAllLines(written, lines);
-            File.Move(written, FailuresFile, overwrite: true);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        if (!UpdateFailures.Remember(programs, version, at))
         {
             log("a failed version could not be kept, so it may be tried again sooner than a day");
         }

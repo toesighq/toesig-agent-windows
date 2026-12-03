@@ -29,6 +29,9 @@ public static class ExitCodes
     /// seconds.
     /// </summary>
     public const int NotConfigured = 77;
+
+    /// <summary>The agent ended itself to start the version an update made current (ADR-0085 decision 8): started again at once.</summary>
+    public const int Updated = 78;
 }
 
 /// <summary>The names of the two session-local locks: one agent and one supervisor per user session (ADR-0072 item 4).</summary>
@@ -78,6 +81,7 @@ public static class SupervisorPolicy
         ExitCodes.LockHeld => new SupervisorDecision(true, LockRetryDelay, "another agent holds this session's lock; trying again in a minute"),
         ExitCodes.SessionEnded => new SupervisorDecision(true, RestartDelay, "the agent stopped for the end of the session, so it is started again once the session goes on"),
         ExitCodes.NotConfigured => new SupervisorDecision(true, LockRetryDelay, "the agent has no usable launch configuration; trying again in a minute"),
+        ExitCodes.Updated => new SupervisorDecision(true, TimeSpan.Zero, "the agent ended itself for an update, so the current version is started at once"),
         _ => new SupervisorDecision(true, RestartDelay, $"the agent exited with code {exitCode}; starting it again in ten seconds"),
     };
 
