@@ -1,8 +1,8 @@
 using System.Text.Json;
 using Toesig.Agent.Core.Capture;
 using Toesig.Agent.Core.Connection;
-using Toesig.Agent.Core.Surfaces;
 using Toesig.Agent.Core.Policy;
+using Toesig.Agent.Core.Surfaces;
 
 namespace Toesig.Agent.Core.Membership;
 
