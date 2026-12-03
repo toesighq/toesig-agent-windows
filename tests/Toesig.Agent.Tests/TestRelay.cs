@@ -16,6 +16,9 @@ namespace Toesig.Agent.Tests;
 internal sealed class TestRelay : IDisposable
 {
     private readonly BlockingCollection<string> _heard = [];
+    private readonly BlockingCollection<byte[]> _frames = [];
+    private readonly SemaphoreSlim _sending = new(1, 1);
+    private WebSocket? _socket;
     private readonly TestHttpsServer _server;
     private readonly Lock _gate = new();
     private (int? Status, string? Reason)? _closed;
@@ -28,17 +31,26 @@ internal sealed class TestRelay : IDisposable
     {
         _server = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: async (socket, _) =>
         {
+            Volatile.Write(ref _socket, socket);
             if (greeting is not null)
             {
                 await Send(socket, greeting);
             }
 
-            while (await Receive(socket, TimeSpan.FromSeconds(60)) is { } text)
+            while (await Receive(socket, TimeSpan.FromSeconds(60), _frames) is { } text)
             {
                 // Answered before it is handed to the test, so a test that has seen a message knows its answer is on its way.
                 if (answer?.Invoke(text) is { } reply)
                 {
-                    await Send(socket, reply);
+                    await _sending.WaitAsync();
+                    try
+                    {
+                        await Send(socket, reply);
+                    }
+                    finally
+                    {
+                        _sending.Release();
+                    }
                 }
 
                 _heard.Add(text);
@@ -80,6 +92,27 @@ internal sealed class TestRelay : IDisposable
     /// <summary>The next message the agent sent, or null when none comes within the wait (five seconds unless given).</summary>
     public string? Next(TimeSpan? wait = null) => _heard.TryTake(out string? text, wait ?? TimeSpan.FromSeconds(5)) ? text : null;
 
+    /// <summary>Sends <paramref name="text"/> to the agent now on the current connection, as a relay does when a proctor acts.</summary>
+    public void Send(string text)
+    {
+        WebSocket socket = Volatile.Read(ref _socket) ?? throw new InvalidOperationException("no connection to send on");
+        _sending.Wait();
+        try
+        {
+            Send(socket, text).GetAwaiter().GetResult();
+        }
+        finally
+        {
+            _sending.Release();
+        }
+    }
+
+    /// <summary>The next binary message (a frame in its envelope) the agent sent, or null when none comes within the wait.</summary>
+    public byte[]? NextFrame(TimeSpan? wait = null) => _frames.TryTake(out byte[]? frame, wait ?? TimeSpan.FromSeconds(5)) ? frame : null;
+
+    /// <summary>How many binary messages are waiting to be taken.</summary>
+    public int FramesWaiting => _frames.Count;
+
     /// <summary>Waits in real time, ten seconds at most, for the agent's close to reach the relay.</summary>
     public (int? Status, string? Reason)? WaitClosed()
     {
@@ -96,6 +129,8 @@ internal sealed class TestRelay : IDisposable
     {
         _server.Dispose();
         _heard.Dispose();
+        _frames.Dispose();
+        _sending.Dispose();
     }
 
     /// <summary>A greeting as the relay sends it, with the timings given as JSON numbers.</summary>
@@ -124,27 +159,36 @@ internal sealed class TestRelay : IDisposable
     private static Task Send(WebSocket socket, string text) =>
         socket.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, endOfMessage: true, CancellationToken.None);
 
-    // The next text message, or null when none comes in time or the socket closes.
-    private static async Task<string?> Receive(WebSocket socket, TimeSpan wait)
+    // The next text message, or null when none comes in time or the socket closes; binary messages on the way are kept apart as frames.
+    private static async Task<string?> Receive(WebSocket socket, TimeSpan wait, BlockingCollection<byte[]> frames)
     {
         using var limit = new CancellationTokenSource(wait);
-        var message = new MemoryStream();
         byte[] chunk = new byte[16 * 1024];
         try
         {
-            WebSocketReceiveResult received;
-            do
+            while (true)
             {
-                received = await socket.ReceiveAsync(chunk, limit.Token);
-                if (received.MessageType == WebSocketMessageType.Close)
+                var message = new MemoryStream();
+                WebSocketReceiveResult received;
+                do
                 {
-                    return null;
+                    received = await socket.ReceiveAsync(chunk, limit.Token);
+                    if (received.MessageType == WebSocketMessageType.Close)
+                    {
+                        return null;
+                    }
+
+                    message.Write(chunk, 0, received.Count);
+                }
+                while (!received.EndOfMessage);
+                if (received.MessageType == WebSocketMessageType.Binary)
+                {
+                    frames.Add(message.ToArray());
+                    continue;
                 }
 
-                message.Write(chunk, 0, received.Count);
+                return Encoding.UTF8.GetString(message.ToArray());
             }
-            while (!received.EndOfMessage);
-            return Encoding.UTF8.GetString(message.ToArray());
         }
         catch (Exception error) when (error is OperationCanceledException or WebSocketException)
         {

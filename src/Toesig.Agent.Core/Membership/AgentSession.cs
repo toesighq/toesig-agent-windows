@@ -1,0 +1,178 @@
+using System.Runtime.Versioning;
+using System.Text.Json;
+using Toesig.Agent.Core.Capture;
+using Toesig.Agent.Core.Connection;
+using Toesig.Agent.Core.Protocol;
+using Toesig.Agent.Core.Surfaces;
+
+namespace Toesig.Agent.Core.Membership;
+
+/// <summary>
+/// The agent's side of a membership on the relay connection (W35-S7, W35-S5): an admission's and a release's effects applied and
+/// acknowledged, a capture configuration and a still-keyframe request handed to capture for the membership they name, the topology said
+/// again to each new connection, and capture's frames and messages sent on the connection. Every directive has passed the schema copy
+/// before it reaches here; what the copy cannot say is checked here, and refused rather than guessed. It is the capture service's sink.
+/// The relay's receive loop calls it, one message at a time.
+/// </summary>
+[SupportedOSPlatform("windows")]
+public sealed class AgentSession : IFrameSink, IDisposable
+{
+    private readonly RelayConnection _connection;
+    private readonly Guid _tenant;
+    private readonly Action<string> _log;
+    private readonly CaptureService _capture;
+    private readonly MembershipEffects _effects;
+
+    /// <param name="connection">The connection whose directives this session answers and whose socket carries capture.</param>
+    /// <param name="tenant">The school the launch configuration names.</param>
+    /// <param name="indicator">The indicator on the student's screen.</param>
+    /// <param name="capture">Makes the capture service, given this session as the place its frames go.</param>
+    /// <param name="log">The agent's log, which names no value from a message.</param>
+    public AgentSession(RelayConnection connection, Guid tenant, IIndicatorSurface indicator, Func<IFrameSink, CaptureService> capture, Action<string> log)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(capture);
+        _connection = connection;
+        _tenant = tenant;
+        _log = log;
+        _capture = capture(this);
+        _effects = new MembershipEffects(indicator, _capture);
+        connection.Received += Handle;
+        connection.NewConnection += _capture.SayTopology;
+        connection.ActiveMembership = () => _effects.Held is { IsActive: true } held ? held.Id : null;
+    }
+
+    /// <summary>The capture service, which the beat asks whether capture is interrupted.</summary>
+    public CaptureService Capture => _capture;
+
+    public Task<bool> SendFrameAsync(byte[] frame) => _connection.SendBinaryAsync(frame);
+
+    public Task<bool> SendMessageAsync(byte[] message) => _connection.SendTextAsync(message);
+
+    public void Report(string line) => _log(line);
+
+    public void Dispose()
+    {
+        _connection.Received -= Handle;
+        _connection.NewConnection -= _capture.SayTopology;
+        _capture.Dispose();
+    }
+
+    private static Guid? Id(JsonElement body, string name) =>
+        body.TryGetProperty(name, out JsonElement value) && Guid.TryParse(value.GetString(), out Guid id) ? id : null;
+
+    private static string? Text(JsonElement body, string name) =>
+        body.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static string[] Effects(JsonElement body) =>
+        body.TryGetProperty("effects", out JsonElement effects) && effects.ValueKind == JsonValueKind.Array
+            ? [.. effects.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!)]
+            : [];
+
+    private void Handle(AcceptedMessage message)
+    {
+        switch (message.Schema)
+        {
+            case "AdmitDirective":
+                Admit(message.Body);
+                break;
+            case "ReleaseDirective":
+                Release(message.Body);
+                break;
+            case "CaptureConfig":
+                Configure(message.Body);
+                break;
+            case "StillKeyframeDirective":
+                if (Id(message.Body, "membershipId") is { } wanted && !_capture.StillKeyframe(wanted))
+                {
+                    _log("a still keyframe was asked for that capture could not give now (another membership, nothing captured, or inside five seconds)");
+                }
+
+                break;
+        }
+    }
+
+    private void Admit(JsonElement body)
+    {
+        if (Id(body, "membershipId") is not { } membership)
+        {
+            return;
+        }
+
+        string scopeText = body.TryGetProperty("profile", out JsonElement profile) ? Text(profile, "captureScope") ?? "" : "";
+
+        // A study room unless the admission plainly says the whole desktop: the narrower scope is the safe reading (ADR-0020).
+        CaptureScope scope = scopeText == "FULL_DESKTOP" ? CaptureScope.FullDesktop : CaptureScope.StudyWindows;
+        var admission = new Admission(membership, scope, Text(body, "roomName"), Text(body, "watchers"));
+        bool running = _effects.Held is { IsActive: true } held && held.Id == membership && _capture.IsCapturing;
+        EffectOutcome outcome = _effects.ApplyAdmission(admission, Effects(body));
+
+        // A re-admission after a reconnect finds capture already running: the topology is said again for the connection that now has
+        // it. A first admission's start has said it already.
+        if (running && outcome.Applied.Contains(MembershipEffects.CaptureStart))
+        {
+            _capture.SayTopology();
+        }
+
+        Acknowledge(membership, MembershipAcks.Admit, MembershipAcks.AdmitProblem, "admission", outcome);
+    }
+
+    private void Release(JsonElement body)
+    {
+        if (Id(body, "membershipId") is not { } membership)
+        {
+            return;
+        }
+
+        EffectOutcome outcome = _effects.ApplyRelease(membership, Effects(body));
+        Acknowledge(membership, MembershipAcks.Release, MembershipAcks.ReleaseProblem, "release", outcome);
+    }
+
+    private void Configure(JsonElement body)
+    {
+        (CaptureConfiguration? configuration, string? refusal) = CaptureConfiguration.Read(body);
+        if (configuration is null)
+        {
+            _log($"a capture configuration was refused: {refusal}");
+            return;
+        }
+
+        ReconfigureOutcome outcome = _capture.Configure(configuration);
+        if (outcome != ReconfigureOutcome.Applied)
+        {
+            _log($"a capture configuration was not applied ({outcome})");
+        }
+    }
+
+    private void Acknowledge(Guid membership, Func<Guid, Guid, Guid, EffectOutcome, byte[]> build, Func<ReadOnlyMemory<byte>, string?> problem, string what, EffectOutcome outcome)
+    {
+        if (outcome.Failed.Count > 0)
+        {
+            _log($"the {what} could not apply {string.Join(", ", outcome.Failed.Select(f => f.Effect))}: {string.Join("; ", outcome.Failed.Select(f => f.Detail))}");
+        }
+
+        if (_connection.Device is not { } device || device == Guid.Empty)
+        {
+            _log($"the {what}'s acknowledgement was not sent: this run has no device id");
+            return;
+        }
+
+        byte[] ack = build(_tenant, device, membership, outcome);
+        if (problem(ack) is { } wrong)
+        {
+            _log($"the {what}'s acknowledgement does not meet the schema ({wrong}), so it was not sent");
+            return;
+        }
+
+        // A lost acknowledgement is said; the relay sends an admission or a release it is still owed again on the next connection.
+        _ = _connection.SendTextAsync(ack).ContinueWith(
+            sent =>
+            {
+                if (sent.IsFaulted || sent.IsCanceled || !sent.Result)
+                {
+                    _log($"the {what}'s acknowledgement could not be written; the relay sends it again when it reconnects");
+                }
+            },
+            TaskScheduler.Default);
+    }
+}

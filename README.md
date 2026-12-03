@@ -73,8 +73,8 @@ four displays, each on its own. A locked screen or Windows' secure desktop stops
 picture is ever sent as current. Windows gives no picture of a screen until something on it is drawn, so a screen on which
 nothing at all moves after capture begins, or resumes after a failure, has no picture until something does; the agent never draws on it to get one. A
 rotated display is not captured yet rather than sent on its side. In a study room only the study browsers' windows may be captured; until that is built, a study
-room is captured not at all, never as the whole desktop. Nothing in the agent starts capture yet: admission to a room, which
-does, comes next.
+room is captured not at all, never as the whole desktop. Capture starts only when the relay admits the computer to a room, after the bar
+below is on the screen, and stops when the room releases it.
 
 ## What it shows
 
@@ -83,8 +83,8 @@ else a teacher's view adds, in the school's colours. It never takes the keyboard
 moves, lowers or fades it is refused, and anything that takes it off the screen anyway is noticed within a second and the bar put
 back. The agent asks Windows whether the bar can really be seen (not minimised, not covered, not on another desktop) rather than
 trusting that it was shown. That is noticed and put right, not impossible: a program can still cover the whole screen. It is drawn
-with Windows Forms, part of .NET, chosen because it costs a few megabytes and nothing at rest. Nothing connects it to capture yet:
-admission, which shows the bar before capture starts and refuses to capture without it, comes next.
+with Windows Forms, part of .NET, chosen because it costs a few megabytes and nothing at rest. An admission shows the bar before capture starts,
+and capture is refused if the bar cannot be seen; a release stops capture before the bar is taken away.
 
 ## How it runs
 

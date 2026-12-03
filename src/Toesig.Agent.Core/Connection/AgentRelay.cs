@@ -42,10 +42,11 @@ public sealed class AgentRelay : IDisposable
 
     /// <summary>
     /// Reads the configuration at <paramref name="configurationPath"/> and, when it is usable, starts the link with the credential store
-    /// at <paramref name="credentialPath"/>; null, with the reason said, when it is not.
+    /// at <paramref name="credentialPath"/>, after <paramref name="prepare"/> has attached what answers the relay; null, with the reason
+    /// said, when it is not.
     /// </summary>
-    public static AgentRelay? Start(string configurationPath, string credentialPath, string agentVersion, Action<string> log) =>
-        Start(configurationPath, credentialPath, agentVersion, log, connect: null, time: null, DistributionTier.Of(System.Reflection.Assembly.GetEntryAssembly()));
+    public static AgentRelay? Start(string configurationPath, string credentialPath, string agentVersion, Action<string> log, Action<RelayConnection>? prepare = null) =>
+        Start(configurationPath, credentialPath, agentVersion, log, connect: null, time: null, DistributionTier.Of(System.Reflection.Assembly.GetEntryAssembly()), prepare);
 
     internal static AgentRelay? Start(
         string configurationPath,
@@ -54,7 +55,8 @@ public sealed class AgentRelay : IDisposable
         Action<string> log,
         Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? connect,
         TimeProvider? time,
-        string tier = "DEVELOPER")
+        string tier = "DEVELOPER",
+        Action<RelayConnection>? prepare = null)
     {
         LaunchConfigurationResult read = LaunchConfigurationFile.Read(configurationPath);
         if (read.Configuration is not { } where)
@@ -68,6 +70,8 @@ public sealed class AgentRelay : IDisposable
         {
             Tier = tier,
         };
+        // What answers the relay is attached before the link starts, so no directive arrives before there is something to hear it.
+        prepare?.Invoke(connection);
         return new AgentRelay(new RelayLink(connection, log, time: time), log);
     }
 

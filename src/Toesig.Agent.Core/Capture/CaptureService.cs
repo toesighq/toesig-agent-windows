@@ -40,7 +40,7 @@ public sealed class CaptureService : ICaptureControl, IDisposable
     private readonly Func<IReadOnlyList<DisplayInfo>> _displays;
     private readonly IFrameSink _sink;
     private readonly Guid _tenant;
-    private readonly Guid _device;
+    private readonly Func<Guid?> _device;
     private readonly TimeProvider _time;
     private readonly TimeSpan _tick;
     private readonly FrameGate _gate = new();
@@ -59,8 +59,9 @@ public sealed class CaptureService : ICaptureControl, IDisposable
     private string? _reportedGap;
     private long _lastGapMs;
     private int _disposed;
+    private volatile bool _interrupted;
 
-    public CaptureService(ICaptureSource source, Func<IReadOnlyList<DisplayInfo>> displays, IFrameSink sink, Guid tenant, Guid device, TimeProvider time, TimeSpan? tick = null)
+    public CaptureService(ICaptureSource source, Func<IReadOnlyList<DisplayInfo>> displays, IFrameSink sink, Guid tenant, Func<Guid?> device, TimeProvider time, TimeSpan? tick = null)
     {
         _loop = new CaptureLoop(source);
         _displays = displays;
@@ -84,17 +85,11 @@ public sealed class CaptureService : ICaptureControl, IDisposable
         }
     }
 
-    /// <summary>Whether a display's last capture was interrupted, which the beat says as <c>locked</c> (W35-S5-AC8).</summary>
-    public bool IsInterrupted
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return _loop.IsInterrupted;
-            }
-        }
-    }
+    /// <summary>
+    /// Whether a display's last capture was interrupted, which the beat says as <c>locked</c> (W35-S5-AC8); kept by each tick and read
+    /// without the lock, so a beat never waits on a capture in progress.
+    /// </summary>
+    public bool IsInterrupted => _interrupted;
 
     /// <summary>How many frames the gate turned away: three already in flight, or captured before a stop.</summary>
     public int FramesTurnedAway => Volatile.Read(ref _turnedAway);
@@ -152,6 +147,7 @@ public sealed class CaptureService : ICaptureControl, IDisposable
             _held = null;
             _generation = _gate.Clear();
             ForgetGaps();
+            _interrupted = false;
         }
 
         // Frames handed over before the stop are being written; wait a little for them, so a release is not acknowledged over them.
@@ -264,6 +260,8 @@ public sealed class CaptureService : ICaptureControl, IDisposable
         {
             if (!_loop.IsCapturing || _held is not { } held)
             {
+                // Nothing captured is nothing interrupted, however capture ended.
+                _interrupted = false;
                 return;
             }
 
@@ -290,6 +288,8 @@ public sealed class CaptureService : ICaptureControl, IDisposable
             {
                 EvaluateGap(held, now);
             }
+
+            _interrupted = _loop.IsInterrupted;
         }
     }
 
@@ -297,7 +297,8 @@ public sealed class CaptureService : ICaptureControl, IDisposable
     private void Hand(OutgoingFrame frame, long now, int generation)
     {
         // A membership released while this tick ran (the release does not wait for the lock): nothing more of it goes.
-        if (!frame.Membership.IsActive || _held is null || generation != _generation)
+        // And none without the device it comes from: a run whose credential is not read has nothing to name.
+        if (!frame.Membership.IsActive || _held is null || generation != _generation || Device() is not { } device)
         {
             Interlocked.Increment(ref _turnedAway);
             return;
@@ -305,7 +306,7 @@ public sealed class CaptureService : ICaptureControl, IDisposable
 
         uint sequence = _sequences.GetValueOrDefault(frame.DisplayIndex) + 1;
         _sequences[frame.DisplayIndex] = sequence;
-        if (FrameEnvelope.Encode(new FrameIdentity(_tenant, _device, frame.Membership), frame.DisplayIndex, sequence, now, frame.IsKeyframe, frame.ChangeScore, frame.Picture) is not { } envelope)
+        if (FrameEnvelope.Encode(new FrameIdentity(_tenant, device, frame.Membership), frame.DisplayIndex, sequence, now, frame.IsKeyframe, frame.ChangeScore, frame.Picture) is not { } envelope)
         {
             return;
         }
@@ -351,7 +352,7 @@ public sealed class CaptureService : ICaptureControl, IDisposable
             {
                 _reportedGap = gap;
                 _lastGapMs = now;
-                if (CaptureMessages.ScopeGap(new FrameIdentity(_tenant, _device, held), gap) is { } said && CaptureMessages.ScopeGapProblem(said) is null)
+                if (Device() is { } device && CaptureMessages.ScopeGap(new FrameIdentity(_tenant, device, held), gap) is { } said && CaptureMessages.ScopeGapProblem(said) is null)
                 {
                     Say(said);
                 }
@@ -394,11 +395,14 @@ public sealed class CaptureService : ICaptureControl, IDisposable
 
     private void SayTopologyLocked()
     {
-        if (_held is { IsActive: true } held && CaptureMessages.Topology(new FrameIdentity(_tenant, _device, held), _shown) is { } topology && CaptureMessages.TopologyProblem(topology) is null)
+        if (_held is { IsActive: true } held && Device() is { } device && CaptureMessages.Topology(new FrameIdentity(_tenant, device, held), _shown) is { } topology && CaptureMessages.TopologyProblem(topology) is null)
         {
             Say(topology);
         }
     }
+
+    // The device the run's credential names, or null: nothing is sent naming no device.
+    private Guid? Device() => _device() is { } device && device != Guid.Empty ? device : null;
 
     // A message that could not be handed over is said, never thrown into the start or the tick that sent it.
     private void Say(byte[] message)

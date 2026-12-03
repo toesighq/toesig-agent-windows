@@ -3,7 +3,12 @@
        the Windows subsystem means no console appears at sign-in. -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <!-- Windows' own target, for the indicator it draws with Windows Forms (ADR-0083). -->
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <!-- Windows Forms asks that DPI awareness be set in code, not the manifest; the manifest keeps it, because every executable's manifest
+         must declare per-monitor awareness and the tests read it there (W35-S4-AC6, ADR-0072). The interface thread sets the same. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- .NET's startup hooks refused (ADR-0072 item 1, after the fifth milestone's security review, L4): the variable that names
          them cannot load code into a shipped program. .NET's profiler variables still can, accepted in ADR-0072's consequences. -->
@@ -12,6 +17,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../Toesig.Agent.Core/Toesig.Agent.Core.csproj" />
+    <ProjectReference Include="../Toesig.Agent.Surfaces/Toesig.Agent.Surfaces.csproj" />
   </ItemGroup>
 
   <!-- The distribution tier, set by the installer's build (S16) as -p:ToesigDistributionTier=FAMILY and read at the start; a build

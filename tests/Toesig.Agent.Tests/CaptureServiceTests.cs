@@ -25,7 +25,7 @@ internal static class CaptureServiceTests
         var clock = new TestClock();
         var source = new QuietSource();
         var sink = new RecordingSink();
-        using var service = new CaptureService(source, () => _two, sink, tenant, device, clock);
+        using var service = new CaptureService(source, () => _two, sink, tenant, () => device, clock);
         h.Expect(clock.WaitFor(_tick), "its tick is waiting before anything starts");
         h.Expect(Step(clock) && source.Captures == 0 && sink.Frames.IsEmpty, "a tick with nothing started captures nothing");
 
@@ -59,7 +59,7 @@ internal static class CaptureServiceTests
 
         var slowClock = new TestClock();
         var slow = new RecordingSink { Hold = true };
-        using var slowService = new CaptureService(new QuietSource(), () => _one, slow, tenant, device, slowClock);
+        using var slowService = new CaptureService(new QuietSource(), () => _one, slow, tenant, () => device, slowClock);
         var member = new HeldMembership(Guid.NewGuid());
         slowService.StartCapture(member, CaptureScope.FullDesktop);
         for (int i = 0; i < 5; i++)
@@ -76,7 +76,7 @@ internal static class CaptureServiceTests
 
         var throwingClock = new TestClock();
         var throwing = new RecordingSink { Throws = true };
-        using var thrown = new CaptureService(new QuietSource(), () => _one, throwing, tenant, device, throwingClock);
+        using var thrown = new CaptureService(new QuietSource(), () => _one, throwing, tenant, () => device, throwingClock);
         h.Expect(thrown.StartCapture(new HeldMembership(Guid.NewGuid()), CaptureScope.FullDesktop), "a sink that throws on every send: the start still captures, and is said true");
         h.Expect(Step(throwingClock) && Eventually.Reaches(() => throwing.Reports.Count(r => r.Contains("could not be handed over", StringComparison.Ordinal)), 2), "each send that threw is said");
         thrown.StopCapture();
@@ -88,7 +88,7 @@ internal static class CaptureServiceTests
         var gapSink = new RecordingSink();
         var gapSource = new QuietSource { GapOn = [0, 1] };
         var displays = new List<DisplayInfo>(_two);
-        using var gaps = new CaptureService(gapSource, () => displays, gapSink, tenant, device, gapClock);
+        using var gaps = new CaptureService(gapSource, () => displays, gapSink, tenant, () => device, gapClock);
         gaps.StartCapture(new HeldMembership(Guid.NewGuid()), CaptureScope.StudyWindows);
         for (int i = 0; i < 4; i++)
         {
@@ -112,8 +112,9 @@ internal static class CaptureServiceTests
         var failClock = new TestClock();
         var failSink = new RecordingSink();
         var failSource = new QuietSource { Fail = true };
-        using var failures = new CaptureService(failSource, () => _one, failSink, tenant, device, failClock);
-        failures.StartCapture(new HeldMembership(Guid.NewGuid()), CaptureScope.FullDesktop);
+        using var failures = new CaptureService(failSource, () => _one, failSink, tenant, () => device, failClock);
+        var failing = new HeldMembership(Guid.NewGuid());
+        failures.StartCapture(failing, CaptureScope.FullDesktop);
         for (int i = 0; i < 3; i++)
         {
             Step(failClock, TimeSpan.FromSeconds(2));
@@ -124,6 +125,9 @@ internal static class CaptureServiceTests
         failSource.Interrupt = true;
         Step(failClock, TimeSpan.FromSeconds(2));
         h.Expect(failSink.Reports.Count(r => r.Contains("interrupted", StringComparison.Ordinal)) == 1 && failures.IsInterrupted, "an interruption after it: said once, and the beat can say locked");
+        failing.Release();
+        Step(failClock, TimeSpan.FromSeconds(2));
+        h.Expect(!failures.IsInterrupted, "and once the membership is released, though nobody stopped capture, the beat no longer says locked");
     }
 
     // Ticks one at a time over <paramref name="by"/> (one tick when not given): each waits for the capture thread's timer before the

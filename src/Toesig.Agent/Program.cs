@@ -1,10 +1,14 @@
 using System.Reflection;
 using System.Runtime.Versioning;
+using Toesig.Agent.Core.Capture;
+using Toesig.Agent.Core.Capture.Windows;
 using Toesig.Agent.Core.Configuration;
 using Toesig.Agent.Core.Connection;
 using Toesig.Agent.Core.Diagnostics;
 using Toesig.Agent.Core.Enrolment;
+using Toesig.Agent.Core.Membership;
 using Toesig.Agent.Core.RunModel;
+using Toesig.Agent.Surfaces;
 
 // The agent (ADR-0072): one per user session, held by its session-local lock. Another agent already holding it, or something that is
 // not a lock holding its name, means this one exits with a code of its own, which the supervisor answers by trying again in a minute.
@@ -47,11 +51,16 @@ using (mutex)
 
         // The link to the relay, the configuration read once here (ADR-0072 item 4): with none usable, the agent stops with the code the
         // supervisor answers by trying again in a minute.
+        // What answers the relay is attached before the link starts: the indicator on its own interface thread (ADR-0083), the Windows
+        // capture source (ADR-0082), and the session that applies admissions and releases and sends capture on the connection. The hello
+        // reports the screen permission and the beat says locked while capture is interrupted.
+        using var surfaces = new AgentSurfaces(log.Write);
         using AgentRelay? relay = AgentRelay.Start(
             DevelopmentHooks.ConfigurationPath ?? LaunchConfigurationFile.DefaultPath,
             DevelopmentHooks.CredentialPath ?? CredentialStore.DefaultPath,
             version,
-            log.Write);
+            log.Write,
+            surfaces.Attach);
         if (relay is null)
         {
             return ExitCodes.NotConfigured;
@@ -81,6 +90,56 @@ using (mutex)
 DevelopmentHooks.SessionGoesOn();
 Environment.Exit(ExitCodes.SessionEnded);
 return ExitCodes.SessionEnded;
+
+/// <summary>
+/// What the agent puts on the student's screen and captures, attached to the relay connection before its link starts, and taken down when
+/// the agent ends: capture first, then the indicator, then the interface thread. If any of it cannot be made (the interface thread
+/// cannot start, say), the agent ends with a crash's code and the supervisor starts it again: an agent that could capture without being
+/// able to show the indicator must not run.
+/// </summary>
+internal sealed class AgentSurfaces(Action<string> log) : IDisposable
+{
+    private InterfaceThread? _ui;
+    private WindowsIndicator? _indicator;
+    private DesktopDuplicationSource? _source;
+    private AgentSession? _session;
+
+    public void Attach(RelayConnection connection)
+    {
+        _ui = new InterfaceThread();
+        _indicator = new WindowsIndicator(_ui);
+        _source = new DesktopDuplicationSource();
+        DesktopDuplicationSource source = _source;
+        _session = new AgentSession(
+            connection,
+            connection.Tenant,
+            _indicator,
+            sink => new CaptureService(source, source.Displays, sink, connection.Tenant, () => connection.Device, TimeProvider.System),
+            log);
+        AgentSession session = _session;
+        string? said = null;
+        connection.ScreenPermission = () =>
+        {
+            string permission = DesktopDuplicationSource.Permission(out string? reason);
+            if (reason is not null && reason != said)
+            {
+                log($"the screen permission is reported denied: {reason}");
+            }
+
+            said = reason;
+            return permission;
+        };
+        connection.Locked = () => session.Capture.IsInterrupted;
+    }
+
+    public void Dispose()
+    {
+        _session?.Dispose();
+        _source?.Dispose();
+        _indicator?.Dispose();
+        _ui?.Dispose();
+    }
+}
 
 /// <summary>The agent's program: its one constant of its own.</summary>
 internal static partial class Program

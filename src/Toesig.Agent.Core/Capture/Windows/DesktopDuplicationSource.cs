@@ -141,6 +141,56 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, IDisposabl
         return FrameAction.CopyNew;
     }
 
+    /// <summary>
+    /// What the hello reports for the screen permission (ADR-0082 decision 7): <c>granted</c> when Windows lists at least one display
+    /// attached to the desktop, this is not a Remote Desktop session and it is the session at the console, asked without opening a
+    /// duplication and touching no source's state; otherwise <c>denied</c>, with why in <paramref name="reason"/> for the agent's log.
+    /// </summary>
+    public static string Permission(out string? reason)
+    {
+        reason = null;
+        if (NativeMethods.GetSystemMetrics(0x1000) != 0)
+        {
+            reason = "this is a Remote Desktop session, where the screen is not captured";
+            return "denied";
+        }
+
+        if (NativeMethods.ProcessIdToSessionId((uint)Environment.ProcessId, out uint session) && session != NativeMethods.WTSGetActiveConsoleSessionId())
+        {
+            reason = "this session is not the one at the computer's screen (another user is signed in there)";
+            return "denied";
+        }
+
+        List<(IntPtr Adapter, IntPtr Output, OutputDesc Desc)> found;
+        try
+        {
+            found = Enumerate();
+        }
+        catch (ComFailedException)
+        {
+            reason = "Windows did not list the displays";
+            return "denied";
+        }
+
+        foreach (var (adapter, output, _) in found)
+        {
+            IntPtr a = adapter, o = output;
+            Com.Release(ref a);
+            Com.Release(ref o);
+        }
+
+        if (found.Count == 0)
+        {
+            reason = "Windows lists no display attached to this desktop";
+            return "denied";
+        }
+
+        return "granted";
+    }
+
+    /// <summary>The screen permission without its reason.</summary>
+    public static string Permission() => Permission(out _);
+
     /// <summary>The displays now, numbered as the agent numbers them: the primary 0, then the rest by position, at most four.</summary>
     public IReadOnlyList<DisplayInfo> Displays()
     {
@@ -610,6 +660,16 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, IDisposabl
     {
         [DllImport("dxgi.dll")]
         public static extern int CreateDXGIFactory1(Guid* iid, IntPtr* factory);
+
+        [DllImport("user32.dll")]
+        public static extern int GetSystemMetrics(int index);
+
+        [DllImport("kernel32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool ProcessIdToSessionId(uint process, out uint session);
+
+        [DllImport("kernel32.dll")]
+        public static extern uint WTSGetActiveConsoleSessionId();
 
         [DllImport("d3d11.dll")]
         public static extern int D3D11CreateDevice(IntPtr adapter, int driverType, IntPtr software, uint flags, IntPtr levels, uint count, uint sdk, IntPtr* device, int* level, IntPtr* context);

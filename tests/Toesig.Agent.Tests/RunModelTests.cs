@@ -62,7 +62,7 @@ internal static class RunModelTests
             List<string> source = ManifestProblems(File.ReadAllText(Path.Combine(root, "src", project, "app.manifest")));
             h.Expect(source.Count == 0, $"{project}'s manifest asks for nothing but the signed-in user's own rights and declares per-monitor DPI awareness{Listed(source)}");
 
-            string output = Path.Combine(root, "src", project, "bin", built, "net10.0");
+            string output = Path.Combine(root, "src", project, "bin", built, Framework(project));
             byte[] image = ReadOrEmpty(Path.Combine(output, project + ".exe"));
             h.Equal(Subsystem(image), WindowsGuiSubsystem, $"{project}.exe, as built, is a Windows program, not a console one");
             List<string> carried = ManifestProblems(EmbeddedManifest(image));
@@ -177,7 +177,7 @@ internal static class RunModelTests
         byte[] utf16 = Encoding.Unicode.GetBytes("TOESIG_TEST");
         foreach (string project in _shipped)
         {
-            string output = Path.Combine(root, "src", project, "bin", built, "net10.0");
+            string output = Path.Combine(root, "src", project, "bin", built, Framework(project));
             string[] binaries = Directory.Exists(output) ? [.. Directory.GetFiles(output).Where(f => f.EndsWith(".dll", StringComparison.Ordinal) || f.EndsWith(".exe", StringComparison.Ordinal))] : [];
             string[] naming = [.. binaries.Where(f => File.ReadAllBytes(f) is var bytes && (bytes.AsSpan().IndexOf(utf8) >= 0 || bytes.AsSpan().IndexOf(utf16) >= 0)).Select(f => Path.GetFileName(f))];
             h.Expect(binaries.Length >= 3 && naming.Length == 0, $"{project}'s release binaries ({binaries.Length}) name no development hook{(naming.Length == 0 ? "" : ": " + string.Join(", ", naming))}");
@@ -191,7 +191,7 @@ internal static class RunModelTests
         h.Section("on this computer: restarts, a held lock, a second supervisor, a crash, a squatted name and a failed start, with the real executables");
 
         string supervisor = Path.Combine(root, "src", "Toesig.Supervisor", "bin", built, "net10.0", "Toesig.Supervisor.exe");
-        string agent = Path.Combine(root, "src", "Toesig.Agent", "bin", built, "net10.0", "Toesig.Agent.exe");
+        string agent = Path.Combine(root, "src", "Toesig.Agent", "bin", built, Framework("Toesig.Agent"), "Toesig.Agent.exe");
         if (!File.Exists(supervisor) || !File.Exists(agent))
         {
             h.Expect(false, $"the executables are built beside the tests ({built})");
@@ -875,4 +875,8 @@ internal static class RunModelTests
             && properties.TryGetProperty("System.StartupHookProvider.IsSupported", out JsonElement supported)
             && supported.ValueKind == JsonValueKind.False;
     }
+
+    // The agent draws the indicator with Windows Forms, so it builds for Windows' own target; the supervisor needs no window.
+    private static string Framework(string project) => project == "Toesig.Agent" ? "net10.0-windows" : "net10.0";
+
 }

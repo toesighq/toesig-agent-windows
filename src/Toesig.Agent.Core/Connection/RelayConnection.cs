@@ -105,6 +105,8 @@ public sealed class RelayConnection
     private long _lastAnswered;
     private volatile bool _answered;
     private long _lastSent;
+    private Outbox? _outbox;
+    private object? _device;
     private long _lastAcknowledged;
 
     // Why the run gave the relay up, once it has (ADR-0080 decisions 3 and 4); what wakes the watch when the greeting comes, so the
@@ -153,6 +155,27 @@ public sealed class RelayConnection
 
     /// <summary>Each message the relay sent after its greeting that passed the schema and is one the agent acts on.</summary>
     public event Action<AcceptedMessage>? Received;
+
+    /// <summary>Raised once each connection is greeted and answered, so the agent can say again what a new connection must hear.</summary>
+    public event Action? NewConnection;
+
+    /// <summary>The school the launch configuration names.</summary>
+    public Guid Tenant => _where.Tenant;
+
+    /// <summary>The device id of the run under way, once its credential is read; the acknowledgements and frames name it.</summary>
+    public Guid? Device => Volatile.Read(ref _device) as Guid?;
+
+    /// <summary>The membership the agent holds, asked at each greeting so the hello names it (W35-S7-AC3); null when it holds none.</summary>
+    public Func<Guid?>? ActiveMembership { get; set; }
+
+    /// <summary>
+    /// What the hello reports for the screen permission (ADR-0081, ADR-0082 decision 7): <c>granted</c>, <c>denied</c> or
+    /// <c>unknown</c>, asked at each greeting; anything else, or none given, is <c>unknown</c>.
+    /// </summary>
+    public Func<string>? ScreenPermission { get; set; }
+
+    /// <summary>Whether capture is interrupted (W35-S5-AC8), asked at each beat: the beat then says <c>locked</c> instead of <c>active</c>.</summary>
+    public Func<bool>? Locked { get; set; }
 
     /// <summary>The first beat's sequence on each connection: 1, and another only in a test of the schema's ceiling.</summary>
     internal long FirstSequence { get; set; } = 1;
@@ -217,6 +240,7 @@ public sealed class RelayConnection
         _binary = _refused = _early = _failed = 0;
 
         CredentialState state = _store.Load(_where, out Guid device, out byte[]? secret);
+        Volatile.Write(ref _device, state == CredentialState.Kept ? device : null);
         if (state != CredentialState.Kept)
         {
             return NotOpened(state);
@@ -231,7 +255,7 @@ public sealed class RelayConnection
                 return failed;
             }
 
-            // One send at a time, as the socket allows: the hello, the beats and a close.
+            // One send at a time, as the socket allows: the hello, the beats, the agent's acknowledgements and frames, and a close.
             using var sending = new SemaphoreSlim(1, 1);
             RelayResult result = await ReadAsync(socket, device, sending, cancel).ConfigureAwait(false);
             return result with { Greeted = _greeted, Answered = _answered };
@@ -331,6 +355,9 @@ public sealed class RelayConnection
         }
         finally
         {
+            // Nothing more is queued on this connection once it ends; a send already queued completes false as the socket goes.
+            Volatile.Write(ref _outbox, null);
+
             // No stop's close starts after this, and one under way has started; then nothing the run started may wait on the socket any
             // longer, so the run's end can never be held by a send stuck on a peer that has stopped reading.
             await stopping.DisposeAsync().ConfigureAwait(false);
@@ -461,8 +488,8 @@ public sealed class RelayConnection
 
                 break;
             case AcceptedMessage { Schema: "ServerHello" } greeting:
-                // The screen permission is unknown until this agent can capture (ADR-0081 decision 2).
-                byte[] hello = AgentHello.Build(_where.Tenant, device, _agentVersion, Tier, "unknown");
+                // The screen permission as the agent's hook reports it (ADR-0082 decision 7), unknown without one, and the membership held.
+                byte[] hello = AgentHello.Build(_where.Tenant, device, _agentVersion, Tier, Permission(), Held());
                 if (AgentHello.Problem(hello) is { } problem)
                 {
                     Say($"the agent's own hello does not meet the schema ({problem}), so it was not sent");
@@ -484,6 +511,16 @@ public sealed class RelayConnection
                 _greeted = true;
                 await (_greetedWake?.CancelAsync() ?? Task.CompletedTask).ConfigureAwait(false);
                 _beating = BeatAsync(socket, device, Nonce(greeting.Body), timings.Beat, sending, stop, abandon, ending);
+                Volatile.Write(ref _outbox, new Outbox(socket, sending, stop, abandon));
+                try
+                {
+                    NewConnection?.Invoke();
+                }
+                catch (Exception error) when (error is not OutOfMemoryException)
+                {
+                    Once(ref _failed, $"the agent's handler for a new connection failed ({error.GetType().Name}); the connection goes on");
+                }
+
                 break;
             case AcceptedMessage accepted when _greeted:
                 // Once a stop is under way, no handler is given a message that was still in flight.
@@ -541,7 +578,7 @@ public sealed class RelayConnection
                 }
 
                 long number = sequence++;
-                byte[] beat = AgentHeartbeat.Build(_where.Tenant, device, number, nonce);
+                byte[] beat = AgentHeartbeat.Build(_where.Tenant, device, number, nonce, IsLocked() ? "locked" : "active");
                 if (AgentHeartbeat.Problem(beat) is { } problem)
                 {
                     if (!_beatSaid)
@@ -571,7 +608,7 @@ public sealed class RelayConnection
 
     // A message through the send gate, unless a stop is under way or the socket can no longer send: false when it was not sent for that.
     // What is about to be sent is noted first, inside the gate, so an answer to it can never arrive before the note.
-    private static async Task<bool> SendIfOpenAsync(ClientWebSocket socket, byte[] message, SemaphoreSlim sending, Action? noting, CancellationToken stop, CancellationToken abandon)
+    private static async Task<bool> SendIfOpenAsync(ClientWebSocket socket, byte[] message, SemaphoreSlim sending, Action? noting, CancellationToken stop, CancellationToken abandon, WebSocketMessageType type = WebSocketMessageType.Text)
     {
         await sending.WaitAsync(abandon).ConfigureAwait(false);
         try
@@ -582,7 +619,7 @@ public sealed class RelayConnection
             }
 
             noting?.Invoke();
-            await socket.SendAsync(message, WebSocketMessageType.Text, endOfMessage: true, abandon).ConfigureAwait(false);
+            await socket.SendAsync(message, type, endOfMessage: true, abandon).ConfigureAwait(false);
             return true;
         }
         finally
@@ -724,6 +761,70 @@ public sealed class RelayConnection
         }
     }
 
+    /// <summary>
+    /// Queues a text message the schema copy has passed on the connection now greeted, through the same gate as the beat; completes
+    /// true once it is written, and false at once when no connection is greeted, or when it could not be written or the connection ended.
+    /// </summary>
+    public Task<bool> SendTextAsync(byte[] message) => Send(message, WebSocketMessageType.Text);
+
+    /// <summary>Queues a frame in its envelope as a binary message, as <see cref="SendTextAsync"/> does a text one.</summary>
+    public Task<bool> SendBinaryAsync(byte[] frame) => Send(frame, WebSocketMessageType.Binary);
+
+    private Task<bool> Send(byte[] message, WebSocketMessageType type)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        return Volatile.Read(ref _outbox) is { } outbox ? SendQuietlyAsync(outbox, message, type) : Task.FromResult(false);
+    }
+
+    private static async Task<bool> SendQuietlyAsync(Outbox outbox, byte[] message, WebSocketMessageType type)
+    {
+        try
+        {
+            return await SendIfOpenAsync(outbox.Socket, message, outbox.Sending, null, outbox.Stop, outbox.Abandon, type).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is OperationCanceledException or WebSocketException or IOException or ObjectDisposedException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private string Permission()
+    {
+        try
+        {
+            string? said = ScreenPermission?.Invoke();
+            return said is "granted" or "denied" ? said : "unknown";
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            return "unknown";
+        }
+    }
+
+    private Guid? Held()
+    {
+        try
+        {
+            return ActiveMembership?.Invoke();
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
+
+    private bool IsLocked()
+    {
+        try
+        {
+            return Locked?.Invoke() == true;
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            return false;
+        }
+    }
+
     // A handler that fails is the agent's own fault, never the relay's: logged by its kind, and the connection goes on.
     private void Hand(AcceptedMessage accepted)
     {
@@ -833,3 +934,6 @@ public sealed class RelayConnection
         return false;
     }
 }
+
+/// <summary>The greeted connection's socket, send gate and tokens, through which the agent's own messages and frames are queued.</summary>
+internal sealed record Outbox(ClientWebSocket Socket, SemaphoreSlim Sending, CancellationToken Stop, CancellationToken Abandon);

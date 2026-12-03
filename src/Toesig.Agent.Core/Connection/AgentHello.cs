@@ -11,7 +11,14 @@ namespace Toesig.Agent.Core.Connection;
 /// </summary>
 public static class AgentHello
 {
-    public static byte[] Build(Guid tenant, Guid device, string agentVersion, string distributionTier, string screenPermission)
+    public static byte[] Build(Guid tenant, Guid device, string agentVersion, string distributionTier, string screenPermission) =>
+        Build(tenant, device, agentVersion, distributionTier, screenPermission, null);
+
+    /// <summary>
+    /// The hello naming the membership the agent holds, as the macOS agent's does, so the relay tells a reconnect from a restart and
+    /// stands down a membership the server no longer knows (W35-S7-AC3); null when it holds none.
+    /// </summary>
+    public static byte[] Build(Guid tenant, Guid device, string agentVersion, string distributionTier, string screenPermission, Guid? activeMembership)
     {
         using var body = new MemoryStream();
         using (var writer = new Utf8JsonWriter(body))
@@ -24,7 +31,14 @@ public static class AgentHello
             writer.WriteString("agentVersion", agentVersion);
             writer.WriteString("platform", "windows");
             writer.WriteString("signatureStatus", "unknown");
-            writer.WriteNull("activeMembershipId");
+            if (activeMembership is { } held)
+            {
+                writer.WriteString("activeMembershipId", held.ToString("D"));
+            }
+            else
+            {
+                writer.WriteNull("activeMembershipId");
+            }
             writer.WriteNull("activeExamSessionId");
             writer.WriteString("screenPermission", screenPermission);
             writer.WriteString("distributionTier", distributionTier);
