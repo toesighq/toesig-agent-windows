@@ -1,0 +1,430 @@
+using Toesig.Agent.Core.Membership;
+
+namespace Toesig.Agent.Core.Exam;
+
+/// <summary>The exam notice on the student's screen, which is also the camera's indicator (W35-S11-AC2, as the Mac's).</summary>
+public interface IExamNotice
+{
+    bool IsShowing { get; }
+
+    /// <summary>Draws <paramref name="line"/>: null when it is on the screen, else why not.</summary>
+    string? Show(string line);
+
+    void Clear();
+}
+
+/// <summary>A device the exam may open, the camera or the microphone. Closing is safe from any thread and when it is already closed.</summary>
+public interface IExamDevice
+{
+    bool IsOn { get; }
+
+    /// <summary>Opens it: null when it is on, else why not.</summary>
+    string? Open();
+
+    void Close();
+}
+
+/// <summary>Asks the student what they allow for this exam.</summary>
+public interface IExamAsk
+{
+    /// <summary>The student's answer; null when there is no way to ask on this computer, or the question was taken down unanswered.</summary>
+    Task<ExamGrant?> AskAsync(PrivacyState camera, PrivacyState microphone);
+
+    /// <summary>Takes the question off the screen, unanswered.</summary>
+    void Cancel();
+}
+
+/// <summary>An exam the relay started, as it named it.</summary>
+public sealed record ExamStart(Guid ExamSession, Guid Membership, IReadOnlyList<string> Effects, bool GrantAlreadyGiven);
+
+/// <summary>What starting an exam came to: the grant, whether it is to be reported (never for a resumed exam), and the effects' outcome.</summary>
+public sealed record ExamStarted(ExamGrant Grant, bool ReportGrant, EffectOutcome Outcome);
+
+/// <summary>
+/// Exam mode on Windows (W35-S11, CLAUDE.md section 8, as the macOS agent's ExamController). The camera and the microphone are opened only
+/// for an exam the relay started under the membership this computer holds, asked again after the student answers, and only as its grant
+/// allows: Windows' own privacy settings read first and a refusal there reported as the computer's, never worked around. The notice saying
+/// what the grant allowed is drawn before the camera opens, and the camera never opens without it; it is redrawn with the camera off if
+/// the camera will not open. The microphone opens only for a listening span, never with the exam, and never for a span already stopped. An
+/// exam's end stops what it names before it is confirmed; a release stops everything at once, whatever else is happening; a lost connection
+/// stops the microphone. Nothing is recorded on the computer. Its state is guarded, so a release or a stop is never kept waiting by a
+/// question on the student's screen.
+/// </summary>
+public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExamDevice microphone, IExamAsk ask, Func<(PrivacyState Camera, PrivacyState Microphone)> privacy, Func<string?> school)
+{
+    public const string CameraIndicatorShow = "CAMERA_INDICATOR_SHOW";
+    public const string CameraStart = "CAMERA_START";
+    public const string CameraStop = "CAMERA_STOP";
+    public const string MicStop = "MIC_STOP";
+    public const string CameraIndicatorClear = "CAMERA_INDICATOR_CLEAR";
+
+    private static readonly string[] _known = [CameraIndicatorShow, CameraStart, CameraStop, MicStop, CameraIndicatorClear];
+
+    private readonly Lock _gate = new();
+    private readonly HashSet<string> _stoppedSpans = new(StringComparer.Ordinal);
+    private ExamStart? _active;
+    private ExamGrant? _grant;
+    private ExamAllowance _allowance = ExamAllowance.Neither;
+    private Guid? _asking;
+    private readonly HashSet<Guid> _cancelled = [];
+
+    /// <summary>The exam running, if any.</summary>
+    public Guid? Active
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _active?.ExamSession;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Takes down the question for <paramref name="examSession"/> (any exam's when null), unanswered; it counts even if the question is not
+    /// on the screen yet, so a release or an end that comes first is never overtaken by it. Safe from any thread.
+    /// </summary>
+    public void CancelAsk(Guid? examSession = null)
+    {
+        bool cancel;
+        lock (_gate)
+        {
+            // Every exam an end or a release names is kept as cancelled, so a question shown for it later is never shown, and a mark for one
+            // exam never overwrites another's.
+            if (_cancelled.Count >= 64)
+            {
+                _cancelled.Clear();
+            }
+
+            foreach (Guid session in new[] { examSession ?? _asking ?? _active?.ExamSession }.OfType<Guid>())
+            {
+                _ = _cancelled.Add(session);
+            }
+
+            cancel = _asking is { } asking && (examSession is null || examSession == asking);
+        }
+
+        if (cancel)
+        {
+            ask.Cancel();
+        }
+    }
+
+    /// <summary>
+    /// Starts the exam the relay named: nothing unless <paramref name="stillHeld"/> says its membership is held, asked before the student is
+    /// asked and again after they answer; then the grant decided and each effect applied in order. Null when it is not this computer's to
+    /// answer (another membership, or none held).
+    /// </summary>
+    public async Task<ExamStarted?> StartAsync(ExamStart start, Func<Guid, bool> stillHeld)
+    {
+        ArgumentNullException.ThrowIfNull(start);
+        ArgumentNullException.ThrowIfNull(stillHeld);
+        if (!stillHeld(start.Membership))
+        {
+            return null;
+        }
+
+        bool askNow;
+        ExamGrant? grant;
+        lock (_gate)
+        {
+            bool sameExam = _active?.ExamSession == start.ExamSession && _grant is not null;
+            _active = start;
+            grant = sameExam ? _grant : null;
+            askNow = grant is null && !start.GrantAlreadyGiven;
+            if (askNow)
+            {
+                _asking = start.ExamSession;
+            }
+        }
+
+        bool resumed = grant is null && start.GrantAlreadyGiven;
+        bool answered = false;
+        if (grant is null)
+        {
+            if (askNow)
+            {
+                try
+                {
+                    (grant, answered) = await Ask(start).ConfigureAwait(false);
+                }
+#pragma warning disable CA1031 // A question that could not be shown is the computer unable to ask, never a question left open for ever.
+                catch (Exception)
+#pragma warning restore CA1031
+                {
+                    grant = new ExamGrant(GrantState.Unavailable, GrantState.Unavailable, "this computer could not ask the student");
+                }
+                finally
+                {
+                    lock (_gate)
+                    {
+                        _asking = null;
+                    }
+                }
+            }
+            else
+            {
+                grant = Resumed();
+            }
+        }
+
+        lock (_gate)
+        {
+            _asking = null;
+            bool ended = _cancelled.Remove(start.ExamSession) || _active?.ExamSession != start.ExamSession;
+            if (ended || !stillHeld(start.Membership))
+            {
+                // Ended, released or cancelled while the student was being asked: nothing is opened for it. The student's answer, if they
+                // gave one, is still reported, as the Mac reports it: the proctor needs it even when every effect failed.
+                if (_active?.ExamSession == start.ExamSession && !camera.IsOn)
+                {
+                    _active = null;
+                    _grant = null;
+                }
+
+                return new ExamStarted(
+                    answered ? grant : new ExamGrant(GrantState.NotRequested, GrantState.NotRequested, "the exam ended before the student answered"),
+                    answered,
+                    new EffectOutcome([], [.. start.Effects.Select(effect => new FailedEffect(effect, "the exam ended, or its membership was released, before the student answered"))]));
+            }
+
+            _grant = grant;
+            _allowance = StudentExamCopy.Allowance(grant);
+            return new ExamStarted(grant, !resumed, Apply(start.Effects, grant, () => stillHeld(start.Membership)));
+        }
+    }
+
+    /// <summary>
+    /// The exam's end: what it names is stopped before it is confirmed. An end for another exam than the one running is acknowledged and
+    /// changes nothing. The exam is forgotten once its camera is off, and its microphone closed with it.
+    /// </summary>
+    public EffectOutcome End(Guid examSession, IReadOnlyList<string> effects)
+    {
+        ArgumentNullException.ThrowIfNull(effects);
+        lock (_gate)
+        {
+            if (_active?.ExamSession != examSession)
+            {
+                return new EffectOutcome([.. effects.Where(_known.Contains)], [.. effects.Where(effect => !_known.Contains(effect)).Select(effect => new FailedEffect(effect, Unknown(effect)))]);
+            }
+
+            EffectOutcome outcome = Apply(effects, _grant ?? new ExamGrant(GrantState.NotRequested, GrantState.NotRequested), () => true);
+            if (!camera.IsOn)
+            {
+                microphone.Close();
+                _active = null;
+                _grant = null;
+            }
+
+            return outcome;
+        }
+    }
+
+    /// <summary>Whether a listening span may open the microphone: an exam running, the student not still being asked, and the microphone granted.</summary>
+    public bool MayListen(Guid examSession)
+    {
+        lock (_gate)
+        {
+            return _active?.ExamSession == examSession && _asking is null && _grant?.Mic == GrantState.Granted;
+        }
+    }
+
+    /// <summary>A listening span starts: the microphone opened only if it may be, and never for a span already stopped. Null when it is on, else why not.</summary>
+    public string? Listen(Guid examSession, string span)
+    {
+        lock (_gate)
+        {
+            if (_stoppedSpans.Contains(span))
+            {
+                return "the listening span had already been stopped";
+            }
+
+            if (!(_active?.ExamSession == examSession && _asking is null && _grant?.Mic == GrantState.Granted))
+            {
+                return _active?.ExamSession != examSession ? "no exam is running under that session"
+                    : _grant?.Mic == GrantState.Granted ? "the student is still being asked"
+                    : "the microphone was not granted for this exam";
+            }
+
+            return microphone.IsOn ? null : microphone.Open();
+        }
+    }
+
+    /// <summary>A listening span stops, whatever its reason: the microphone closed at once, and the span never opened again. Safe from any thread.</summary>
+    public void StopListening(string? span)
+    {
+        lock (_gate)
+        {
+            if (span is not null)
+            {
+                if (_stoppedSpans.Count >= 256)
+                {
+                    _stoppedSpans.Clear();
+                }
+
+                _ = _stoppedSpans.Add(span);
+            }
+
+            microphone.Close();
+        }
+    }
+
+    /// <summary>A lost connection: the microphone stops at once (a disconnected agent has no one listening); the camera and the exam carry on, as on the Mac.</summary>
+    public void ConnectionLost() => microphone.Close();
+
+    /// <summary>A release (CLAUDE.md section 8): the question taken down, the microphone and the camera stopped and the notice cleared, at once. True when all of it went.</summary>
+    public bool StopForRelease()
+    {
+        CancelAsk();
+        lock (_gate)
+        {
+            microphone.Close();
+            camera.Close();
+            if (!camera.IsOn && !microphone.IsOn)
+            {
+                notice.Clear();
+            }
+
+            bool stopped = !camera.IsOn && !microphone.IsOn && !notice.IsShowing;
+            if (stopped)
+            {
+                _active = null;
+                _grant = null;
+            }
+
+            return stopped;
+        }
+    }
+
+    // Restarted inside an exam the student already answered: not asked again, Windows' settings still have their say.
+    private ExamGrant Resumed()
+    {
+        (PrivacyState cameraPrivacy, PrivacyState micPrivacy) = privacy();
+        return new ExamGrant(cameraPrivacy == PrivacyState.Allowed ? GrantState.Granted : GrantState.Unavailable, micPrivacy == PrivacyState.Allowed ? GrantState.Granted : GrantState.Unavailable, Blocked(cameraPrivacy, micPrivacy));
+    }
+
+    // The student asked, unless the exam was cancelled before the question could be shown; true when they answered.
+    private async Task<(ExamGrant Grant, bool Answered)> Ask(ExamStart start)
+    {
+        (PrivacyState cameraPrivacy, PrivacyState micPrivacy) = privacy();
+        lock (_gate)
+        {
+            if (_cancelled.Contains(start.ExamSession))
+            {
+                return (new ExamGrant(GrantState.NotRequested, GrantState.NotRequested, "the exam ended before the student answered"), false);
+            }
+        }
+
+        // Carried on away from whichever thread answered (a window's own, say), so this controller's lock is never taken on it.
+        ExamGrant? answer = await ask.AskAsync(cameraPrivacy, micPrivacy).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        if (answer is null)
+        {
+            return (new ExamGrant(GrantState.Unavailable, GrantState.Unavailable, "this computer could not ask the student"), true);
+        }
+
+        // What Windows refuses stays refused by the computer, whatever the student said, and is reported as the computer's.
+        return (new ExamGrant(
+            cameraPrivacy == PrivacyState.Allowed ? answer.Camera : GrantState.Unavailable,
+            micPrivacy == PrivacyState.Allowed ? answer.Mic : GrantState.Unavailable,
+            Blocked(cameraPrivacy, micPrivacy) ?? answer.Detail), true);
+    }
+
+    private static string? Blocked(PrivacyState cameraPrivacy, PrivacyState micPrivacy)
+    {
+        var refused = new List<string>();
+        if (cameraPrivacy != PrivacyState.Allowed)
+        {
+            refused.Add($"the camera ({cameraPrivacy})");
+        }
+
+        if (micPrivacy != PrivacyState.Allowed)
+        {
+            refused.Add($"the microphone ({micPrivacy})");
+        }
+
+        return refused.Count == 0 ? null : $"Windows' privacy settings refuse {string.Join(" and ", refused)} to this agent";
+    }
+
+    // Called holding the gate.
+    private EffectOutcome Apply(IReadOnlyList<string> effects, ExamGrant grant, Func<bool> stillHeld)
+    {
+        var applied = new List<string>();
+        var failed = new List<FailedEffect>();
+        foreach (string effect in effects)
+        {
+            string? problem;
+            try
+            {
+                problem = effect switch
+                {
+                    CameraIndicatorShow => notice.Show(StudentExamCopy.Notice(school(), _allowance)),
+                    CameraStart => stillHeld() ? StartCamera(grant) : "the membership was released, so the camera was not opened",
+                    CameraStop => Stopped(camera),
+                    MicStop => Stopped(microphone),
+                    CameraIndicatorClear => camera.IsOn ? "the camera is still on, so its notice stays" : Cleared(),
+                    _ => Unknown(effect),
+                };
+            }
+#pragma warning disable CA1031 // A device that fails in a way nobody foresaw is that effect failed, by its kind, and the acknowledgement still goes.
+            catch (Exception error)
+#pragma warning restore CA1031
+            {
+                problem = $"{effect} failed: {error.GetType().Name}";
+            }
+
+            if (problem is null)
+            {
+                applied.Add(effect);
+            }
+            else
+            {
+                failed.Add(new FailedEffect(effect, problem.Length > 200 ? problem[..200] : problem));
+            }
+        }
+
+        return new EffectOutcome(applied, failed);
+    }
+
+    private string? StartCamera(ExamGrant grant)
+    {
+        if (grant.Camera != GrantState.Granted)
+        {
+            return grant.Camera == GrantState.Refused ? "the student did not grant the camera for this session" : $"the camera was not available on this computer ({grant.Detail ?? "not granted"})";
+        }
+
+        if (camera.IsOn)
+        {
+            return null;
+        }
+
+        // The notice says the camera is on before it is, and the camera never opens without it on the screen.
+        string? notShown = notice.Show(StudentExamCopy.Notice(school(), _allowance));
+        if (notShown is not null || !notice.IsShowing)
+        {
+            return $"the exam notice is not on the screen ({notShown ?? "not seen"}), so the camera was not opened";
+        }
+
+        if (camera.Open() is { } notStarted)
+        {
+            _allowance = StudentExamCopy.WithoutCamera(_allowance);
+            _ = notice.Show(StudentExamCopy.Notice(school(), _allowance));
+            return $"the camera would not open ({notStarted})";
+        }
+
+        return null;
+    }
+
+    private static string? Stopped(IExamDevice device)
+    {
+        device.Close();
+        return device.IsOn ? "it did not stop" : null;
+    }
+
+    private string? Cleared()
+    {
+        notice.Clear();
+        return notice.IsShowing ? "the notice did not clear" : null;
+    }
+
+    private static string Unknown(string effect) => $"this agent build does not know {(effect.Length > 40 ? effect[..40] : effect)}";
+}

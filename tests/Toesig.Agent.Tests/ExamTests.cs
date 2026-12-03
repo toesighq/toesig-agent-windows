@@ -1,0 +1,389 @@
+using System.Runtime.Versioning;
+using Microsoft.Win32;
+using Toesig.Agent.Core.Exam;
+using Toesig.Agent.Core.Membership;
+
+namespace Toesig.Agent.Tests;
+
+/// <summary>
+/// @ac(W35-S11-AC1) @ac(W35-S11-AC2) @ac(W35-S11-AC3) @ac(W35-S11-AC4) @ac(W35-S11-AC5) Exam mode's unit half (CLAUDE.md section 8, D117,
+/// ADR-0028, as W9 on macOS): the camera and microphone opened only for an exam under the membership held and only as its grant allows; the
+/// notice, in D117's words, drawn before the camera opens and redrawn if it will not; Windows' own privacy settings read and their refusal
+/// reported as the computer's, never worked around; the microphone opened only for a listening span; an exam's end, a release and a lost
+/// connection each stopping what they must first. No camera or microphone is ever opened in these tests: each is a stand-in that records
+/// what it was asked to do. The privacy settings are read from keys of the test's own.
+/// </summary>
+[SupportedOSPlatform("windows")]
+internal static class ExamTests
+{
+    private static readonly Guid _membership = Guid.Parse("99aabbcc-ddee-4ff0-8112-233445566778");
+    private static readonly Guid _session = Guid.Parse("aabbccdd-eeff-4001-8223-344556677889");
+
+    private static readonly Func<Guid, bool> _held = membership => membership == _membership;
+
+    private static readonly string[] _startEffects = [ExamController.CameraIndicatorShow, ExamController.CameraStart];
+    private static readonly string[] _endEffects = [ExamController.MicStop, ExamController.CameraStop, ExamController.CameraIndicatorClear];
+
+    public static void Run(Harness h)
+    {
+        Copy(h);
+        Starting(h);
+        Listening(h);
+        Ending(h);
+        Privacy(h);
+        Wire(h);
+    }
+
+    private static void Copy(Harness h)
+    {
+        h.Section("the exam notice in D117's words, one sentence for what the grant allowed (W35-S11-AC1)");
+
+        h.Expect(StudentExamCopy.Sentence(ExamAllowance.CameraAndMic) == "your camera is on for this exam, and your teacher can listen at any time", "camera and microphone");
+        h.Expect(StudentExamCopy.Sentence(ExamAllowance.CameraOnly) == "your camera is on for this exam, and your microphone is off", "the camera only");
+        h.Expect(StudentExamCopy.Sentence(ExamAllowance.MicOnly) == "your camera is off for this exam, and your teacher can listen at any time", "the microphone only");
+        h.Expect(StudentExamCopy.Sentence(ExamAllowance.Neither) == "this exam is running, and your camera and microphone are off", "neither");
+        h.Expect(StudentExamCopy.Notice("Greenside High", ExamAllowance.CameraOnly) == "Greenside High: your camera is on for this exam, and your microphone is off" && StudentExamCopy.Notice(null, ExamAllowance.Neither).StartsWith("Toesig: ", StringComparison.Ordinal), "after the school's name, or Toesig's own when the school's is not kept");
+        h.Expect(StudentExamCopy.WithoutCamera(ExamAllowance.CameraAndMic) == ExamAllowance.MicOnly && StudentExamCopy.WithoutCamera(ExamAllowance.CameraOnly) == ExamAllowance.Neither, "and said without the camera when it will not open");
+    }
+
+    private static (ExamController Exam, Fakes Fake) Make(PrivacyState camera = PrivacyState.Allowed, PrivacyState mic = PrivacyState.Allowed)
+    {
+        var fake = new Fakes();
+        var exam = new ExamController(fake.Notice, fake.Camera, fake.Mic, fake.Ask, () => (camera, mic), () => "Greenside High");
+        return (exam, fake);
+    }
+
+    private static void Starting(Harness h)
+    {
+        h.Section("an exam started under the membership held, the notice drawn before the camera opens, refusal told apart from unavailable (W35-S11-AC1, AC2, AC3)");
+
+        (ExamController exam, Fakes fake) = Make();
+        h.Expect(exam.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _ => false).GetAwaiter().GetResult() is null && fake.Events.Count == 0, "an exam naming another membership than the one held is not this computer's to answer: nothing is asked, shown or opened");
+        h.Expect(exam.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _ => false).GetAwaiter().GetResult() is null && fake.Events.Count == 0, "nor one with no membership held");
+        h.Expect(exam.StartAsync(new ExamStart(_session, Guid.NewGuid(), _startEffects, false), _held).GetAwaiter().GetResult() is null && fake.Events.Count == 0, "the membership the exam names is compared with the one held, not merely whether one is");
+
+        fake.Answer = new ExamGrant(GrantState.Granted, GrantState.Granted);
+        var started = exam.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        h.Expect(started is { Grant: { Camera: GrantState.Granted, Mic: GrantState.Granted } } && started.Outcome.Applied.SequenceEqual(_startEffects) && started.Outcome.Failed.Count == 0, "granted, the notice and the camera are applied and said so");
+        h.Expect(fake.Events.SequenceEqual(["asked", "notice: Greenside High: your camera is on for this exam, and your teacher can listen at any time", "notice: Greenside High: your camera is on for this exam, and your teacher can listen at any time", "camera open"]), "the student asked first, the notice drawn in D117's words, and only then the camera opened, the notice on the screen as it did");
+        h.Expect(!fake.Mic.IsOn, "the microphone is never opened with the exam: only a listening span opens it");
+
+        (ExamController refused, Fakes said) = Make();
+        said.Answer = new ExamGrant(GrantState.Refused, GrantState.Refused);
+        var no = refused.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        h.Expect(no is { Grant.Camera: GrantState.Refused } && no.Outcome.Failed.SingleOrDefault() is { Effect: ExamController.CameraStart } f && f.Detail.Contains("did not grant", StringComparison.Ordinal) && !said.Camera.IsOn, "a student who says no: the camera stays shut, said as not granted");
+        h.Expect(said.Events.Contains("notice: Greenside High: this exam is running, and your camera and microphone are off"), "and the notice says so");
+
+        (ExamController blocked, Fakes windows) = Make(camera: PrivacyState.BlockedForDesktopApps);
+        windows.Answer = new ExamGrant(GrantState.Granted, GrantState.Granted);
+        var computer = blocked.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        h.Expect(computer is { Grant: { Camera: GrantState.Unavailable, Mic: GrantState.Granted } } && computer.Grant.Detail is { } why && why.Contains("privacy settings", StringComparison.Ordinal) && !windows.Camera.IsOn, "Windows' settings refusing the camera to desktop apps: reported as the computer's (unavailable), never as the student's, and never worked around, though the student said yes");
+        h.Expect(windows.AskedWith == (PrivacyState.BlockedForDesktopApps, PrivacyState.Allowed), "and the question shown to the student knows Windows refuses it");
+
+        (ExamController resumed, Fakes again) = Make();
+        var back = resumed.StartAsync(new ExamStart(_session, _membership, _startEffects, true), _held).GetAwaiter().GetResult();
+        h.Expect(back is { Grant: { Camera: GrantState.Granted, Mic: GrantState.Granted } } && !again.Events.Contains("asked") && again.Camera.IsOn, "restarted inside an exam the student already answered: not asked again");
+
+        (ExamController broken, Fakes stuck) = Make();
+        stuck.Answer = new ExamGrant(GrantState.Granted, GrantState.Granted);
+        stuck.Camera.Fails = true;
+        var failed = broken.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        h.Expect(failed is not null && failed.Outcome.Failed.Single().Detail.Contains("would not open", StringComparison.Ordinal) && stuck.Events[^1] == "notice: Greenside High: your camera is off for this exam, and your teacher can listen at any time", "a camera that will not open is said so, and the notice redrawn with the camera off");
+
+        (ExamController hidden, Fakes unseen) = Make();
+        unseen.Answer = new ExamGrant(GrantState.Granted, GrantState.Granted);
+        unseen.Notice.Refuses = true;
+        var noNotice = hidden.StartAsync(new ExamStart(_session, _membership, [ExamController.CameraStart], false), _held).GetAwaiter().GetResult();
+        h.Expect(noNotice is not null && noNotice.Outcome.Failed.Single().Detail.Contains("not on the screen", StringComparison.Ordinal) && !unseen.Camera.IsOn, "a notice that will not show: the camera is never opened without it");
+
+        (ExamController none, Fakes nobody) = Make();
+        nobody.Answer = null;
+        var cannot = none.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        h.Expect(cannot is { Grant: { Camera: GrantState.Unavailable, Mic: GrantState.Unavailable } }, "a computer that cannot ask the student reports both unavailable");
+
+        (ExamController unknown, _) = Make();
+        var odd = unknown.StartAsync(new ExamStart(_session, _membership, ["SOMETHING_NEW"], true), _held).GetAwaiter().GetResult();
+        h.Expect(odd is not null && odd.Outcome.Failed.Single().Detail.Contains("does not know", StringComparison.Ordinal), "an effect this build does not know is reported failed, never acknowledged");
+
+        var builtNone = new NotYetBuilt();
+        var today = new ExamController(builtNone, builtNone, builtNone, builtNone, () => (PrivacyState.Allowed, PrivacyState.Allowed), () => null);
+        var windowsToday = today.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        h.Expect(windowsToday is { Grant: { Camera: GrantState.Unavailable, Mic: GrantState.Unavailable } } && windowsToday.Outcome.Applied.Count == 0 && windowsToday.Outcome.Failed.Count == 2, "this Windows build, with no camera, microphone or notice yet, says so: every effect failed with its reason, the grant unavailable");
+    }
+
+    private static void Listening(Harness h)
+    {
+        h.Section("the microphone opened only for a listening span, and only as the grant allows (W35-S11-AC4, ADR-0028)");
+
+        (ExamController exam, Fakes fake) = Make();
+        h.Expect(exam.Listen(_session, "span-1") is { } none && none.Contains("no exam", StringComparison.Ordinal) && !fake.Mic.IsOn, "no exam running: the microphone stays shut, and that is said");
+        fake.Answer = new ExamGrant(GrantState.Granted, GrantState.Refused);
+        _ = exam.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        h.Expect(exam.Listen(_session, "span-1") is { } refused && refused.Contains("not granted", StringComparison.Ordinal) && !fake.Mic.IsOn, "the microphone not granted: it stays shut");
+        h.Expect(exam.Listen(Guid.NewGuid(), "span-1") is not null, "nor for another exam's span");
+
+        (ExamController granted, Fakes ears) = Make();
+        ears.Answer = new ExamGrant(GrantState.Granted, GrantState.Granted);
+        _ = granted.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        h.Expect(granted.Listen(_session, "span-1") is null && ears.Mic.IsOn, "granted, a listening span opens the microphone");
+        granted.StopListening("span-1");
+        h.Expect(!ears.Mic.IsOn, "and its stop closes it");
+        h.Expect(granted.Listen(_session, "span-2") is null && ears.Mic.IsOn, "a new span opens it again");
+        granted.ConnectionLost();
+        h.Expect(!ears.Mic.IsOn && ears.Camera.IsOn, "a lost connection closes the microphone; the camera and the exam carry on");
+    }
+
+    private static void Ending(Harness h)
+    {
+        h.Section("an exam's end and a release stop the camera and microphone before they are confirmed (W35-S11-AC5)");
+
+        (ExamController exam, Fakes fake) = Make();
+        fake.Answer = new ExamGrant(GrantState.Granted, GrantState.Granted);
+        _ = exam.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        _ = exam.Listen(_session, "span-1");
+        EffectOutcome stale = exam.End(Guid.NewGuid(), _endEffects);
+        h.Expect(stale.Applied.SequenceEqual(_endEffects) && fake.Camera.IsOn && fake.Mic.IsOn, "an end for another exam than the one running is acknowledged and changes nothing");
+        EffectOutcome ended = exam.End(_session, _endEffects);
+        h.Expect(ended.Applied.SequenceEqual(_endEffects) && !fake.Camera.IsOn && !fake.Mic.IsOn && !fake.Notice.IsShowing && exam.Active is null, "the exam's own end stops the microphone and the camera and clears the notice before it is confirmed, and the exam is over");
+        h.Expect(exam.End(_session, [ExamController.CameraIndicatorClear]).Applied.Count == 1, "an end sent again is applied again, nothing left to stop");
+
+        (ExamController clearing, Fakes order) = Make();
+        order.Answer = new ExamGrant(GrantState.Granted, GrantState.Granted);
+        _ = clearing.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        EffectOutcome early = clearing.End(_session, [ExamController.CameraIndicatorClear]);
+        h.Expect(early.Failed.Single().Detail.Contains("still on", StringComparison.Ordinal) && order.Notice.IsShowing, "the notice is never cleared while the camera is on");
+
+        (ExamController released, Fakes all) = Make();
+        all.Answer = new ExamGrant(GrantState.Granted, GrantState.Granted);
+        _ = released.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        _ = released.Listen(_session, "span-1");
+        h.Expect(released.StopForRelease() && !all.Camera.IsOn && !all.Mic.IsOn && !all.Notice.IsShowing && released.Active is null, "a release stops the microphone and the camera and clears the notice, all before it is confirmed");
+        (ExamController stubborn, Fakes held) = Make();
+        held.Answer = new ExamGrant(GrantState.Granted, GrantState.Granted);
+        _ = stubborn.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        held.Camera.WillNotClose = true;
+        h.Expect(!stubborn.StopForRelease() && held.Notice.IsShowing, "a camera that will not stop is said as not stopped, and its notice stays on the screen");
+
+        (ExamController asking, Fakes waiting) = Make();
+        waiting.Hold = new TaskCompletionSource<ExamGrant?>();
+        Task<ExamStarted?> pending = asking.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held);
+        asking.CancelAsk();
+        h.Expect(waiting.Cancelled, "a question still on the screen is taken down at once by an end or a release, never waited on");
+        waiting.Hold.SetResult(new ExamGrant(GrantState.Granted, GrantState.Granted));
+        ExamStarted? afterCancel = pending.GetAwaiter().GetResult();
+        h.Expect(afterCancel is { ReportGrant: true, Grant.Camera: GrantState.Granted } && afterCancel.Outcome.Applied.Count == 0 && !waiting.Camera.IsOn, "and an answer that comes after it opens nothing, though the student said yes; their answer is still reported, as the Mac reports it");
+
+        (ExamController releasing, Fakes during) = Make();
+        bool stillHeld = true;
+        during.Hold = new TaskCompletionSource<ExamGrant?>();
+        Task<ExamStarted?> asked = releasing.StartAsync(new ExamStart(_session, _membership, _startEffects, false), membership => stillHeld && membership == _membership);
+        stillHeld = false;
+        during.Hold.SetResult(new ExamGrant(GrantState.Granted, GrantState.Granted));
+        ExamStarted? afterRelease = asked.GetAwaiter().GetResult();
+        h.Expect(afterRelease is not null && afterRelease.Outcome.Applied.Count == 0 && !during.Camera.IsOn, "a membership released while the student was being asked: the membership asked again after the answer, and nothing opened under it");
+
+        (ExamController beforehand, Fakes first) = Make();
+        beforehand.CancelAsk(_session);
+        ExamStarted? endedFirst = beforehand.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        h.Expect(endedFirst is not null && !first.Events.Contains("asked") && endedFirst.Outcome.Applied.Count == 0 && !first.Camera.IsOn, "an end that comes before its start's question is even shown still counts: the student is never asked, and nothing opens");
+
+        (ExamController twoExams, Fakes two) = Make();
+        Guid other = Guid.Parse("bbccddee-ff00-4112-8334-455667788990");
+        two.Hold = new TaskCompletionSource<ExamGrant?>();
+        Task<ExamStarted?> askingC = twoExams.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held);
+        twoExams.CancelAsk(other);
+        h.Expect(!two.Cancelled, "an end for another exam never takes down the question on the screen for this one");
+        two.Hold.SetResult(new ExamGrant(GrantState.Granted, GrantState.Granted));
+        _ = askingC.GetAwaiter().GetResult();
+        int askedBefore = two.Events.Count(e => e == "asked");
+        ExamStarted? b = twoExams.StartAsync(new ExamStart(other, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        h.Expect(b is not null && two.Events.Count(e => e == "asked") == askedBefore && b.Outcome.Applied.Count == 0, "an end for another exam, arriving while one exam's question is up, still counts for that other exam: its student is never asked");
+
+        (ExamController throwing, Fakes broke) = Make();
+        broke.Throws = true;
+        ExamStarted? thrown = throwing.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        h.Expect(thrown is { Grant: { Camera: GrantState.Unavailable, Mic: GrantState.Unavailable } } && throwing.Listen(_session, "span-x") is { } stuck && !stuck.Contains("still being asked", StringComparison.Ordinal), "a question that cannot be shown is the computer unable to ask, and never leaves the exam stuck asking");
+
+        (ExamController resuming, Fakes back) = Make();
+        ExamStarted? resumedAgain = resuming.StartAsync(new ExamStart(_session, _membership, _startEffects, true), _held).GetAwaiter().GetResult();
+        h.Expect(resumedAgain is { ReportGrant: false }, "a resumed exam's grant is not reported again: nobody was asked");
+
+        (ExamController spans, Fakes ears) = Make();
+        ears.Answer = new ExamGrant(GrantState.Granted, GrantState.Granted);
+        _ = spans.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        spans.StopListening("span-9");
+        h.Expect(spans.Listen(_session, "span-9") is { } stopped && stopped.Contains("already been stopped", StringComparison.Ordinal) && !ears.Mic.IsOn, "a span whose stop came first never opens the microphone after it");
+        _ = spans.Listen(_session, "span-10");
+        EffectOutcome cameraOnly = spans.End(_session, [ExamController.CameraStop, ExamController.CameraIndicatorClear]);
+        h.Expect(cameraOnly.Failed.Count == 0 && !ears.Mic.IsOn && spans.Active is null && spans.Listen(_session, "span-11") is not null, "an end that stops the camera forgets the exam and closes the microphone with it, though it did not name it");
+    }
+
+    private static void Privacy(Harness h)
+    {
+        h.Section("Windows' own camera and microphone privacy settings read, each refusal its own state (W35-S11-AC3)");
+
+        string keyName = @"Software\Toesig\Tests\" + Guid.NewGuid().ToString("N");
+        try
+        {
+            using RegistryKey user = Registry.CurrentUser.CreateSubKey(keyName + @"\user");
+            using RegistryKey machine = Registry.CurrentUser.CreateSubKey(keyName + @"\machine");
+            var settings = new PrivacySettings(user, machine);
+            h.Expect(settings.Camera() == PrivacyState.Allowed && settings.Microphone() == PrivacyState.Allowed, "nothing written: allowed, as Windows takes it");
+            const string Store = @"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\";
+            using (RegistryKey key = user.CreateSubKey(Store + @"webcam\NonPackaged"))
+            {
+                key.SetValue("Value", "Deny");
+            }
+
+            h.Expect(settings.Camera() == PrivacyState.BlockedForDesktopApps && settings.Microphone() == PrivacyState.Allowed, "desktop apps refused the camera: that switch, read as its own state, the microphone untouched");
+            using (RegistryKey key = user.CreateSubKey(Store + "webcam"))
+            {
+                key.SetValue("Value", "Deny");
+            }
+
+            h.Expect(settings.Camera() == PrivacyState.BlockedForApps, "all apps refused it: that state");
+            using (RegistryKey key = machine.CreateSubKey(Store + "microphone"))
+            {
+                key.SetValue("Value", "Deny");
+            }
+
+            h.Expect(settings.Microphone() == PrivacyState.BlockedForDevice, "the microphone off for the whole computer: that state");
+            using (RegistryKey key = machine.CreateSubKey(@"Software\Policies\Microsoft\Windows\AppPrivacy"))
+            {
+                key.SetValue("LetAppsAccessCamera", 2, RegistryValueKind.DWord);
+            }
+
+            h.Expect(settings.Camera() == PrivacyState.BlockedByPolicy, "and an administrator's policy refusing it: that state, above the rest");
+            using (RegistryKey key = machine.CreateSubKey(@"Software\Policies\Microsoft\Windows\AppPrivacy"))
+            {
+                key.SetValue("LetAppsAccessMicrophone", "2", RegistryValueKind.String);
+            }
+
+            h.Expect(settings.Microphone() == PrivacyState.BlockedByPolicy, "read whether it is written as a number or as text");
+            h.Expect(PrivacySettings.Explained(PrivacyState.BlockedForDesktopApps, "camera") is { } words && words.Contains("Let desktop apps access your camera", StringComparison.Ordinal) && PrivacySettings.Explained(PrivacyState.Allowed, "camera") is null, "each explained to the family in words that say where to look, never worked around");
+        }
+        finally
+        {
+            Registry.CurrentUser.DeleteSubKeyTree(keyName, throwOnMissingSubKey: false);
+        }
+    }
+
+    private static void Wire(Harness h)
+    {
+        h.Section("what the agent tells the relay about an exam meets the schema copy");
+
+        Guid tenant = Guid.NewGuid(), device = Guid.NewGuid();
+        var outcome = new EffectOutcome([ExamController.CameraIndicatorShow], [new FailedEffect(ExamController.CameraStart, "the student did not grant the camera for this session")]);
+        h.Expect(ExamWire.Problem(ExamWire.StartAck(tenant, device, _session, outcome), "ExamStartAck") is null, "the start's acknowledgement");
+        h.Expect(ExamWire.Problem(ExamWire.EndAck(tenant, device, _session, outcome), "ExamEndAck") is null, "the end's");
+        h.Expect(ExamWire.Problem(ExamWire.Grant(tenant, device, _session, new ExamGrant(GrantState.Unavailable, GrantState.Granted, new string('d', 300))), "ExamGrantReport") is null, "the grant, its detail held to the schema's length");
+        h.Expect(ExamWire.Problem(ExamWire.ListenFailed(tenant, device, _session, "span-1", "the microphone was not granted for this exam"), "ListenFailed") is null, "and a listening span that could not open");
+    }
+
+    private sealed class Fakes
+    {
+        public List<string> Events { get; } = [];
+
+        public ExamGrant? Answer { get; set; } = new(GrantState.Granted, GrantState.Granted);
+
+        public TaskCompletionSource<ExamGrant?>? Hold { get; set; }
+
+        public bool Throws { get; set; }
+
+        public bool Cancelled { get; private set; }
+
+        public (PrivacyState, PrivacyState) AskedWith { get; private set; }
+
+        public FakeNotice Notice { get; }
+
+        public FakeDevice Camera { get; }
+
+        public FakeDevice Mic { get; }
+
+        public FakeAsk Ask { get; }
+
+        public Fakes()
+        {
+            Notice = new FakeNotice(this);
+            Camera = new FakeDevice(this, "camera");
+            Mic = new FakeDevice(this, "microphone");
+            Ask = new FakeAsk(this);
+        }
+
+        public sealed class FakeNotice(Fakes fakes) : IExamNotice
+        {
+            public bool IsShowing { get; private set; }
+
+            public bool Refuses { get; set; }
+
+            public string? Show(string line)
+            {
+                if (Refuses)
+                {
+                    return "the test's notice refuses";
+                }
+
+                fakes.Events.Add("notice: " + line);
+                IsShowing = true;
+                return null;
+            }
+
+            public void Clear()
+            {
+                fakes.Events.Add("notice cleared");
+                IsShowing = false;
+            }
+        }
+
+        public sealed class FakeDevice(Fakes fakes, string name) : IExamDevice
+        {
+            public bool IsOn { get; private set; }
+
+            public bool Fails { get; set; }
+
+            public bool WillNotClose { get; set; }
+
+            public string? Open()
+            {
+                if (Fails)
+                {
+                    return $"the test's {name} fails";
+                }
+
+                if (name == "camera" && !fakes.Notice.IsShowing)
+                {
+                    fakes.Events.Add($"{name} opened with no notice");
+                }
+
+                fakes.Events.Add($"{name} open");
+                IsOn = true;
+                return null;
+            }
+
+            public void Close()
+            {
+                if (!WillNotClose)
+                {
+                    IsOn = false;
+                }
+            }
+        }
+
+        public sealed class FakeAsk(Fakes fakes) : IExamAsk
+        {
+            public Task<ExamGrant?> AskAsync(PrivacyState camera, PrivacyState microphone)
+            {
+                fakes.Events.Add("asked");
+                fakes.AskedWith = (camera, microphone);
+                if (fakes.Throws)
+                {
+                    throw new InvalidOperationException("the test's question cannot be shown");
+                }
+
+                return fakes.Hold?.Task ?? Task.FromResult(fakes.Answer);
+            }
+
+            public void Cancel() => fakes.Cancelled = true;
+        }
+    }
+}

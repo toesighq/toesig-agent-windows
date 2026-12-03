@@ -1,0 +1,116 @@
+using System.Text.Json;
+using Toesig.Agent.Core.Connection;
+using Toesig.Agent.Core.Membership;
+
+namespace Toesig.Agent.Core.Exam;
+
+/// <summary>What the agent tells the relay about an exam (W35-S11): the grant, each acknowledgement, and a listening span it could not open.</summary>
+public static class ExamWire
+{
+    public static byte[] StartAck(Guid tenant, Guid device, Guid examSession, EffectOutcome outcome) => Ack("examStartAck", tenant, device, examSession, outcome);
+
+    public static byte[] EndAck(Guid tenant, Guid device, Guid examSession, EffectOutcome outcome) => Ack("examEndAck", tenant, device, examSession, outcome);
+
+    public static byte[] Grant(Guid tenant, Guid device, Guid examSession, ExamGrant grant)
+    {
+        ArgumentNullException.ThrowIfNull(grant);
+        return Build("examGrant", tenant, device, examSession, writer =>
+        {
+            writer.WriteString("camera", ExamGrant.Wire(grant.Camera));
+            writer.WriteString("mic", ExamGrant.Wire(grant.Mic));
+            if (grant.Detail is { Length: > 0 } detail)
+            {
+                writer.WriteString("detail", detail.Length > 200 ? detail[..200] : detail);
+            }
+        });
+    }
+
+    public static byte[] ListenFailed(Guid tenant, Guid device, Guid examSession, string spanId, string detail)
+    {
+        ArgumentNullException.ThrowIfNull(spanId);
+        ArgumentNullException.ThrowIfNull(detail);
+        return Build("listenFailed", tenant, device, examSession, writer =>
+        {
+            writer.WriteString("spanId", spanId);
+            writer.WriteString("detail", detail.Length > 200 ? detail[..200] : detail);
+        });
+    }
+
+    /// <summary>Why a message does not meet the schema copy's <paramref name="schema"/>, or null when it does.</summary>
+    public static string? Problem(byte[] message, string schema) => Outbound.Problem(message, schema);
+
+    private static byte[] Ack(string type, Guid tenant, Guid device, Guid examSession, EffectOutcome outcome)
+    {
+        ArgumentNullException.ThrowIfNull(outcome);
+        return Build(type, tenant, device, examSession, writer =>
+        {
+            writer.WriteStartArray("applied");
+            foreach (string effect in outcome.Applied)
+            {
+                writer.WriteStringValue(effect);
+            }
+
+            writer.WriteEndArray();
+            writer.WriteStartArray("failed");
+            foreach (FailedEffect failed in outcome.Failed)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("effect", failed.Effect);
+                writer.WriteString("detail", failed.Detail);
+                writer.WriteEndObject();
+            }
+
+            writer.WriteEndArray();
+        });
+    }
+
+    private static byte[] Build(string type, Guid tenant, Guid device, Guid examSession, Action<Utf8JsonWriter> fields)
+    {
+        using var body = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(body))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("type", type);
+            writer.WriteString("tenantId", tenant.ToString("D"));
+            writer.WriteString("deviceId", device.ToString("D"));
+            writer.WriteString("protocolVersion", ProtocolVersion.Current);
+            writer.WriteString("examSessionId", examSession.ToString("D"));
+            fields(writer);
+            writer.WriteEndObject();
+        }
+
+        return body.ToArray();
+    }
+}
+
+/// <summary>
+/// What this agent build has for exam mode on Windows: no camera, no microphone, no notice and no way to ask the student yet (the live half
+/// of W35-S11, blocked on virtualisation). Each says so when it is asked to open or show, so every effect that needs one is reported failed
+/// with its reason, never acknowledged, and the grant is reported as the computer's: unavailable.
+/// </summary>
+public sealed class NotYetBuilt : IExamNotice, IExamDevice, IExamAsk
+{
+    private const string Why = "exam mode's camera, microphone and notice are not built into this Windows agent yet";
+
+    public bool IsShowing => false;
+
+    public bool IsOn => false;
+
+    public string? Show(string line) => Why;
+
+    public void Clear()
+    {
+    }
+
+    public string? Open() => Why;
+
+    public void Close()
+    {
+    }
+
+    public Task<ExamGrant?> AskAsync(PrivacyState camera, PrivacyState microphone) => Task.FromResult<ExamGrant?>(null);
+
+    public void Cancel()
+    {
+    }
+}

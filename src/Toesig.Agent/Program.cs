@@ -198,7 +198,8 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             new WindowsAppInventory(),
             TimeProvider.System,
             extensions,
-            policy);
+            policy,
+            Exam(theme));
         OpenExtensionChannel(extensions, _session, policy);
         StartUpdates(connection, _session);
 
@@ -249,6 +250,15 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
                 status.Announce(PolicyCopy.Closed(app, room));
             }
         };
+    }
+
+    // Exam mode (W35-S11): Windows' own privacy settings read, and, until the live half is built, no camera, microphone or notice, each
+    // saying so, so every exam effect that needs one is reported failed with its reason and never acknowledged.
+    private static Toesig.Agent.Core.Exam.ExamController Exam(ThemeCache theme)
+    {
+        var none = new Toesig.Agent.Core.Exam.NotYetBuilt();
+        Toesig.Agent.Core.Exam.PrivacySettings privacy = Toesig.Agent.Core.Exam.PrivacySettings.ForThisUser();
+        return new Toesig.Agent.Core.Exam.ExamController(none, none, none, none, () => (privacy.Camera(), privacy.Microphone()), () => theme.Read()?.DisplayName);
     }
 
     // The browser extension's channel (W35-S14-AC2, AC3): this user's pipe, each frame checked by the channel and what it carries passed to

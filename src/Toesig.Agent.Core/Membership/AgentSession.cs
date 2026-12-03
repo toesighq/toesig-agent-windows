@@ -3,6 +3,7 @@ using System.Text.Json;
 using Toesig.Agent.Core.Capture;
 using Toesig.Agent.Core.Chat;
 using Toesig.Agent.Core.Connection;
+using Toesig.Agent.Core.Exam;
 using Toesig.Agent.Core.Extension;
 using Toesig.Agent.Core.Findings;
 using Toesig.Agent.Core.Inventory;
@@ -33,6 +34,14 @@ public sealed class AgentSession : IFrameSink, IDisposable
     private readonly IAppInventory? _inventory;
     private readonly ExtensionChannel? _extension;
     private readonly PolicyController? _policy;
+    private readonly ExamController? _exam;
+
+    // Exam work one at a time and in the order the relay sent it, off the relay's receive loop: asking the student can take as long as they
+    // take, and an end or a stop must never overtake the start it follows.
+    private readonly System.Threading.Channels.Channel<Func<Task>> _examWork = System.Threading.Channels.Channel.CreateUnbounded<Func<Task>>(new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true });
+
+    // The membership a release is ending, marked before anything else is done, so no exam work queued behind the release opens anything under it.
+    private volatile object? _releasing;
 
     // What the extension said, waiting to go (W35-S14-AC3): one send at a time, the newest tab list only, and activity held to a budget,
     // so neither a flood from the student's own computer nor a slow connection queues without end, and what waits goes only if its
@@ -74,8 +83,14 @@ public sealed class AgentSession : IFrameSink, IDisposable
     /// <param name="time">The clock the application list is sampled by, every five seconds; the system's when not given.</param>
     /// <param name="extension">The browser extension's channel (W35-S14-AC3): which browsers it covers, and what it matched; none when not given.</param>
     /// <param name="policy">The room's policy (W35-S14-AC1): the extension's web rules and the blocked applications; none when not given, and POLICY_APPLY then fails.</param>
-    public AgentSession(RelayConnection connection, Guid tenant, IIndicatorSurface indicator, Func<IFrameSink, CaptureService> capture, Action<string> log, ThemeCache? theme = null, ChatController? chat = null, EvasionScanner? scanner = null, IAppInventory? inventory = null, TimeProvider? time = null, ExtensionChannel? extension = null, PolicyController? policy = null)
+    /// <param name="exam">Exam mode (W35-S11): the camera, the microphone and their notice; none when not given, and exams are not answered.</param>
+    public AgentSession(RelayConnection connection, Guid tenant, IIndicatorSurface indicator, Func<IFrameSink, CaptureService> capture, Action<string> log, ThemeCache? theme = null, ChatController? chat = null, EvasionScanner? scanner = null, IAppInventory? inventory = null, TimeProvider? time = null, ExtensionChannel? extension = null, PolicyController? policy = null, ExamController? exam = null)
     {
+        _exam = exam;
+        if (exam is not null)
+        {
+            _ = Task.Run(ExamWorkAsync);
+        }
         _policy = policy;
         ArgumentNullException.ThrowIfNull(connection);
         _extension = extension;
@@ -112,6 +127,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
 
         connection.Received += Handle;
         connection.NewConnection += _capture.SayTopology;
+        connection.ConnectionLost += ExamConnectionLost;
         connection.ActiveMembership = () => _effects.Held is { IsActive: true } held ? held.Id : null;
 
         // Last, once everything it uses is in place.
@@ -139,6 +155,9 @@ public sealed class AgentSession : IFrameSink, IDisposable
         _appTimer?.Dispose();
         _connection.Received -= Handle;
         _connection.NewConnection -= _capture.SayTopology;
+        _connection.ConnectionLost -= ExamConnectionLost;
+        _examWork.Writer.TryComplete();
+        _ = _exam?.StopForRelease();
         if (_policy is not null)
         {
             _policy.Closed -= ReportClosed;
@@ -211,6 +230,18 @@ public sealed class AgentSession : IFrameSink, IDisposable
                 break;
             case "EvasionScanRequest":
                 Scan(Text(message.Body, "requestId"), Text(message.Body, "reason"));
+                break;
+            case "ExamStartDirective":
+                ExamStarted(message.Body);
+                break;
+            case "ExamEndDirective":
+                ExamEnded(message.Body);
+                break;
+            case "ListenStartDirective":
+                ListenStarted(message.Body);
+                break;
+            case "ListenStopDirective":
+                ListenStopped(message.Body);
                 break;
             case "PolicyBundle":
                 if (_policy is not null && RoomPolicy.Read(message.Body) is { } bundle)
@@ -612,6 +643,126 @@ public sealed class AgentSession : IFrameSink, IDisposable
         Forward();
     }
 
+    // Whether a membership is held now and no release is ending it: asked before the student is asked, after they answer and before the camera.
+    private bool StillHeld(Guid membership) =>
+        !(_releasing is Guid releasing && releasing == membership) && _effects.Held is { IsActive: true } held && held.Id == membership;
+
+    private async Task ExamWorkAsync()
+    {
+        await foreach (Func<Task> work in _examWork.Reader.ReadAllAsync().ConfigureAwait(false))
+        {
+            if (_disposed)
+            {
+                continue;
+            }
+
+            try
+            {
+                await work().ConfigureAwait(false);
+            }
+#pragma warning disable CA1031 // Exam work that meets something nobody foresaw is said, and the next message is still handled.
+            catch (Exception error)
+#pragma warning restore CA1031
+            {
+                _log($"exam work ended early ({error.GetType().Name})");
+            }
+        }
+    }
+
+    private void Queue(Func<Task> work) => _ = _examWork.Writer.TryWrite(work);
+
+    // A lost connection: the microphone stops at once, whatever else exam work is doing; the camera and the exam carry on.
+    private void ExamConnectionLost() => _exam?.ConnectionLost();
+
+    private void ExamStarted(JsonElement body)
+    {
+        if (_exam is null || Id(body, "examSessionId") is not { } session || Id(body, "membershipId") is not { } membership
+            || _connection.Device is not { } device || device == Guid.Empty)
+        {
+            return;
+        }
+
+        var start = new ExamStart(session, membership, Effects(body), body.TryGetProperty("grantAlreadyGiven", out JsonElement given) && given.ValueKind == JsonValueKind.True);
+        Queue(async () =>
+        {
+            // Only for the membership this computer holds, and no release ending it; another's is not this computer's to answer.
+            if (await _exam.StartAsync(start, StillHeld).ConfigureAwait(false) is not { } result)
+            {
+                return;
+            }
+
+            // A resumed exam's grant is not reported again: the student was not asked, and the server already holds their answer.
+            if (result.ReportGrant)
+            {
+                SendExam(ExamWire.Grant(_tenant, device, session, result.Grant), "ExamGrantReport", "the exam's grant");
+            }
+
+            SendExam(ExamWire.StartAck(_tenant, device, session, result.Outcome), "ExamStartAck", "the exam's start acknowledgement");
+        });
+    }
+
+    private void ExamEnded(JsonElement body)
+    {
+        if (_exam is null || Id(body, "examSessionId") is not { } session || _connection.Device is not { } device || device == Guid.Empty)
+        {
+            return;
+        }
+
+        string[] effects = Effects(body);
+
+        // That exam's question, if it is still on the screen, taken down at once; the end itself waits its turn behind the start.
+        _exam.CancelAsk(session);
+        Queue(() =>
+        {
+            SendExam(ExamWire.EndAck(_tenant, device, session, _exam.End(session, effects)), "ExamEndAck", "the exam's end acknowledgement");
+            return Task.CompletedTask;
+        });
+    }
+
+    private void ListenStarted(JsonElement body)
+    {
+        if (_exam is null || Id(body, "examSessionId") is not { } session || Id(body, "membershipId") is not { } membership
+            || Text(body, "spanId") is not { } span || _connection.Device is not { } device || device == Guid.Empty)
+        {
+            return;
+        }
+
+        Queue(() =>
+        {
+            // Never on a connection that has gone: a span from it is over, and nobody is listening.
+            string? problem = !_connection.Connected ? "the connection the span was asked on has gone"
+                : StillHeld(membership) ? _exam.Listen(session, span) : "this computer holds no such membership";
+            if (problem is not null)
+            {
+                SendExam(ExamWire.ListenFailed(_tenant, device, session, span, problem), "ListenFailed", "the listening span's failure");
+            }
+
+            return Task.CompletedTask;
+        });
+    }
+
+    // A listening span's stop: the microphone closed at once, never behind other exam work, and the span never opened after it.
+    private void ListenStopped(JsonElement body) => _exam?.StopListening(Text(body, "spanId"));
+
+    private void SendExam(byte[] message, string schema, string what)
+    {
+        if (ExamWire.Problem(message, schema) is { } wrong)
+        {
+            _log($"{what} does not meet the schema ({wrong}), so it was not sent");
+            return;
+        }
+
+        _ = _connection.SendTextAsync(message).ContinueWith(
+            sent =>
+            {
+                if (sent.IsFaulted || sent.IsCanceled || !sent.Result)
+                {
+                    _log($"{what} could not be written");
+                }
+            },
+            TaskScheduler.Default);
+    }
+
     // An application the room blocks was closed: said to the server as the Mac says it, for the membership it was closed under only.
     private void ReportClosed(Guid membership, string app, string room, bool first)
     {
@@ -672,7 +823,16 @@ public sealed class AgentSession : IFrameSink, IDisposable
             return;
         }
 
+        // The exam's camera and microphone stopped before the release is confirmed (CLAUDE.md section 8), the membership marked first so no
+        // exam work behind the release opens anything under it; one that would not stop is said as capture not stopped, as on the Mac.
+        _releasing = membership;
+        bool examStopped = _exam?.StopForRelease() ?? true;
         EffectOutcome outcome = _effects.ApplyRelease(membership, Effects(body));
+        if (!examStopped)
+        {
+            outcome = new EffectOutcome([.. outcome.Applied.Where(effect => effect != MembershipEffects.CaptureStop)], [.. outcome.Failed, new FailedEffect(MembershipEffects.CaptureStop, "the exam's camera or microphone did not stop")]);
+        }
+
         Acknowledge(membership, MembershipAcks.Release, MembershipAcks.ReleaseProblem, "release", outcome);
     }
 

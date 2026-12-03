@@ -166,6 +166,9 @@ public sealed class RelayConnection
     /// <summary>Raised once each connection is greeted and answered, so the agent can say again what a new connection must hear.</summary>
     public event Action? NewConnection;
 
+    /// <summary>Raised once a connection that was live has gone, before any attempt at the next one.</summary>
+    public event Action? ConnectionLost;
+
     /// <summary>The school the launch configuration names.</summary>
     public Guid Tenant => _where.Tenant;
 
@@ -278,8 +281,23 @@ public sealed class RelayConnection
         }
         finally
         {
+            bool was = _live;
             _live = false;
             CryptographicOperations.ZeroMemory(secret);
+            if (was)
+            {
+                // Said once a live connection has gone, so what must not outlast it (a microphone listening, W35-S11-AC4) stops at once;
+                // whatever a listener meets never changes how the run ended.
+                try
+                {
+                    ConnectionLost?.Invoke();
+                }
+#pragma warning disable CA1031 // A listener's fault is its own; the run's result stands.
+                catch (Exception)
+#pragma warning restore CA1031
+                {
+                }
+            }
         }
     }
 
