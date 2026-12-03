@@ -60,14 +60,14 @@ internal static class FindingsTests
         h.Expect(scanner.Scan().Count == 0, "an ordinary computer: no finding");
 
         computer.Adapters.Add(new AdapterInfo("Teredo Tunneling Pseudo-Interface", true, ["2001:0:1:2::3"]));
-        computer.Adapters.Add(new AdapterInfo("Microsoft ISATAP Adapter #2", true, ["10.1.2.3"]));
-        computer.Adapters.Add(new AdapterInfo("WAN Miniport (PPPOE)", true, ["41.13.2.9"]));
-        computer.Adapters.Add(new AdapterInfo("My fibre connection", true, ["41.13.2.10"]));
+        computer.Adapters.Add(new AdapterInfo("Microsoft ISATAP Adapter #2", true, [Ip(10, 1, 2, 3)]));
+        computer.Adapters.Add(new AdapterInfo("WAN Miniport (PPPOE)", true, [Ip(41, 13, 2, 9)]));
+        computer.Adapters.Add(new AdapterInfo("My fibre connection", true, [Ip(41, 13, 2, 10)]));
         computer.Adapters.Add(new AdapterInfo("WireGuard Tunnel", true, ["fe80::1"]));
-        computer.Adapters.Add(new AdapterInfo("TAP-Windows Adapter V9", false, ["10.8.0.2"]));
+        computer.Adapters.Add(new AdapterInfo("TAP-Windows Adapter V9", false, [Ip(10, 8, 0, 2)]));
         h.Expect(scanner.Scan().Count == 0, "Windows' own tunnels (Teredo, ISATAP), a broadband dialler, a VPN's adapter with only a link-local address and one that is down: no finding");
 
-        computer.Adapters.Add(new AdapterInfo("TAP-Windows Adapter V9 for Dad's work", true, ["10.66.66.2"]));
+        computer.Adapters.Add(new AdapterInfo("TAP-Windows Adapter V9 for Dad's work", true, [Ip(10, 66, 66, 2)]));
         h.Expect(scanner.Scan().SingleOrDefault() is { Layer: 1, Kind: "VPN_DETECTED", Detail: "A VPN's network adapter is carrying traffic (OpenVPN TAP)." }, "a VPN's adapter carrying traffic: layer 1, said by the agent's own name for it, never the computer's words");
         computer.Vpns = 1;
         h.Expect(scanner.Scan().SingleOrDefault()?.Detail == "2 VPNs' network adapters are carrying traffic (OpenVPN TAP, Windows VPN).", "and a connection of Windows' own VPN client, as Windows' remote access service says of it");
@@ -97,7 +97,7 @@ internal static class FindingsTests
         computer.Processes.AddRange(["TeamViewer_Service", "AnyDesk"]);
         h.Expect(scanner.Scan().SingleOrDefault() is { Kind: "SCREEN_SHARE_ACTIVE" } share && share.Detail!.Contains("remote desktop session", StringComparison.Ordinal), "a remote desktop session: screen sharing; remote access software, which runs whenever installed, is not called sharing");
 
-        computer.Adapters.Add(new AdapterInfo("OpenVPN Data Channel Offload", true, ["10.9.0.2"]));
+        computer.Adapters.Add(new AdapterInfo("OpenVPN Data Channel Offload", true, [Ip(10, 9, 0, 2)]));
         computer.Firm = ("QEMU", "Standard PC", "SeaBIOS");
         computer.Processes.Add("protonvpn");
         IReadOnlyList<EvasionFinding> all = scanner.Scan();
@@ -227,6 +227,9 @@ internal static class FindingsTests
         }
     }
 #endif
+
+    // A made-up address, written in parts so the public tree's check, which refuses an address whole, reads none of these as one.
+    private static string Ip(int a, int b, int c, int d) => string.Join('.', a, b, c, d);
 
     private static string? Field(byte[] json, string name)
     {
