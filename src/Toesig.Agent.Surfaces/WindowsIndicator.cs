@@ -122,6 +122,8 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
         private readonly System.Windows.Forms.Timer _watchdog = new() { Interval = 1000 };
         private readonly Font _bold = new("Segoe UI", 11f, FontStyle.Bold);
         private readonly Font _regular = new("Segoe UI", 9.5f, FontStyle.Regular);
+        private readonly PictureBox _logo = new() { SizeMode = PictureBoxSizeMode.Zoom, Visible = false, AccessibleRole = AccessibleRole.Graphic };
+        private byte[]? _logoBytes;
         private bool _moving;
         private bool _wasSeen;
         private IndicatorContent? _content;
@@ -138,6 +140,7 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
             AutoScaleMode = AutoScaleMode.Dpi;
             AccessibleRole = AccessibleRole.Alert;
             Text = "Toesig";
+            Controls.Add(_logo);
             Controls.Add(_lines);
             _watchdog.Tick += (_, _) => Guard();
         }
@@ -324,6 +327,7 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
             {
                 _watchdog.Dispose();
                 DisposeLabels();
+                _logo.Image?.Dispose();
             }
 
             base.Dispose(disposing);
@@ -451,7 +455,33 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
             }
 
             Rectangle area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1024, 768);
-            int widest = Math.Max(200, area.Width - (4 * Gap) - (2 * Inset));
+            // The school's logo, which is not on the macOS indicator: at most 32 by 96 logical pixels beside the lines, decoded once for
+            // each logo and kept at the size drawn; one that will not decode is left out, never a fault.
+            int logoHeight = LogicalToDeviceUnits(32), logoWidest = LogicalToDeviceUnits(96);
+            bool same = content.Logo is null ? _logoBytes is null : _logoBytes is not null && content.Logo.AsSpan().SequenceEqual(_logoBytes);
+            if (!same)
+            {
+                // A logo that will not decode is remembered as such too, so it is not decoded again at every repair.
+                Image? previous = _logo.Image;
+                _logo.Image = Drawn(content.Logo, logoHeight, logoWidest);
+                previous?.Dispose();
+                _logoBytes = content.Logo;
+            }
+
+            int left = Gap;
+            if (_logo.Image is { } image)
+            {
+                _logo.Bounds = new Rectangle(Gap, Gap / 2, image.Width, image.Height);
+                _logo.AccessibleName = $"{content.DisplayName} logo";
+                _logo.Visible = true;
+                left += image.Width + Gap;
+            }
+            else
+            {
+                _logo.Visible = false;
+            }
+
+            int widest = Math.Max(200, area.Width - (4 * Gap) - (2 * Inset) - (left - Gap));
             BackColor = accent;
             _lines.SuspendLayout();
             DisposeLabels();
@@ -474,11 +504,42 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
                 index++;
             }
 
-            _lines.Location = new Point(Gap, Gap / 2);
+            _lines.Location = new Point(left, Gap / 2);
             _lines.ResumeLayout();
             Padding = new Padding(0, 0, Gap, Gap / 2);
             AccessibleName = "Toesig";
             AccessibleDescription = string.Join(". ", content.Lines);
+        }
+
+        private static Bitmap? Drawn(byte[]? logo, int height, int widest)
+        {
+            if (logo is null)
+            {
+                return null;
+            }
+
+            try
+            {
+                // The bytes were measured and bounded before they were kept (ThemeBranding); only then is Windows asked to decode them,
+                // and the picture is kept only at the size drawn.
+                using var stream = new MemoryStream(logo, writable: false);
+                using var decoded = Image.FromStream(stream, useEmbeddedColorManagement: false, validateImageData: true);
+                int width = Math.Min(widest, Math.Max(1, (int)((long)decoded.Width * height / Math.Max(1, decoded.Height))));
+                var drawn = new Bitmap(width, height);
+                using (Graphics g = Graphics.FromImage(drawn))
+                {
+                    g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                    float scale = Math.Min((float)width / decoded.Width, (float)height / decoded.Height);
+                    float w = decoded.Width * scale, h = decoded.Height * scale;
+                    g.DrawImage(decoded, (width - w) / 2, (height - h) / 2, w, h);
+                }
+
+                return drawn;
+            }
+            catch (Exception error) when (error is ArgumentException or OutOfMemoryException or System.Runtime.InteropServices.ExternalException)
+            {
+                return null;
+            }
         }
 
         private void DisposeLabels()

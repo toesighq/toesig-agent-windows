@@ -36,7 +36,7 @@ public sealed record Admission(Guid Membership, CaptureScope Scope, string? Room
 /// one is held. Stopping capture is never gated, and a release ends the membership whatever the stop says. Any failure of a part is
 /// reported as that effect failed, so an acknowledgement always goes. Not thread-safe: the relay's receive loop calls it.
 /// </summary>
-public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureControl capture)
+public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureControl capture, Func<Admission, IndicatorContent>? content = null)
 {
     public const string IndicatorShow = "INDICATOR_SHOW";
     public const string CaptureStart = "CAPTURE_START";
@@ -159,7 +159,8 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
 
         try
         {
-            _indicator.Show(IndicatorContent.Unbranded(admission.RoomName, admission.Watchers));
+            // From the cache of the school's branding and nothing else, so a slow network never delays or blanks the indicator.
+            _indicator.Show(content?.Invoke(admission) ?? IndicatorContent.Unbranded(admission.RoomName, admission.Watchers));
             _indicatorFor = admission.Membership;
             return null;
         }

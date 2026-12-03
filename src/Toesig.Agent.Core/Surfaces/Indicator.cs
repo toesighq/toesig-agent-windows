@@ -16,7 +16,8 @@ public sealed record IndicatorContent(
     string? Notice,
     string? RoomName = null,
     string? Watchers = null,
-    bool LiveVideo = false)
+    bool LiveVideo = false,
+    byte[]? Logo = null)
 {
     public const string DefaultDisplayName = "Toesig";
     public const string DefaultAccent = "#ef8667";

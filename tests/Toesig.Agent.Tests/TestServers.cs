@@ -202,7 +202,7 @@ internal sealed class TestAuthority : IDisposable
 internal sealed record ServedRequest(string Method, string Path, IReadOnlyDictionary<string, string> Headers, byte[] Body);
 
 /// <summary>An answer for the test server to give; a status of nought is no answer at all, the connection held until the server's limit.</summary>
-internal sealed record ServedAnswer(int Status, string Body = "", string? Location = null);
+internal sealed record ServedAnswer(int Status, string Body = "", string? Location = null, string? ETag = null, byte[]? Bytes = null, string ContentType = "application/json", bool NoLength = false, bool StallAfterHead = false);
 
 /// <summary>
 /// An HTTPS server on this computer's loopback, serving the authority's certificate. It records every connection and every request,
@@ -346,16 +346,33 @@ internal sealed class TestHttpsServer : IDisposable
                     await Task.Delay(Timeout.InfiniteTimeSpan, limit.Token).ConfigureAwait(false);
                 }
 
-                byte[] body = Encoding.UTF8.GetBytes(answer.Body);
+                byte[] body = answer.Bytes ?? Encoding.UTF8.GetBytes(answer.Body);
                 var head = new StringBuilder();
-                head.Append(System.Globalization.CultureInfo.InvariantCulture, $"HTTP/1.1 {answer.Status} Answer\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n");
+                head.Append(System.Globalization.CultureInfo.InvariantCulture, $"HTTP/1.1 {answer.Status} Answer\r\nContent-Type: {answer.ContentType}\r\nConnection: close\r\n");
+                if (!answer.NoLength)
+                {
+                    head.Append(System.Globalization.CultureInfo.InvariantCulture, $"Content-Length: {body.Length}\r\n");
+                }
+
                 if (answer.Location is not null)
                 {
                     head.Append(System.Globalization.CultureInfo.InvariantCulture, $"Location: {answer.Location}\r\n");
                 }
 
+                if (answer.ETag is not null)
+                {
+                    head.Append(System.Globalization.CultureInfo.InvariantCulture, $"ETag: {answer.ETag}\r\n");
+                }
+
                 head.Append("\r\n");
                 await tls.WriteAsync(Encoding.ASCII.GetBytes(head.ToString()), limit.Token).ConfigureAwait(false);
+                if (answer.StallAfterHead)
+                {
+                    // The head sent and then nothing, as a server that stalls in the body would, until the limit ends it.
+                    await tls.FlushAsync(limit.Token).ConfigureAwait(false);
+                    await Task.Delay(Timeout.InfiniteTimeSpan, limit.Token).ConfigureAwait(false);
+                }
+
                 await tls.WriteAsync(body, limit.Token).ConfigureAwait(false);
                 await tls.FlushAsync(limit.Token).ConfigureAwait(false);
             }

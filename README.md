@@ -88,6 +88,12 @@ trusting that it was shown. That is noticed and put right, not impossible: a pro
 with Windows Forms, part of .NET, chosen because it costs a few megabytes and nothing at rest. An admission shows the bar before capture starts,
 and capture is refused if the bar cannot be seen; a release stops capture before the bar is taken away.
 
+The school's name, colours and logo come from the school's server with the computer's own credential, once an hour, and are kept on
+the computer for that school only, so the bar carries them offline. They are held to the macOS agent's rules: a name of at most 120
+characters with nothing invisible in it, text that can be read on the colour behind it (at least 4.5 to 1), and a PNG or JPEG logo of
+at most 512 KiB and 2,048 by 2,048 pixels, measured from its own header before anything decodes it. Anything that breaks a rule
+leaves what was kept; with nothing kept the bar is Toesig's own and says the school's branding is unavailable.
+
 ## How it runs
 
 Two small programs, both running as the signed-in Windows user with no console window, and neither ever asking for

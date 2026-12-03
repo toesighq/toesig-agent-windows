@@ -162,6 +162,12 @@ public sealed class RelayConnection
     /// <summary>The school the launch configuration names.</summary>
     public Guid Tenant => _where.Tenant;
 
+    /// <summary>The launch configuration this connection was made with, for the agent's other requests to the same server.</summary>
+    public LaunchConfiguration Where => _where;
+
+    /// <summary>The credential store this connection reads, for the agent's other requests with the same credential.</summary>
+    public CredentialStore Store => _store;
+
     /// <summary>The device id of the run under way, once its credential is read; the acknowledgements and frames name it.</summary>
     public Guid? Device => Volatile.Read(ref _device) as Guid?;
 

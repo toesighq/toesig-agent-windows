@@ -8,6 +8,8 @@ using Toesig.Agent.Core.Diagnostics;
 using Toesig.Agent.Core.Enrolment;
 using Toesig.Agent.Core.Membership;
 using Toesig.Agent.Core.RunModel;
+using Toesig.Agent.Core.Theme;
+using Toesig.Agent.Core.Transport;
 using Toesig.Agent.Surfaces;
 
 // The agent (ADR-0072): one per user session, held by its session-local lock. Another agent already holding it, or something that is
@@ -103,11 +105,15 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
     private WindowsIndicator? _indicator;
     private DesktopDuplicationSource? _source;
     private AgentSession? _session;
+    private readonly CancellationTokenSource _themeStop = new();
+    private HttpMessageInvoker? _themeHttp;
+    private Task? _themeRunning;
 
     public void Attach(RelayConnection connection)
     {
         _ui = new InterfaceThread();
         _indicator = new WindowsIndicator(_ui);
+        var theme = new ThemeCache(ThemeCache.DefaultFolder, connection.Tenant);
         _source = new DesktopDuplicationSource(new StudyBrowsers(log: log));
         DesktopDuplicationSource source = _source;
         _session = new AgentSession(
@@ -115,7 +121,13 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             connection.Tenant,
             _indicator,
             sink => new CaptureService(source, source.Displays, sink, connection.Tenant, () => connection.Device, TimeProvider.System),
-            log);
+            log,
+            theme);
+
+        // The school's branding, fetched at the start and hourly into the cache the indicator reads (W35-S6-AC3).
+        _themeHttp = new HttpMessageInvoker(AgentConnections.Handler(connection.Where, log));
+        var client = new ThemeClient(connection.Where, connection.Store, theme, _themeHttp, log);
+        _themeRunning = Task.Run(() => client.RunAsync(TimeProvider.System, _themeStop.Token));
         AgentSession session = _session;
         string? said = null;
         connection.ScreenPermission = () =>
@@ -134,6 +146,18 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
 
     public void Dispose()
     {
+        _themeStop.Cancel();
+        try
+        {
+            _themeRunning?.Wait(TimeSpan.FromSeconds(2));
+        }
+        catch (AggregateException)
+        {
+            // The refresh's end, whatever it was, never keeps the rest from being put away.
+        }
+
+        _themeHttp?.Dispose();
+        _themeStop.Dispose();
         _session?.Dispose();
         _source?.Dispose();
         _indicator?.Dispose();

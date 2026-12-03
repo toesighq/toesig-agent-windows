@@ -4,6 +4,7 @@ using Toesig.Agent.Core.Capture;
 using Toesig.Agent.Core.Connection;
 using Toesig.Agent.Core.Protocol;
 using Toesig.Agent.Core.Surfaces;
+using Toesig.Agent.Core.Theme;
 
 namespace Toesig.Agent.Core.Membership;
 
@@ -28,7 +29,8 @@ public sealed class AgentSession : IFrameSink, IDisposable
     /// <param name="indicator">The indicator on the student's screen.</param>
     /// <param name="capture">Makes the capture service, given this session as the place its frames go.</param>
     /// <param name="log">The agent's log, which names no value from a message.</param>
-    public AgentSession(RelayConnection connection, Guid tenant, IIndicatorSurface indicator, Func<IFrameSink, CaptureService> capture, Action<string> log)
+    /// <param name="theme">The school's branding kept on this computer, which the indicator carries; Toesig's own when none is kept.</param>
+    public AgentSession(RelayConnection connection, Guid tenant, IIndicatorSurface indicator, Func<IFrameSink, CaptureService> capture, Action<string> log, ThemeCache? theme = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(capture);
@@ -36,7 +38,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
         _tenant = tenant;
         _log = log;
         _capture = capture(this);
-        _effects = new MembershipEffects(indicator, _capture);
+        _effects = new MembershipEffects(indicator, _capture, admission => Content(theme, admission));
         connection.Received += Handle;
         connection.NewConnection += _capture.SayTopology;
         connection.ActiveMembership = () => _effects.Held is { IsActive: true } held ? held.Id : null;
@@ -56,6 +58,27 @@ public sealed class AgentSession : IFrameSink, IDisposable
         _connection.Received -= Handle;
         _connection.NewConnection -= _capture.SayTopology;
         _capture.Dispose();
+    }
+
+    /// <summary>
+    /// What the indicator shows for <paramref name="admission"/>: the school's branding kept for this school, or Toesig's own saying the
+    /// school's is unavailable. Nothing the cache meets keeps the indicator from showing.
+    /// </summary>
+    internal static IndicatorContent Content(ThemeCache? theme, Admission admission)
+    {
+        ThemeTokens? school;
+        try
+        {
+            school = theme?.Read();
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            school = null;
+        }
+
+        return school is not null
+            ? new IndicatorContent(school.DisplayName, school.AccentColour, school.ForegroundColour, school.HasLogo, null, admission.RoomName, admission.Watchers, Logo: school.Logo)
+            : IndicatorContent.Unbranded(admission.RoomName, admission.Watchers);
     }
 
     private static Guid? Id(JsonElement body, string name) =>
