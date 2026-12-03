@@ -4,6 +4,7 @@ using Toesig.Agent.Core.Capture;
 using Toesig.Agent.Core.Chat;
 using Toesig.Agent.Core.Connection;
 using Toesig.Agent.Core.Findings;
+using Toesig.Agent.Core.Inventory;
 using Toesig.Agent.Core.Protocol;
 using Toesig.Agent.Core.Surfaces;
 using Toesig.Agent.Core.Theme;
@@ -27,6 +28,16 @@ public sealed class AgentSession : IFrameSink, IDisposable
     private readonly MembershipEffects _effects;
     private readonly ChatController? _chat;
     private readonly EvasionScanner? _scanner;
+    private readonly IAppInventory? _inventory;
+    private readonly TimeProvider _time;
+    private readonly long _epoch;
+    private readonly ITimer? _appTimer;
+    private volatile bool _disposed;
+    private readonly AppSampler _sampler = new();
+    private Guid? _sampledFor;
+
+    /// <summary>How often the application list is looked at during a membership; whether it is sent is the sampler's.</summary>
+    public static readonly TimeSpan SampleEvery = TimeSpan.FromSeconds(5);
     private long _lastScan = long.MinValue / 2;
 
     /// <param name="connection">The connection whose directives this session answers and whose socket carries capture.</param>
@@ -37,10 +48,15 @@ public sealed class AgentSession : IFrameSink, IDisposable
     /// <param name="theme">The school's branding kept on this computer, which the indicator carries; Toesig's own when none is kept.</param>
     /// <param name="chat">The conversation with the teacher (W35-S9), cleared with the indicator at a release; none when not given.</param>
     /// <param name="scanner">The findings' scanner (W35-S13), which answers the server's scan requests; none when not given.</param>
-    public AgentSession(RelayConnection connection, Guid tenant, IIndicatorSurface indicator, Func<IFrameSink, CaptureService> capture, Action<string> log, ThemeCache? theme = null, ChatController? chat = null, EvasionScanner? scanner = null)
+    /// <param name="inventory">The applications on the student's screen (W35-S13-AC4), listed during a membership only; none when not given.</param>
+    /// <param name="time">The clock the application list is sampled by, every five seconds; the system's when not given.</param>
+    public AgentSession(RelayConnection connection, Guid tenant, IIndicatorSurface indicator, Func<IFrameSink, CaptureService> capture, Action<string> log, ThemeCache? theme = null, ChatController? chat = null, EvasionScanner? scanner = null, IAppInventory? inventory = null, TimeProvider? time = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         _scanner = scanner;
+        _inventory = inventory;
+        _time = time ?? TimeProvider.System;
+        _epoch = _time.GetTimestamp();
         ArgumentNullException.ThrowIfNull(capture);
         _connection = connection;
         _tenant = tenant;
@@ -67,6 +83,9 @@ public sealed class AgentSession : IFrameSink, IDisposable
         connection.Received += Handle;
         connection.NewConnection += _capture.SayTopology;
         connection.ActiveMembership = () => _effects.Held is { IsActive: true } held ? held.Id : null;
+
+        // Last, once everything it uses is in place.
+        _appTimer = inventory is null ? null : _time.CreateTimer(_ => SampleApps(), null, SampleEvery, SampleEvery);
     }
 
     /// <summary>The admission whose indicator is on the screen, or null: what the notification-area icon says the student is in.</summary>
@@ -83,6 +102,8 @@ public sealed class AgentSession : IFrameSink, IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
+        _appTimer?.Dispose();
         _connection.Received -= Handle;
         _connection.NewConnection -= _capture.SayTopology;
         _capture.Dispose();
@@ -196,6 +217,87 @@ public sealed class AgentSession : IFrameSink, IDisposable
         return true;
     }
 
+    /// <summary>
+    /// Looks at the applications on the student's screen, during a membership only, and sends the list when the sampler says it goes
+    /// (W35-S13-AC4): read afresh each time, reduced to what the room collects before the message is built, and never outside a membership.
+    /// </summary>
+    public void SampleApps()
+    {
+        if (_inventory is null || _disposed)
+        {
+            return;
+        }
+
+        Admission? admitted;
+        IReadOnlyList<RunningApp> apps;
+
+        // A tick that finds the last still reading the screen is skipped, never queued behind it.
+        if (!Monitor.TryEnter(_sampler))
+        {
+            return;
+        }
+
+        try
+        {
+            admitted = _effects.Admitted;
+            if (admitted is null)
+            {
+                _sampler.Reset();
+                _sampledFor = null;
+                return;
+            }
+
+            if (_sampledFor != admitted.Membership)
+            {
+                _sampler.Reset();
+                _sampledFor = admitted.Membership;
+            }
+
+            try
+            {
+                apps = AppSampler.Reduce(_inventory.Running(), admitted.FullTitle);
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                _log($"the applications could not be listed ({error.GetType().Name})");
+                return;
+            }
+
+            // Still the same membership once the list is read, which can take a moment: a release or another admission meanwhile, and
+            // this list belongs to no membership now held.
+            if (_effects.Admitted?.Membership != admitted.Membership || !_sampler.ShouldSend(apps, _time.GetElapsedTime(_epoch)))
+            {
+                return;
+            }
+        }
+        finally
+        {
+            Monitor.Exit(_sampler);
+        }
+
+        if (_disposed || _connection.Device is not { } device || device == Guid.Empty || !_connection.Connected)
+        {
+            return;
+        }
+
+        byte[] list = AppSampler.Message(_tenant, device, admitted.Membership, apps);
+        if (AppSampler.Problem(list, admitted.FullTitle) is { } wrong)
+        {
+            _log($"an application list does not meet the schema ({wrong}), so it was not sent");
+            return;
+        }
+
+        _ = _connection.SendTextAsync(list).ContinueWith(
+            sent =>
+            {
+                if (sent.IsFaulted || sent.IsCanceled || !sent.Result)
+                {
+                    _log("an application list could not be written");
+                }
+            },
+            TaskScheduler.Default);
+    }
+
     // A scan the server asked for, before an admission or during a membership: every finding, said as what it is and never acted on. A
     // membership's scan only while there is one; at most one scan in five seconds; and off the thread that reads the relay, so a release
     // never waits behind it.
@@ -266,7 +368,9 @@ public sealed class AgentSession : IFrameSink, IDisposable
 
         // A study room unless the admission plainly says the whole desktop: the narrower scope is the safe reading (ADR-0020).
         CaptureScope scope = scopeText == "FULL_DESKTOP" ? CaptureScope.FullDesktop : CaptureScope.StudyWindows;
-        var admission = new Admission(membership, scope, Text(body, "roomName"), Text(body, "watchers"));
+        // Titles only where the room's profile plainly says FULL_TITLE: the narrower reading otherwise (W4-S4-AC8).
+        bool fullTitle = body.TryGetProperty("profile", out JsonElement titles) && Text(titles, "windowTitleDetail") == "FULL_TITLE";
+        var admission = new Admission(membership, scope, Text(body, "roomName"), Text(body, "watchers"), fullTitle);
         bool running = _effects.Held is { IsActive: true } held && held.Id == membership && _capture.IsCapturing;
         EffectOutcome outcome = _effects.ApplyAdmission(admission, Effects(body));
 
@@ -277,10 +381,15 @@ public sealed class AgentSession : IFrameSink, IDisposable
             _capture.SayTopology();
         }
 
-        // Admitted on a connection greeted now: what the student wrote while nothing could be sent goes, as they were told it would.
+        // Admitted on a connection greeted now: what the student wrote while nothing could be sent goes, as they were told it would; and
+        // the membership's first application list goes at once, not at the next tick.
         if (_effects.Admitted?.Membership == membership)
         {
             _chat?.SendKept();
+            if (_inventory is not null)
+            {
+                _ = Task.Run(SampleApps);
+            }
         }
 
         Acknowledge(membership, MembershipAcks.Admit, MembershipAcks.AdmitProblem, "admission", outcome);

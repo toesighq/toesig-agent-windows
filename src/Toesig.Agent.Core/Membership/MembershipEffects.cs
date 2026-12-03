@@ -25,7 +25,8 @@ public interface ICaptureControl
 }
 
 /// <summary>What an admission names for its effects to act on.</summary>
-public sealed record Admission(Guid Membership, CaptureScope Scope, string? RoomName, string? Watchers);
+/// <param name="FullTitle">The room collects windows' titles (its profile's windowTitleDetail is FULL_TITLE); otherwise none are sent.</param>
+public sealed record Admission(Guid Membership, CaptureScope Scope, string? RoomName, string? Watchers, bool FullTitle = false);
 
 /// <summary>
 /// The effects of an admission and a release (ADR-0015, ADR-0033), as the macOS agent applies them: each named is applied and reported, and

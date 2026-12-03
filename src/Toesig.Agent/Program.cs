@@ -8,6 +8,7 @@ using Toesig.Agent.Core.Connection;
 using Toesig.Agent.Core.Diagnostics;
 using Toesig.Agent.Core.Enrolment;
 using Toesig.Agent.Core.Findings;
+using Toesig.Agent.Core.Inventory;
 using Toesig.Agent.Core.Membership;
 using Toesig.Agent.Core.RunModel;
 using Toesig.Agent.Core.Surfaces;
@@ -145,7 +146,9 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             log,
             theme,
             chat,
-            new EvasionScanner(new WindowsEvasionEnvironment()));
+            new EvasionScanner(new WindowsEvasionEnvironment()),
+            new WindowsAppInventory(),
+            TimeProvider.System);
 
         // The school's branding, fetched at the start and hourly into the cache the indicator reads (W35-S6-AC3).
         _themeHttp = new HttpMessageInvoker(AgentConnections.Handler(connection.Where, log));

@@ -89,6 +89,11 @@ adapters or programs, and the server cannot make it ask about any other program.
 whenever it is installed. The agent also checks its own files' signature when it starts and says what it found in every greeting to
 the relay; that is a report, never proof.
 
+During a room, and only then, it lists the applications in the student's taskbar, read afresh each time so one that quit is gone from
+the next list: at admission, when the list changes (no more than every thirty seconds) and every five minutes otherwise. A window's
+title is sent only in a room whose settings collect titles, such as an assessment; Windows lets the agent read titles without asking,
+so such a room gets them, where the macOS agent sends none.
+
 ## What it shows
 
 While a screen is captured, a bar at the top of the screen says so: the room, the school supervising the computer, and anything
