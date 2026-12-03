@@ -55,7 +55,9 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
     private readonly IIndicatorSurface _indicator = indicator;
     private readonly ICaptureControl _capture = capture;
     private readonly HashSet<Guid> _released = [];
+    private readonly Lock _showGate = new();
     private Guid? _indicatorFor;
+    private Guid? _liveVideoFor;
 
     private Admission? _admitted;
 
@@ -162,7 +164,82 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
         return new EffectOutcome(applied, failed);
     }
 
+    /// <summary>
+    /// Live video's line on the indicator (W35-S12, CLAUDE.md section 8): put on before a span starts, for the membership whose room the
+    /// indicator names, and taken off when it stops. Null when the indicator says so now, else why not; a span never starts without it.
+    /// Safe from any thread: live video stops at its own limit on a timer's. It changes only the banner, never what is held or captured.
+    /// </summary>
+    public string? ShowLiveVideo(Guid membership, bool on)
+    {
+        lock (_showGate)
+        {
+            if (!on)
+            {
+                if (_liveVideoFor != membership)
+                {
+                    return null;
+                }
+
+                _liveVideoFor = null;
+            }
+            else if (_indicatorFor != membership || _admitted is null || !_indicator.IsShowing)
+            {
+                return "the indicator on the screen does not name this room, so live video did not start";
+            }
+            else
+            {
+                _liveVideoFor = membership;
+            }
+
+            if (_admitted is not { } admission || _indicatorFor != membership)
+            {
+                return null;
+            }
+
+            try
+            {
+                _indicator.Show(Content(admission));
+                return null;
+            }
+            catch (IndicatorException problem)
+            {
+                // Refused, and nothing claimed: the line is not on, so live video does not start (or, for an off, the next showing of the
+                // banner leaves it off). Capture is left as it is, as when the banner is covered between admissions; it is never ended
+                // here, unreported, from a timer's thread.
+                _liveVideoFor = null;
+                return problem.Message;
+            }
+        }
+    }
+
+    // No capture without the indicator: if it could not be shown for the membership being captured, capture stops, and nothing about the
+    // room is claimed afterwards. Live video's line is kept as it was: only its own stop takes it off, so a release never clears the
+    // banner over an encoder that would not stop.
+    private void Lost(Guid membership)
+    {
+        _indicatorFor = null;
+        Volatile.Write(ref _admitted, null);
+        _ = clearChat?.Invoke();
+        if (Held is { } held && held.Id == membership)
+        {
+            held.Release();
+            Held = null;
+            _capture.StopCapture();
+        }
+    }
+
+    private IndicatorContent Content(Admission admission) =>
+        (content?.Invoke(admission) ?? IndicatorContent.Unbranded(admission.RoomName, admission.Watchers)) with { LiveVideo = _liveVideoFor == admission.Membership };
+
     private string? Show(Admission admission)
+    {
+        lock (_showGate)
+        {
+            return ShowHolding(admission);
+        }
+    }
+
+    private string? ShowHolding(Admission admission)
     {
         // The indicator never names another room while a membership is captured: that one must be released first.
         if (Held is { IsActive: true } current && current.Id != admission.Membership)
@@ -178,7 +255,7 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
         try
         {
             // From the cache of the school's branding and nothing else, so a slow network never delays or blanks the indicator.
-            _indicator.Show(content?.Invoke(admission) ?? IndicatorContent.Unbranded(admission.RoomName, admission.Watchers));
+            _indicator.Show(Content(admission));
 
             // The indicator now names another room than the one before: that room's conversation goes with it, never carried across.
             if (_admitted is { } before && before.Membership != admission.Membership)
@@ -192,17 +269,7 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
         }
         catch (IndicatorException problem)
         {
-            // No capture without the indicator: if it could not be shown again for the membership being captured, capture stops.
-            _indicatorFor = null;
-            Volatile.Write(ref _admitted, null);
-            _ = clearChat?.Invoke();
-            if (Held is { } held && held.Id == admission.Membership)
-            {
-                held.Release();
-                Held = null;
-                _capture.StopCapture();
-            }
-
+            Lost(admission.Membership);
             return problem.Message;
         }
     }
@@ -263,6 +330,14 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
 
     private string? Clear(Guid membership)
     {
+        lock (_showGate)
+        {
+            return ClearHolding(membership);
+        }
+    }
+
+    private string? ClearHolding(Guid membership)
+    {
         // A release naming another membership than the one the indicator names: that membership's indicator is already gone.
         if (_indicatorFor is { } shown && shown != membership)
         {
@@ -277,10 +352,16 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
             return Joined("capture is still running, so the indicator stays on the screen", chat);
         }
 
+        if (_liveVideoFor == membership)
+        {
+            return Joined("live video is still running, so the indicator stays on the screen", chat);
+        }
+
         try
         {
             _indicator.Clear();
             _indicatorFor = null;
+            _liveVideoFor = null;
             Volatile.Write(ref _admitted, null);
             return chat;
         }

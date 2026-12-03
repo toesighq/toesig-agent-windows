@@ -28,7 +28,8 @@ internal static class BannerTests
 
         var content = new IndicatorContent("Ridge High", "#1a4d8f", "#ffffff", false, null, "Grade 9 Mathematics", "Ms Dube is watching", LiveVideo: true);
         h.Expect(IndicatorLayout.Lines(content, IndicatorSize.Full).Contains(IndicatorContent.LiveVideoLine) && IndicatorContent.LiveVideoLine == "Enhanced screen view is on", "full, it says what supervision is happening, enhanced screen view by the words the owner approved (D105)");
-        h.Equal(IndicatorLayout.Lines(content, IndicatorSize.Compact).Single(), "Ridge High can see this screen", "smaller, one line that still names the school and says it can see this screen: never less");
+        h.Equal(IndicatorLayout.Lines(content with { LiveVideo = false }, IndicatorSize.Compact).Single(), "Ridge High can see this screen", "smaller, one line that still names the school and says it can see this screen: never less");
+        h.Equal(IndicatorLayout.Lines(content, IndicatorSize.Compact).Single(), "Ridge High can see this screen. Enhanced screen view is on", "and while enhanced screen view is on, smaller still says so (W35-S12)");
         h.Equal(IndicatorLayout.CompactLine(IndicatorContent.Unbranded("Grade 9")), "Toesig can see this screen. School branding unavailable", "and without the school's branding, smaller still says so");
         h.Expect(IndicatorLayout.ControlLabel(IndicatorSize.Full) == "Make the banner smaller" && IndicatorLayout.ControlLabel(IndicatorSize.Compact) == "Make the banner larger", "its one control is named for which way it goes");
         var area = new Rectangle(0, 0, 1000, 700);

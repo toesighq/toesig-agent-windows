@@ -22,11 +22,19 @@ public static class IndicatorLayout
     /// <summary>The control's side in logical pixels: at least 24, WCAG 2.2's smallest target (2.5.8).</summary>
     public const int ControlSide = 26;
 
-    /// <summary>The compact banner's one line: the school, and that it can see this screen, with the branding notice when there is one.</summary>
+    /// <summary>
+    /// The compact banner's one line: the school, and that it can see this screen, with enhanced screen view while it is on (W35-S12) and the
+    /// branding notice when there is one. Making the banner smaller never hides that live video is running.
+    /// </summary>
     public static string CompactLine(IndicatorContent content)
     {
         ArgumentNullException.ThrowIfNull(content);
         string line = $"{IndicatorContent.Clean(content.DisplayName) ?? IndicatorContent.DefaultDisplayName} can see this screen";
+        if (content.LiveVideo)
+        {
+            line = $"{line}. {IndicatorContent.LiveVideoLine}";
+        }
+
         return IndicatorContent.Clean(content.Notice) is { } notice ? $"{line}. {notice}" : line;
     }
 

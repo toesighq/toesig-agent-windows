@@ -125,6 +125,45 @@ internal static class MembershipEffectsTests
         h.Expect(ack.RootElement.GetProperty("membershipId").GetString() == hard.Membership.ToString("D") && ack.RootElement.GetProperty("applied").GetArrayLength() == 0 && ack.RootElement.GetProperty("failed").GetArrayLength() == 2, "naming the membership, what was applied and what failed with its reason");
         byte[] invented = MembershipAcks.Admit(tenant, device, admission.Membership, new EffectOutcome([], [new FailedEffect("SOMETHING_NEW", "unknown")]));
         h.Expect(MembershipAcks.AdmitProblem(invented) is null, "an effect name the schema does not have is left out, so the acknowledgement still meets it and goes");
+
+        h.Section("live video's line on the indicator: on only for the room it names, and gone with it (W35-S12-AC1, CLAUDE.md section 8)");
+
+        var lineIndicator = new FakeIndicator();
+        var lineCapture = new FakeCapture();
+        var lineEffects = new MembershipEffects(lineIndicator, lineCapture);
+        Admission watched = Fresh();
+        h.Expect(lineEffects.ShowLiveVideo(watched.Membership, true) is { } unnamed && unnamed.Contains("does not name this room", StringComparison.Ordinal), "before the indicator names the room, the line is refused, so live video does not start");
+        _ = lineEffects.ApplyAdmission(watched, _admit);
+        h.Expect(lineEffects.ShowLiveVideo(Guid.NewGuid(), true) is not null && lineIndicator.Shown?.LiveVideo == false, "nor for another membership than the one the indicator names");
+        h.Expect(lineEffects.ShowLiveVideo(watched.Membership, true) is null && lineIndicator.Shown?.Lines.Contains(IndicatorContent.LiveVideoLine) == true, "for the room it names, the indicator says enhanced screen view is on");
+        _ = lineEffects.ApplyAdmission(watched, _admit);
+        h.Expect(lineIndicator.Shown?.LiveVideo == true, "and keeps saying so when the indicator is shown again for the same room");
+        h.Expect(lineEffects.ShowLiveVideo(Guid.NewGuid(), false) is null && lineIndicator.Shown?.LiveVideo == true, "an off for another membership changes nothing");
+        _ = lineEffects.ApplyAdmission(watched, _admit);
+        h.Expect(lineIndicator.Shown?.LiveVideo == true, "not even at the banner's next showing");
+        h.Expect(lineEffects.ShowLiveVideo(watched.Membership, false) is null && lineIndicator.Shown?.LiveVideo == false, "an off takes the line away");
+        lineIndicator.Refuses = true;
+        h.Expect(lineEffects.ShowLiveVideo(watched.Membership, true) is not null, "an indicator that will not change: refused, with why, so live video does not start");
+        h.Expect(lineEffects.Held?.IsActive == true && lineCapture.IsCapturing, "and nothing else is changed from here: what is held and captured is the admission's and the release's to change");
+        lineIndicator.Refuses = false;
+        _ = lineEffects.ApplyAdmission(watched, _admit);
+        h.Expect(lineIndicator.Shown?.LiveVideo == false, "shown again, the line it could not show is not claimed");
+
+        h.Expect(lineEffects.ShowLiveVideo(watched.Membership, true) is null, "the line on again");
+        EffectOutcome stillOn = lineEffects.ApplyRelease(watched.Membership, _release);
+        h.Expect(stillOn.Failed.Any(f => f.Effect == MembershipEffects.IndicatorClear && f.Detail.Contains("live video is still running", StringComparison.Ordinal)) && lineIndicator.Shown?.LiveVideo == true, "a release never clears the banner while live video still runs under its membership");
+        h.Expect(lineEffects.ShowLiveVideo(watched.Membership, false) is null && lineEffects.ApplyRelease(watched.Membership, _release).Failed.Count == 0 && lineIndicator.Shown is null, "once it has stopped, the release clears it");
+
+        var lostIndicator = new FakeIndicator();
+        var lostEffects = new MembershipEffects(lostIndicator, new FakeCapture());
+        Admission lostRoom = Fresh();
+        _ = lostEffects.ApplyAdmission(lostRoom, _admit);
+        _ = lostEffects.ShowLiveVideo(lostRoom.Membership, true);
+        lostIndicator.Refuses = true;
+        _ = lostEffects.ApplyAdmission(lostRoom, _admit);
+        lostIndicator.Refuses = false;
+        h.Expect(lostEffects.Held is null && lostEffects.ApplyRelease(lostRoom.Membership, _release).Failed.Any(f => f.Effect == MembershipEffects.IndicatorClear && f.Detail.Contains("live video", StringComparison.Ordinal)), "a banner that could not be shown again stops capture, but its live video line is kept until the video's own stop: a release never clears over an encoder that would not stop");
+        h.Expect(lostEffects.ShowLiveVideo(lostRoom.Membership, false) is null && lostEffects.ApplyRelease(lostRoom.Membership, _release).Failed.Count == 0, "and once the video has stopped, the release goes through");
     }
 
     private static Admission Fresh() => new(Guid.NewGuid(), CaptureScope.FullDesktop, "Room", null);
@@ -147,6 +186,8 @@ internal static class MembershipEffectsTests
         {
             if (Refuses)
             {
+                // As its contract says: one that throws is not on the screen afterwards.
+                Shown = null;
                 throw new IndicatorException(Message);
             }
 

@@ -199,7 +199,8 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             TimeProvider.System,
             extensions,
             policy,
-            Exam(theme));
+            Exam(theme),
+            new Toesig.Agent.Core.Video.NoLiveVideoEncoder());
         OpenExtensionChannel(extensions, _session, policy);
         StartUpdates(connection, _session);
 

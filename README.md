@@ -78,6 +78,13 @@ it, never by a window's title, so a renamed program is refused. Only the parts o
 everything else is black; with no study window there is a gap, never the whole desktop. Capture starts only when the relay admits the computer to a room, after the bar
 below is on the screen, and stops when the room releases it.
 
+Enhanced screen view, live video of the main display a teacher may open for a few minutes, is answered as the Mac agent answers it,
+short of the video itself: this Windows build has no hardware encoder yet, so it offers no video and tells the school so if asked. When
+the encoder comes, a view will start only for the room the computer is in, at most 3,840 pixels wide, 15 frames and 2,000,000 bits a
+second; the bar will say "Enhanced screen view is on" before it starts and until it has stopped, also when made smaller; and it will
+stop when the teacher closes it, before a release is confirmed, at once on a lost connection (never resumed) and after ten and a half
+minutes at most. Nothing is recorded on the computer.
+
 ## What it reports about the computer
 
 When the school's server asks, before an admission or during a room, the agent says whether something on the computer may mean

@@ -35,6 +35,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
     private readonly ExtensionChannel? _extension;
     private readonly PolicyController? _policy;
     private readonly ExamController? _exam;
+    private readonly Video.LiveVideoController? _video;
 
     // Exam work one at a time and in the order the relay sent it, off the relay's receive loop: asking the student can take as long as they
     // take, and an end or a stop must never overtake the start it follows.
@@ -84,7 +85,8 @@ public sealed class AgentSession : IFrameSink, IDisposable
     /// <param name="extension">The browser extension's channel (W35-S14-AC3): which browsers it covers, and what it matched; none when not given.</param>
     /// <param name="policy">The room's policy (W35-S14-AC1): the extension's web rules and the blocked applications; none when not given, and POLICY_APPLY then fails.</param>
     /// <param name="exam">Exam mode (W35-S11): the camera, the microphone and their notice; none when not given, and exams are not answered.</param>
-    public AgentSession(RelayConnection connection, Guid tenant, IIndicatorSurface indicator, Func<IFrameSink, CaptureService> capture, Action<string> log, ThemeCache? theme = null, ChatController? chat = null, EvasionScanner? scanner = null, IAppInventory? inventory = null, TimeProvider? time = null, ExtensionChannel? extension = null, PolicyController? policy = null, ExamController? exam = null)
+    /// <param name="liveVideo">Live video's encoder (W35-S12); none when not given, and live video is not answered.</param>
+    public AgentSession(RelayConnection connection, Guid tenant, IIndicatorSurface indicator, Func<IFrameSink, CaptureService> capture, Action<string> log, ThemeCache? theme = null, ChatController? chat = null, EvasionScanner? scanner = null, IAppInventory? inventory = null, TimeProvider? time = null, ExtensionChannel? extension = null, PolicyController? policy = null, ExamController? exam = null, Video.ILiveVideoEncoder? liveVideo = null)
     {
         _exam = exam;
         if (exam is not null)
@@ -105,6 +107,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
         _capture = capture(this);
         _chat = chat;
         _effects = new MembershipEffects(indicator, _capture, admission => Content(theme, admission), chat is null ? null : chat.Clear, policy);
+        _video = liveVideo is null ? null : new Video.LiveVideoController(liveVideo, time ?? TimeProvider.System, LiveVideoFailed, (membership, on) => _effects.ShowLiveVideo(membership, on));
         if (policy is not null)
         {
             policy.Closed += ReportClosed;
@@ -157,6 +160,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
         _connection.NewConnection -= _capture.SayTopology;
         _connection.ConnectionLost -= ExamConnectionLost;
         _examWork.Writer.TryComplete();
+        _video?.Dispose();
         _ = _exam?.StopForRelease();
         if (_policy is not null)
         {
@@ -242,6 +246,29 @@ public sealed class AgentSession : IFrameSink, IDisposable
                 break;
             case "ListenStopDirective":
                 ListenStopped(message.Body);
+                break;
+            case "LiveVideoStartDirective":
+                if (_video is not null && Id(message.Body, "membershipId") is { } watched && Text(message.Body, "spanId") is { } span)
+                {
+                    _video.Start(
+                        new Video.LiveVideoSpan(watched, span, Number(message.Body, "maxWidth"), Number(message.Body, "maxFps"), Number(message.Body, "maxBitsPerSecond")),
+                        _effects.Held is { IsActive: true } held && !(_releasing is Guid releasing && releasing == held.Id) ? held.Id : null);
+                }
+
+                break;
+            case "LiveVideoStopDirective":
+                if (Text(message.Body, "spanId") is { } stopped)
+                {
+                    _video?.Stop(stopped);
+                }
+
+                break;
+            case "LiveVideoKeyframeDirective":
+                if (Text(message.Body, "spanId") is { } keyed)
+                {
+                    _video?.Keyframe(keyed);
+                }
+
                 break;
             case "PolicyBundle":
                 if (_policy is not null && RoomPolicy.Read(message.Body) is { } bundle)
@@ -672,7 +699,24 @@ public sealed class AgentSession : IFrameSink, IDisposable
     private void Queue(Func<Task> work) => _ = _examWork.Writer.TryWrite(work);
 
     // A lost connection: the microphone stops at once, whatever else exam work is doing; the camera and the exam carry on.
-    private void ExamConnectionLost() => _exam?.ConnectionLost();
+    private void ExamConnectionLost()
+    {
+        // Live video stops first, with the connection it was asked on, and is never resumed on the next (W35-S12-AC2): nothing the
+        // microphone's stop throws can keep it running.
+        _ = _video?.StopAll();
+        _exam?.ConnectionLost();
+    }
+
+    private static int Number(JsonElement body, string name) =>
+        body.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int number) ? number : 0;
+
+    private void LiveVideoFailed(string span, string detail)
+    {
+        if (_connection.Device is { } device && device != Guid.Empty)
+        {
+            SendExam(Video.LiveVideoController.Failed(_tenant, device, span, detail), "LiveVideoFailed", "live video's failure");
+        }
+    }
 
     private void ExamStarted(JsonElement body)
     {
@@ -795,6 +839,12 @@ public sealed class AgentSession : IFrameSink, IDisposable
         bool running = _effects.Held is { IsActive: true } held && held.Id == membership && _capture.IsCapturing;
         EffectOutcome outcome = _effects.ApplyAdmission(admission, Effects(body));
 
+        // An indicator that could not be shown again stops capture, and live video with it: none runs without the indicator.
+        if (_effects.Held is not { IsActive: true })
+        {
+            _ = _video?.StopAll();
+        }
+
         // A re-admission after a reconnect finds capture already running: the topology is said again for the connection that now has
         // it. A first admission's start has said it already.
         if (running && outcome.Applied.Contains(MembershipEffects.CaptureStart))
@@ -826,11 +876,19 @@ public sealed class AgentSession : IFrameSink, IDisposable
         // The exam's camera and microphone stopped before the release is confirmed (CLAUDE.md section 8), the membership marked first so no
         // exam work behind the release opens anything under it; one that would not stop is said as capture not stopped, as on the Mac.
         _releasing = membership;
+        string? videoRunning = _effects.Held is not { IsActive: true } held || held.Id == membership ? _video?.StopAll() : null;
         bool examStopped = _exam?.StopForRelease() ?? true;
         EffectOutcome outcome = _effects.ApplyRelease(membership, Effects(body));
-        if (!examStopped)
+        string? notStopped = (examStopped, videoRunning) switch
         {
-            outcome = new EffectOutcome([.. outcome.Applied.Where(effect => effect != MembershipEffects.CaptureStop)], [.. outcome.Failed, new FailedEffect(MembershipEffects.CaptureStop, "the exam's camera or microphone did not stop")]);
+            (true, null) => null,
+            (false, null) => "the exam's camera or microphone did not stop",
+            (true, { } video) => video,
+            (false, { } video) => $"the exam's camera or microphone did not stop; {video}",
+        };
+        if (notStopped is not null)
+        {
+            outcome = new EffectOutcome([.. outcome.Applied.Where(effect => effect != MembershipEffects.CaptureStop)], [.. outcome.Failed, new FailedEffect(MembershipEffects.CaptureStop, notStopped)]);
         }
 
         Acknowledge(membership, MembershipAcks.Release, MembershipAcks.ReleaseProblem, "release", outcome);
