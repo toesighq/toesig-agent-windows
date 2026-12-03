@@ -24,4 +24,21 @@ internal static class Eventually
 
         return true;
     }
+
+    /// <summary>Whether <paramref name="count"/> reaches <paramref name="wanted"/> within <paramref name="limit"/>, asked every 50 ms: for something slow to start, as another program's window.</summary>
+    public static bool Reaches(Func<long> count, long wanted, TimeSpan limit)
+    {
+        var waiting = Stopwatch.StartNew();
+        while (count() < wanted)
+        {
+            if (waiting.Elapsed > limit)
+            {
+                return false;
+            }
+
+            Thread.Sleep(50);
+        }
+
+        return true;
+    }
 }

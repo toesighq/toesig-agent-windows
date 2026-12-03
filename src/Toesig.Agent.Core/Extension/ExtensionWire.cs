@@ -21,6 +21,18 @@ public static class ExtensionWire
         });
     }
 
+    /// <summary>An application the room blocks, closed by the agent, as the server's activityEvent (as the macOS agent reports it): its name in the domain field.</summary>
+    public static byte[] AppBlocked(Guid tenant, Guid device, Guid membership, string app, DateTimeOffset at)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        return Build("activityEvent", tenant, device, membership, writer =>
+        {
+            writer.WriteString("kind", "APP_BLOCKED");
+            writer.WriteString("domain", app.Length > 253 ? app[..253] : app);
+            writer.WriteString("at", at.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture));
+        });
+    }
+
     /// <summary>
     /// The extension's tabs as the server's tabList. Where the room collects titles, each tab's address, title, whether it is the active one
     /// and its browser, as the extension gave them and nothing else; where it does not, the agent reduces each to its domain itself, whatever the extension

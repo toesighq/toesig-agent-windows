@@ -103,6 +103,68 @@ public sealed partial class WindowsAppInventory : IAppInventory
         return apps;
     }
 
+    /// <summary>
+    /// Each application with a window the taskbar shows, in the student's session: its process, its name as the list gives it, its program's
+    /// file name and its shown windows, for the room's block list (W35-S14-AC1). No title is read. A Store app's frame it has left is not
+    /// included: it belongs to the host every Store app shares.
+    /// </summary>
+    internal IReadOnlyList<(int Pid, string Name, string Program, IReadOnlyList<IntPtr> Windows)> ShownApps()
+    {
+        int self = Environment.ProcessId;
+        using Process current = Process.GetCurrentProcess();
+        int session = current.SessionId;
+        var windows = new Dictionary<int, List<IntPtr>>();
+        _ = EnumWindows(
+            (window, state) =>
+            {
+                if (Shown(window) && Owner(window) is (int pid, false) && pid != 0 && (pid != self || _includeSelf) && _include(pid))
+                {
+                    if (!windows.TryGetValue(pid, out List<IntPtr>? list))
+                    {
+                        windows[pid] = list = [];
+                    }
+
+                    list.Add(window);
+                }
+
+                return true;
+            },
+            IntPtr.Zero);
+        var apps = new List<(int, string, string, IReadOnlyList<IntPtr>)>();
+        lock (_names)
+        {
+            foreach ((int pid, List<IntPtr> list) in windows)
+            {
+                if (Named(pid, session) is { } name && ProgramOf(pid, session) is { } program)
+                {
+                    apps.Add((pid, name, program, list));
+                }
+            }
+        }
+
+        return apps;
+    }
+
+    /// <summary>Whether process <paramref name="pid"/> has any visible top-level window, on the taskbar or not, minimised or not.</summary>
+    internal static bool HasVisibleWindow(int pid)
+    {
+        bool found = false;
+        _ = EnumWindows(
+            (window, state) =>
+            {
+                _ = GetWindowThreadProcessId(window, out uint owner);
+                if ((int)owner == pid && IsWindowVisible(window))
+                {
+                    found = true;
+                    return false;
+                }
+
+                return true;
+            },
+            IntPtr.Zero);
+        return found;
+    }
+
     public IReadOnlyList<string> Programs()
     {
         int self = Environment.ProcessId;

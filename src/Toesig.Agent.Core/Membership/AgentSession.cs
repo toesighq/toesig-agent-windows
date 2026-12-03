@@ -4,6 +4,7 @@ using Toesig.Agent.Core.Capture;
 using Toesig.Agent.Core.Chat;
 using Toesig.Agent.Core.Connection;
 using Toesig.Agent.Core.Extension;
+using Toesig.Agent.Core.Policy;
 using Toesig.Agent.Core.Findings;
 using Toesig.Agent.Core.Inventory;
 using Toesig.Agent.Core.Protocol;
@@ -31,6 +32,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
     private readonly EvasionScanner? _scanner;
     private readonly IAppInventory? _inventory;
     private readonly ExtensionChannel? _extension;
+    private readonly PolicyController? _policy;
 
     // What the extension said, waiting to go (W35-S14-AC3): one send at a time, the newest tab list only, and activity held to a budget,
     // so neither a flood from the student's own computer nor a slow connection queues without end, and what waits goes only if its
@@ -71,8 +73,10 @@ public sealed class AgentSession : IFrameSink, IDisposable
     /// <param name="inventory">The applications on the student's screen (W35-S13-AC4), listed during a membership only; none when not given.</param>
     /// <param name="time">The clock the application list is sampled by, every five seconds; the system's when not given.</param>
     /// <param name="extension">The browser extension's channel (W35-S14-AC3): which browsers it covers, and what it matched; none when not given.</param>
-    public AgentSession(RelayConnection connection, Guid tenant, IIndicatorSurface indicator, Func<IFrameSink, CaptureService> capture, Action<string> log, ThemeCache? theme = null, ChatController? chat = null, EvasionScanner? scanner = null, IAppInventory? inventory = null, TimeProvider? time = null, ExtensionChannel? extension = null)
+    /// <param name="policy">The room's policy (W35-S14-AC1): the extension's web rules and the blocked applications; none when not given, and POLICY_APPLY then fails.</param>
+    public AgentSession(RelayConnection connection, Guid tenant, IIndicatorSurface indicator, Func<IFrameSink, CaptureService> capture, Action<string> log, ThemeCache? theme = null, ChatController? chat = null, EvasionScanner? scanner = null, IAppInventory? inventory = null, TimeProvider? time = null, ExtensionChannel? extension = null, PolicyController? policy = null)
     {
+        _policy = policy;
         ArgumentNullException.ThrowIfNull(connection);
         _extension = extension;
         _scanner = scanner;
@@ -85,7 +89,11 @@ public sealed class AgentSession : IFrameSink, IDisposable
         _log = log;
         _capture = capture(this);
         _chat = chat;
-        _effects = new MembershipEffects(indicator, _capture, admission => Content(theme, admission), chat is null ? null : chat.Clear);
+        _effects = new MembershipEffects(indicator, _capture, admission => Content(theme, admission), chat is null ? null : chat.Clear, policy);
+        if (policy is not null)
+        {
+            policy.Closed += ReportClosed;
+        }
         if (chat is not null)
         {
             // Each sent only for the membership whose indicator is on the screen, on a connection open now; false otherwise, so the
@@ -128,6 +136,11 @@ public sealed class AgentSession : IFrameSink, IDisposable
         _appTimer?.Dispose();
         _connection.Received -= Handle;
         _connection.NewConnection -= _capture.SayTopology;
+        if (_policy is not null)
+        {
+            _policy.Closed -= ReportClosed;
+        }
+
         _capture.Dispose();
     }
 
@@ -195,6 +208,16 @@ public sealed class AgentSession : IFrameSink, IDisposable
                 break;
             case "EvasionScanRequest":
                 Scan(Text(message.Body, "requestId"), Text(message.Body, "reason"));
+                break;
+            case "PolicyBundle":
+                if (_policy is not null && RoomPolicy.Read(message.Body) is { } bundle)
+                {
+                    _policy.Received(bundle);
+                }
+
+                break;
+            case "EgressCheck":
+                _policy?.Egress(Text(message.Body, "nonce"), Text(message.Body, "url"));
                 break;
             case "SignatureUpdate":
                 // Accepted and not used on Windows: its names are a Mac's, and a list the server fills would let it ask whether any program
@@ -584,6 +607,21 @@ public sealed class AgentSession : IFrameSink, IDisposable
         }
 
         Forward();
+    }
+
+    // An application the room blocks was closed: said to the server as the Mac says it, for the membership it was closed under only.
+    private void ReportClosed(Guid membership, string app, string room, bool first)
+    {
+        // The admission read once: a release between two reads must not leave the report half for one membership and half for none.
+        if (_effects.Admitted is not { } admission || admission.Membership != membership)
+        {
+            return;
+        }
+
+        _ = SendOwn(
+            (tenant, device, admitted) => ExtensionWire.AppBlocked(tenant, device, admitted, app, _time.GetUtcNow()),
+            admission.FullTitle ? "ActivityEventFull" : "ActivityEventReduced",
+            "the closed application's report");
     }
 
     private void Admit(JsonElement body)

@@ -252,13 +252,17 @@ public sealed class ExtensionPipe : IDisposable
     public void Start() => _running = Task.Run(() => ListenAsync(_stop.Token));
 
     /// <summary>Sends a frame to every identified client, each one write at a time; true when at least one took it.</summary>
-    public async Task<bool> SendAsync(byte[] payload)
+    public Task<bool> SendAsync(byte[] payload) => SendAsync(payload, _ => true);
+
+    /// <summary>Sends a frame to each connection <paramref name="to"/> names by its number, one at a time per connection.</summary>
+    public async Task<bool> SendAsync(byte[] payload, Func<int, bool> to)
     {
+        ArgumentNullException.ThrowIfNull(to);
         byte[] frame = LocalFraming.Encode(payload);
         Client[] clients;
         lock (_gate)
         {
-            clients = [.. _clients];
+            clients = [.. _clients.Where(client => to(client.Number))];
         }
 
         bool any = false;
@@ -372,8 +376,8 @@ public sealed class ExtensionPipe : IDisposable
 
     private async Task ServeAsync(NamedPipeServerStream pipe, CancellationToken stop)
     {
-        var client = new Client(pipe);
         int number = Interlocked.Increment(ref _connections);
+        var client = new Client(pipe, number);
         bool identified = false;
         try
         {
@@ -426,8 +430,10 @@ public sealed class ExtensionPipe : IDisposable
         PeerIdentity.ClientOf(pipe) is { } pid && PeerIdentity.SessionOf(pipe) == _session && _identify(pid) is { } user && user == _self;
 
     // One browser's connection: its writes one at a time, and a write that waits past the patience lets the client go.
-    private sealed class Client(NamedPipeServerStream pipe) : IDisposable
+    private sealed class Client(NamedPipeServerStream pipe, int number) : IDisposable
     {
+        public int Number { get; } = number;
+
         private readonly SemaphoreSlim _writing = new(1, 1);
         private int _closed;
 

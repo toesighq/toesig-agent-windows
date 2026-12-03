@@ -108,6 +108,15 @@ When the school asks, the agent lists each browser that has a window open and wh
 by the program Windows says started the bridge, not by what the extension claims. This tells an ordinary computer's browsers apart;
 it does not prove anything against someone who controls the computer.
 
+## A room's rules
+
+When a room is admitted with its rules, the agent gives them to the browser extension, gives them again every ten seconds (the
+extension drops rules it is not given again within thirty, so an agent that stops leaves nothing in force for long), and clears them at
+the release. A released room's rules are never applied again. Applications the room blocks are asked to close as their own close button
+would, so they can save or ask first; nothing is ever forced, Windows' own shell and the agent's programs are never touched, and a list
+that would close more than ten of the open applications closes none. An application that stays (one running with administrator
+rights, which Windows will not let the agent ask) is reported as not closed, never as closed. The student is told when one is closed.
+
 ## What it shows
 
 While a screen is captured, a bar at the top of the screen says so: the room, the school supervising the computer, and anything

@@ -2,6 +2,7 @@ using System.Text.Json;
 using Toesig.Agent.Core.Capture;
 using Toesig.Agent.Core.Connection;
 using Toesig.Agent.Core.Surfaces;
+using Toesig.Agent.Core.Policy;
 
 namespace Toesig.Agent.Core.Membership;
 
@@ -37,7 +38,7 @@ public sealed record Admission(Guid Membership, CaptureScope Scope, string? Room
 /// one is held. Stopping capture is never gated, and a release ends the membership whatever the stop says. Any failure of a part is
 /// reported as that effect failed, so an acknowledgement always goes. Not thread-safe: the relay's receive loop calls it.
 /// </summary>
-public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureControl capture, Func<Admission, IndicatorContent>? content = null, Func<string?>? clearChat = null)
+public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureControl capture, Func<Admission, IndicatorContent>? content = null, Func<string?>? clearChat = null, PolicyController? policy = null)
 {
     public const string IndicatorShow = "INDICATOR_SHOW";
     public const string CaptureStart = "CAPTURE_START";
@@ -76,7 +77,9 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
         {
             IndicatorShow => Show(admission),
             CaptureStart => Start(admission),
-            PolicyApply => "restrictions are not implemented in this agent build yet",
+            // The room's policy in force (W35-S14-AC1): the extension given its web rules and the blocked applications closed. Without a
+            // controller, as in a build that has none, it is failed with its reason, never acknowledged.
+            PolicyApply => policy is null ? "restrictions are not implemented in this agent build yet" : policy.Apply(admission.Membership),
             _ => null,
         });
     }
@@ -104,11 +107,17 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
             CaptureStop => Stop(membership),
             IndicatorClear => Clear(membership),
 
-            // This build applies no policy, so none is in force: lifting it is already true, and a release is never held back by an
-            // effect that is already true (ADR-0015). It must change when restrictions arrive, and its test says so.
-            PolicyLift => null,
+            // The extension cleared and nothing more closed; already true where no policy is in force, and a release is never held back by
+            // an effect that is already true (ADR-0015).
+            PolicyLift => Lift(membership),
             _ => null,
         });
+    }
+
+    private string? Lift(Guid membership)
+    {
+        policy?.Lift(membership);
+        return null;
     }
 
     private static string Truncated(string text) => text.Length > DetailLength ? text[..DetailLength] : text;

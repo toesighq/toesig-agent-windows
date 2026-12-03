@@ -11,6 +11,7 @@ using Toesig.Agent.Core.Extension;
 using Toesig.Agent.Core.Findings;
 using Toesig.Agent.Core.Inventory;
 using Toesig.Agent.Core.Membership;
+using Toesig.Agent.Core.Policy;
 using Toesig.Agent.Core.RunModel;
 using Toesig.Agent.Core.Surfaces;
 using Toesig.Agent.Core.Theme;
@@ -117,6 +118,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
     private HttpMessageInvoker? _themeHttp;
     private Task? _themeRunning;
     private ExtensionPipe? _extensionPipe;
+    private PolicyController? _policy;
 
     public void Attach(RelayConnection connection)
     {
@@ -140,6 +142,13 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         var chat = new ChatController(_chatPanel) { SchoolName = () => theme.Read()?.DisplayName ?? "Toesig" };
         _source = new DesktopDuplicationSource(new StudyBrowsers(log: log));
         var extensions = new ExtensionChannel();
+
+        // The extension's pipe, made now so the room's policy can be given through it; it starts listening once the session is ready.
+        _extensionPipe = new ExtensionPipe(ExtensionPipe.NameFor(PeerIdentity.Self), log);
+        ExtensionPipe pipe = _extensionPipe;
+        // The policy goes only to a connection a browser started whose extension has said hello, never to another program of the student's.
+        _policy = new PolicyController(frame => pipe.SendAsync(frame, extensions.Speaks), new WindowsAppCloser(), TimeProvider.System, log, theme.Read);
+        PolicyController policy = _policy;
         DesktopDuplicationSource source = _source;
         _session = new AgentSession(
             connection,
@@ -152,8 +161,9 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             new EvasionScanner(new WindowsEvasionEnvironment()),
             new WindowsAppInventory(),
             TimeProvider.System,
-            extensions);
-        OpenExtensionChannel(extensions, _session);
+            extensions,
+            policy);
+        OpenExtensionChannel(extensions, _session, policy);
 
         // The school's branding, fetched at the start and hourly into the cache the indicator reads (W35-S6-AC3).
         _themeHttp = new HttpMessageInvoker(AgentConnections.Handler(connection.Where, log));
@@ -193,13 +203,22 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             });
         WindowsStatusIcon status = _status;
         chat.Waiting += _ => status.Announce(StudentChatCopy.UnreadAnnouncement);
+
+        // The student told, once per application per room, that one their school blocks was closed (as the Mac tells them).
+        policy.Closed += (membership, app, room, first) =>
+        {
+            if (first && policy.Active?.Membership == membership)
+            {
+                status.Announce(PolicyCopy.Closed(app, room));
+            }
+        };
     }
 
     // The browser extension's channel (W35-S14-AC2, AC3): this user's pipe, each frame checked by the channel and what it carries passed to
     // the session, which sends it only during a membership. The bridge is registered for this user's browsers when it is installed beside
     // the agent (in a development build it is not, and nothing is registered); a registration that fails is said and the agent goes on,
     // with the browsers then reported as not covered.
-    private void OpenExtensionChannel(ExtensionChannel extensions, AgentSession session)
+    private void OpenExtensionChannel(ExtensionChannel extensions, AgentSession session, PolicyController policy)
     {
         string bridge = Path.Combine(AppContext.BaseDirectory, "Toesig.Bridge.exe");
         if (File.Exists(bridge))
@@ -215,14 +234,15 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             }
         }
 
-        _extensionPipe = new ExtensionPipe(ExtensionPipe.NameFor(PeerIdentity.Self), log);
         // Which browser a connection is from, as Windows says: the program that started the bridge.
         // Only a client that is the installed bridge is asked about: another program of the student's that opened the pipe covers nothing.
-        _extensionPipe.Opened += (connection, pid) => extensions.Opened(
+        ExtensionPipe pipe = _extensionPipe ?? throw new InvalidOperationException("the extension's pipe is made before the session");
+        pipe.Opened += (connection, pid) => extensions.Opened(
             connection,
             pid != 0 && File.Exists(bridge) && string.Equals(BrowserLauncher.ImageOf(pid), bridge, StringComparison.OrdinalIgnoreCase) ? BrowserLauncher.Of(pid) : null);
-        _extensionPipe.Received += (connection, frame) =>
+        pipe.Received += (connection, frame) =>
         {
+            bool heard = extensions.Speaks(connection);
             ExtensionInbound inbound = extensions.Accept(connection, frame);
             if (inbound is ExtensionRefused refused)
             {
@@ -238,15 +258,23 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             // Carried only from a connection a browser started and whose extension has said hello.
             if (extensions.Speaks(connection))
             {
+                // An extension's first hello on its connection is given the room's policy at once, not at the next renewal; a hello said
+                // again on the same connection is not, so no flood of hellos becomes a flood of policies.
+                if (inbound is ExtensionHello && !heard)
+                {
+                    policy.Hello();
+                }
+
                 session.FromExtension(inbound);
             }
         };
-        _extensionPipe.Disconnected += extensions.Ended;
-        _extensionPipe.Start();
+        pipe.Disconnected += extensions.Ended;
+        pipe.Start();
     }
 
     public void Dispose()
     {
+        _policy?.Dispose();
         _extensionPipe?.Dispose();
         _themeStop.Cancel();
         try
