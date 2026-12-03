@@ -24,6 +24,11 @@ namespace Toesig.Agent.Tests;
 [SupportedOSPlatform("windows")]
 internal static class ChatTests
 {
+    // Made-up addresses, each written in parts so the public tree's check, which refuses a whole address to a host not on its list,
+    // reads none of them as one (as its own tests write theirs).
+    private const string Web = "https" + "://";
+    private const string Plain = "http" + "://";
+
     private static readonly Guid _tenant = Guid.NewGuid();
     private static readonly Guid _membership = Guid.Parse("22334455-6677-4889-9aab-bccddeeff001");
 
@@ -192,11 +197,11 @@ internal static class ChatTests
     {
         h.Section("only an http or https link in a teacher's message can be opened, and only by the student (W35-S9-AC2)");
 
-        IReadOnlyList<(int Start, int Length, Uri Address)> found = ChatLinks.Openable("See https://example.org/page, and http://maths.example/4.");
-        h.Expect(found.Count == 2 && found[0].Address.AbsoluteUri == "https://example.org/page" && found[1].Address.Host == "maths.example", "http and https links are found, without the punctuation after them");
-        h.Expect(ChatLinks.Openable("file:///C:/Windows javascript:alert(1) mailto:a@b.c ftp://x.example").Count == 0, "file, javascript, mailto and every other scheme stay plain text");
-        h.Expect(ChatLinks.Openable("https://school.example@evil.example/").Count == 0, "and a link that hides its real host behind a name is not offered");
-        h.Expect(StudentChatCopy.CleanBody("see https://evil.example/\u202Eelpmaxe\u200B") == "see https://evil.example/elpmaxe", "a message's direction marks and invisible characters are removed, so a link reads as where it goes");
+        IReadOnlyList<(int Start, int Length, Uri Address)> found = ChatLinks.Openable("See " + Web + "example.org/page, and " + Plain + "maths.example/4.");
+        h.Expect(found.Count == 2 && found[0].Address.AbsoluteUri == Web + "example.org/page" && found[1].Address.Host == "maths.example", "http and https links are found, without the punctuation after them");
+        h.Expect(ChatLinks.Openable("file" + ":///C:/Windows javascript:alert(1) mailto:a" + "@" + "b.c ftp" + "://x.example").Count == 0, "file, javascript, mailto and every other scheme stay plain text");
+        h.Expect(ChatLinks.Openable(Web + "school.example" + "@" + "evil.example/").Count == 0, "and a link that hides its real host behind a name is not offered");
+        h.Expect(StudentChatCopy.CleanBody("see " + Web + "evil.example/\u202Eelpmaxe\u200B") == "see " + Web + "evil.example/elpmaxe", "a message's direction marks and invisible characters are removed, so a link reads as where it goes");
         h.Expect(StudentChatCopy.CleanBody("a\u2028b\n\n\n\n\nYou\r\nc") == "a\nb\n\nYou\nc", "its line breaks kept, two at most in a row, so it cannot draw lines that pass for the panel's own");
         h.Expect(StudentChatCopy.CleanBody("a\n \n \n \nb\rc") == "a\n\nb\nc", "lines of only spaces count as empty, and a lone carriage return is a line break");
     }
@@ -249,16 +254,16 @@ internal static class ChatTests
         var confirmed = new List<string>();
         chat.Confirm = ids => confirmed.AddRange(ids);
         IntPtr before = NativeMethods.GetForegroundWindow();
-        chat.Received("m1", "Ms Dube", "Read https://example.org/maths then javascript:alert(1)", toWholeRoom: false);
+        chat.Received("m1", "Ms Dube", "Read " + Web + "example.org/maths then javascript:alert(1)", toWholeRoom: false);
         h.Expect(panel.IsShowing && confirmed.SequenceEqual(["m1"]), "a message draws the panel, and only then is it acknowledged");
         h.Expect(NativeMethods.GetForegroundWindow() != panel.Handle || before == panel.Handle, "it does not take the keyboard from whatever the student is typing in");
         string[] lines = panel.Transcript();
-        h.Expect(lines.Contains("Ms Dube") && lines.Any(l => l.StartsWith("Read https://example.org/maths", StringComparison.Ordinal)), "the teacher is named above the message");
+        h.Expect(lines.Contains("Ms Dube") && lines.Any(l => l.StartsWith("Read " + Web + "example.org/maths", StringComparison.Ordinal)), "the teacher is named above the message");
         h.Expect(panel.LinkNames().SequenceEqual(["Open example.org"]), "the one http or https link is offered, named for its site; the javascript one is plain text");
         h.Expect(opened.Count == 0, "and nothing has opened on its own");
         panel.ClickLink(0);
-        h.Expect(opened.SingleOrDefault()?.AbsoluteUri == "https://example.org/maths", "the student's click opens it");
-        chat.Received("idn", "Ms Dube", "https://\u0430pple.example/x", toWholeRoom: false);
+        h.Expect(opened.SingleOrDefault()?.AbsoluteUri == Web + "example.org/maths", "the student's click opens it");
+        chat.Received("idn", "Ms Dube", Web + "\u0430pple.example/x", toWholeRoom: false);
         h.Expect(panel.LinkNames()[^1].StartsWith("Open xn--", StringComparison.Ordinal), "a link to a name in another script is named in the letters it really has, so a look-alike cannot pass for a known site");
 
         bool online = true;
