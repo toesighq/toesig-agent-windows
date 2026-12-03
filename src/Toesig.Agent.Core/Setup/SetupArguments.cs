@@ -3,7 +3,7 @@ using Toesig.Agent.Core.Configuration;
 namespace Toesig.Agent.Core.Setup;
 
 /// <summary>
-/// Setup's command line (ADR-0076 items 2 and 5): <c>setup --server … --relay … --tenant … --pin …</c> from the installer, never the
+/// Setup's command line (ADR-0076 items 2 and 5): <c>setup --server ... --relay ... --tenant ... --pin ...</c> from the installer, never the
 /// enrolment code, which the parent types in the window. An argument setup does not know is refused by its position, never repeated, so
 /// a code given by mistake is never written to the log.
 /// </summary>
