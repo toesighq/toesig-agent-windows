@@ -26,6 +26,8 @@ internal static class RunModelTests
 {
     private const int WindowsGuiSubsystem = 2;
 
+    private const int WindowsConsoleSubsystem = 3;
+
     // The exit code of a .NET program ended by an exception nothing caught (0xE0434352): the crash itself, at once, not a dialog.
     private const int UnhandledCrash = unchecked((int)0xE0434352);
 
@@ -69,6 +71,19 @@ internal static class RunModelTests
             h.Expect(carried.Count == 0, $"{project}.exe carries that manifest, read from its resources as XML{Listed(carried)}");
             h.Expect(StartupHooksRefused(Path.Combine(output, project + ".runtimeconfig.json")), $"{project} refuses .NET's startup hooks, so the variable that names them cannot load code into it");
         }
+
+        h.Section("the bridge: a console program, as native messaging needs, never elevated, no startup hooks (W35-S14-AC5)");
+
+        string bridgeProject = File.ReadAllText(Path.Combine(root, "src", "Toesig.Bridge", "Toesig.Bridge.csproj"));
+        h.Expect(bridgeProject.Contains("<OutputType>Exe</OutputType>", StringComparison.Ordinal) && bridgeProject.Contains("<ApplicationManifest>app.manifest</ApplicationManifest>", StringComparison.Ordinal), "Toesig.Bridge is a console program, which the browser starts hidden, with its own manifest");
+        List<string> bridgeSource = ManifestProblems(File.ReadAllText(Path.Combine(root, "src", "Toesig.Bridge", "app.manifest")));
+        h.Expect(bridgeSource.Count == 0, $"its manifest asks for nothing but the signed-in user's own rights{Listed(bridgeSource)}");
+        string bridgeOutput = Path.Combine(root, "src", "Toesig.Bridge", "bin", built, Framework("Toesig.Bridge"));
+        byte[] bridgeImage = ReadOrEmpty(Path.Combine(bridgeOutput, "Toesig.Bridge.exe"));
+        h.Equal(Subsystem(bridgeImage), WindowsConsoleSubsystem, "Toesig.Bridge.exe, as built, is a console program, so its standard input and output are the browser's");
+        List<string> bridgeCarried = ManifestProblems(EmbeddedManifest(bridgeImage));
+        h.Expect(bridgeCarried.Count == 0, $"Toesig.Bridge.exe carries that manifest{Listed(bridgeCarried)}");
+        h.Expect(StartupHooksRefused(Path.Combine(bridgeOutput, "Toesig.Bridge.runtimeconfig.json")), "and refuses .NET's startup hooks");
 
         h.Section("the build's guard, and every planted manifest it is shown refusing");
 
@@ -877,6 +892,6 @@ internal static class RunModelTests
     }
 
     // The agent draws the indicator with Windows Forms, so it builds for Windows' own target; the supervisor needs no window.
-    private static string Framework(string project) => project == "Toesig.Agent" ? "net10.0-windows" : "net10.0";
+    private static string Framework(string project) => project is "Toesig.Agent" or "Toesig.Bridge" ? "net10.0-windows" : "net10.0";
 
 }

@@ -3,6 +3,7 @@
     <Project Path="src/Toesig.Agent/Toesig.Agent.csproj" />
     <Project Path="src/Toesig.Agent.Core/Toesig.Agent.Core.csproj" />
     <Project Path="src/Toesig.Agent.Surfaces/Toesig.Agent.Surfaces.csproj" />
+    <Project Path="src/Toesig.Bridge/Toesig.Bridge.csproj" />
     <Project Path="src/Toesig.Supervisor/Toesig.Supervisor.csproj" />
   </Folder>
   <Folder Name="/tests/">

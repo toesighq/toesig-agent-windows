@@ -17,6 +17,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Toesig.Agent\Toesig.Agent.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\..\src\Toesig.Supervisor\Toesig.Supervisor.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\..\src\Toesig.Bridge\Toesig.Bridge.csproj" ReferenceOutputAssembly="false" Private="false" />
   </ItemGroup>
 
   <!-- The protocol copy the tests read, placed beside the test program. -->

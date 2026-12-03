@@ -94,6 +94,14 @@ the next list: at admission, when the list changes (no more than every thirty se
 title is sent only in a room whose settings collect titles, such as an assessment; Windows lets the agent read titles without asking,
 so such a room gets them, where the macOS agent sends none.
 
+## The browser extension's channel
+
+Toesig's browser extension reaches the agent through a small bridge program the browser starts for it, registered for the signed-in
+Windows user only (Chrome, Edge and Brave; Firefox waits for the extension's Firefox build) and for Toesig's extension alone. The bridge
+copies bytes between the browser and a pipe that only that Windows user can open, reading nothing it carries; the agent asks every
+process that connects who it runs as, and refuses another user's, another session's and one Windows will not identify. The agent does
+not open the pipe yet: it does so with the work that carries the extension's messages to the school.
+
 ## What it shows
 
 While a screen is captured, a bar at the top of the screen says so: the room, the school supervising the computer, and anything
