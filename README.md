@@ -101,6 +101,14 @@ high-contrast theme on, it uses the theme's highlight colours instead of the sch
 makes text larger in Windows' settings. It has nothing to press and never takes the keyboard. These are tested on the real window,
 read through Windows' accessibility interface; how Narrator actually sounds is still to be heard by a person.
 
+From the moment the agent starts, an icon in the notification area says whether the computer is supervised, so a student can check
+between lessons rather than only when something appears. Each state has its own shape: a ring struck through when Toesig cannot
+reach the school, an empty ring when it is connected and not in a room, a filled disc in a room. Opening it says, in plain words,
+which room, what the teacher can see and what they cannot (the camera and microphone are off; a study room sees the schoolwork, not
+the rest of the screen), and who else is watching when the school names them. It is read from the agent each time, never kept: in a
+room it never says nothing is watched, even while the connection is lost, since capture resumes the moment it reconnects. It does not
+replace the bar.
+
 ## How it runs
 
 Two small programs, both running as the signed-in Windows user with no console window, and neither ever asking for

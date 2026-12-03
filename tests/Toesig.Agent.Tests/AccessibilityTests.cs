@@ -57,14 +57,7 @@ internal static class AccessibilityTests
         using var ui = new InterfaceThread();
         using var indicator = new WindowsIndicator(ui);
         var content = new IndicatorContent("Ridge High", "#1a4d8f", "#ffffff", true, null, "Grade 9 Mathematics", "Ms Dube is watching", Logo: Png(64, 32));
-        try
-        {
-            indicator.Show(content);
-        }
-        finally
-        {
-            Console.WriteLine($"  layout: {indicator.Arrangement}");
-        }
+        indicator.Show(content);
 
         IntPtr window = indicator.Handle;
 

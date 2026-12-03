@@ -8,6 +8,7 @@ using Toesig.Agent.Core.Diagnostics;
 using Toesig.Agent.Core.Enrolment;
 using Toesig.Agent.Core.Membership;
 using Toesig.Agent.Core.RunModel;
+using Toesig.Agent.Core.Surfaces;
 using Toesig.Agent.Core.Theme;
 using Toesig.Agent.Core.Transport;
 using Toesig.Agent.Surfaces;
@@ -105,6 +106,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
     private WindowsIndicator? _indicator;
     private DesktopDuplicationSource? _source;
     private AgentSession? _session;
+    private WindowsStatusIcon? _status;
     private readonly CancellationTokenSource _themeStop = new();
     private HttpMessageInvoker? _themeHttp;
     private Task? _themeRunning;
@@ -142,6 +144,16 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             return permission;
         };
         connection.Locked = () => session.Capture.IsInterrupted;
+
+        // The student's notification-area icon, from the start rather than from the first admission (W35-S6-AC4): the state read live
+        // from the connection, the admission whose indicator is on the screen and the capture service, every time it is drawn.
+        _status = new WindowsStatusIcon(
+            _ui,
+            () => session.Admitted is var admitted && admitted is not null
+                ? new PanelSituation(connection.Connected, admitted, session.Capture.Gap, session.Capture.IsRunning)
+                : new PanelSituation(connection.Connected, null, null, session.Capture.IsRunning),
+            theme.Read,
+            () => 0);
     }
 
     public void Dispose()
@@ -158,6 +170,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
 
         _themeHttp?.Dispose();
         _themeStop.Dispose();
+        _status?.Dispose();
         _session?.Dispose();
         _source?.Dispose();
         _indicator?.Dispose();

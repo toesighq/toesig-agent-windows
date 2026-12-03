@@ -61,9 +61,6 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
     /// <summary>The size in points of each line's font, for the tests that check the student's text size is honoured.</summary>
     internal float[] DrawnFontSizes => _ui.Run(() => _form?.DrawnFontSizes() ?? []);
 
-    /// <summary>Where each part of the bar is laid out, for a test's diagnosis.</summary>
-    internal string Arrangement => _ui.Run(() => _form?.Arrangement() ?? "");
-
     public void Show(IndicatorContent content)
     {
         ArgumentNullException.ThrowIfNull(content);
@@ -152,7 +149,7 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
         private string? _announced;
 
         /// <summary>What the bar is, as a screen reader describes it.</summary>
-        internal const string Description = "Toesig's indicator, shown while this computer is supervised. It cannot be closed.";
+        internal const string Description = "Toesig's indicator, shown while this computer is supervised.";
 
         public IndicatorForm(IndicatorSettings settings)
         {
@@ -600,8 +597,6 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
             bold.Dispose();
             regular.Dispose();
         }
-
-        public string Arrangement() => string.Join("; ", Controls.Cast<Control>().Concat(_lines.Controls.Cast<Control>()).Select(c => $"{c.GetType().Name} {c.Bounds} max {c.MaximumSize}")) + $"; form {Bounds} max {MaximumSize}";
 
         public float[] DrawnFontSizes() => [.. _lines.Controls.Cast<Control>().Select(line => line.Font.SizeInPoints)];
 

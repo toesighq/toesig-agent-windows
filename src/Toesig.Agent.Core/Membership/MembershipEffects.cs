@@ -55,8 +55,16 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
     private readonly HashSet<Guid> _released = [];
     private Guid? _indicatorFor;
 
+    private Admission? _admitted;
+
     /// <summary>The membership capture runs under, while it does.</summary>
     public HeldMembership? Held { get; private set; }
+
+    /// <summary>
+    /// The admission whose indicator is on the screen, read by the notification-area icon from its own thread (W35-S6-AC4): set when the
+    /// indicator is shown for it and cleared only when the indicator is, so the icon never says less than the bar does.
+    /// </summary>
+    public Admission? Admitted => Volatile.Read(ref _admitted);
 
     /// <summary>Applies an admission's effects for the membership it names.</summary>
     public EffectOutcome ApplyAdmission(Admission admission, IEnumerable<string> effects)
@@ -162,12 +170,14 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
             // From the cache of the school's branding and nothing else, so a slow network never delays or blanks the indicator.
             _indicator.Show(content?.Invoke(admission) ?? IndicatorContent.Unbranded(admission.RoomName, admission.Watchers));
             _indicatorFor = admission.Membership;
+            Volatile.Write(ref _admitted, admission);
             return null;
         }
         catch (IndicatorException problem)
         {
             // No capture without the indicator: if it could not be shown again for the membership being captured, capture stops.
             _indicatorFor = null;
+            Volatile.Write(ref _admitted, null);
             if (Held is { } held && held.Id == admission.Membership)
             {
                 held.Release();
@@ -250,6 +260,7 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
         {
             _indicator.Clear();
             _indicatorFor = null;
+            Volatile.Write(ref _admitted, null);
             return null;
         }
         catch (IndicatorException problem)

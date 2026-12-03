@@ -115,6 +115,7 @@ internal static class RelayConnectionTests
         h.Expect(Field(sent, "distributionTier") == "DEVELOPER", "and the distribution tier its build gives, a developer's for a build that names none");
         h.Expect(more is null && connection.Greeted && connection.Greeting is { } kept && kept.GetProperty("heartbeatSeconds").GetInt32() == 15, "a second and a third greeting are ignored, never answered, and the first is kept for the heartbeat");
         h.Expect(said.Count(line => line.Contains("a second time", StringComparison.Ordinal)) == 1, "said once in the log, however many come");
+        h.Expect(!connection.Connected, "and with the connection ended, it is no longer connected, though it was greeted: the icon never says connected over a connection that is gone (W35-S6-AC4)");
         h.Expect(result is { End: RelayEnd.Closed, CloseStatus: 4003, CloseReason: "identity mismatch" }, $"when the relay closes, the agent reports its status and reason ({result.End} {result.CloseStatus})");
         h.Expect(!Mentions(said, secret), "and the log never holds the credential");
 
@@ -385,6 +386,7 @@ internal static class RelayConnectionTests
                 second = error.Message;
             }
 
+            h.Expect(once.Connected, "while the relay holds the connection, it is connected (W35-S6-AC4)");
             holding.Cancel();
             h.Expect(once.Greeted && second is not null && second.Contains("once at a time", StringComparison.Ordinal) && first.GetAwaiter().GetResult().End == RelayEnd.Stopped, "a second run while one is going is refused, and the first goes on until it is stopped");
         }

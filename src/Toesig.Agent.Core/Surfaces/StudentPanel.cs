@@ -1,0 +1,200 @@
+using Toesig.Agent.Core.Capture;
+using Toesig.Agent.Core.Membership;
+using Toesig.Agent.Core.Theme;
+
+namespace Toesig.Agent.Core.Surfaces;
+
+/// <summary>What the notification-area icon shows (W35-S6-AC4, as W15-S11-AC1 on macOS).</summary>
+public enum PanelState
+{
+    /// <summary>The agent cannot reach the school: nothing can be watched over a connection that is not there.</summary>
+    NotConnected,
+
+    /// <summary>Connected, and not in a room: nothing is captured.</summary>
+    NotInRoom,
+
+    /// <summary>
+    /// In a room: the indicator names it, and the screen, or the study windows, may be captured. Also while the connection is lost in a
+    /// room, since capture goes on and resumes sending the moment it reconnects: the icon never says less than the bar.
+    /// </summary>
+    InRoom,
+}
+
+/// <summary>
+/// Everything the agent knows right now, in one value, assembled by the caller from live state at the moment the icon or its menu is
+/// drawn and never kept: a field that can go stale is a field that can tell a child nothing is watched while it is.
+/// </summary>
+/// <param name="Connected">The relay has greeted this agent on the connection open now.</param>
+/// <param name="Membership">The admission whose indicator is on the screen, or null.</param>
+/// <param name="CaptureGap">Why no picture of the student's screen is being taken in this membership, from the capture service, or null.</param>
+/// <param name="Capturing">Capture is running, whatever the admission says: a stop that failed still counts as in a room.</param>
+public sealed record PanelSituation(bool Connected, Admission? Membership = null, string? CaptureGap = null, bool Capturing = false);
+
+/// <summary>The icon's menu as words, built from the situation: one layout, three states.</summary>
+public sealed record PanelContent(
+    PanelState State,
+    string SchoolName,
+    string? Notice,
+    string RoomLine,
+    string Heading,
+    string Body,
+    string? GapLine,
+    string? ConnectionLine,
+    string? AlsoWatching,
+    string? ChatNotice,
+    string StatusLabel,
+    int UnreadMessages)
+{
+    /// <summary>The whole menu as lines, in reading order: what it draws and what Narrator reads, item by item.</summary>
+    public IReadOnlyList<string> Lines
+    {
+        get
+        {
+            List<string> lines = [SchoolName, RoomLine, Heading, Body];
+            lines.AddRange(new[] { ConnectionLine, GapLine, AlsoWatching, StudentPanelCopy.UnreadLine(UnreadMessages), ChatNotice, Notice }.OfType<string>());
+            lines.Add(StudentPanelCopy.Attribution);
+            return lines;
+        }
+    }
+}
+
+/// <summary>
+/// The student's notification-area icon and its menu, as words (W35-S6-AC4, as W15-S11 on macOS): the counterpart of the Mac's menu bar
+/// item, so that between events a student can always ask "am I being watched right now, and what can they see?" Every word is decided
+/// from the agent's real state, read when it is drawn. The heading always describes what may be captured and never less: a room never
+/// says nothing is watched. No exam, camera, microphone, break or teacher's name yet: the Windows agent has none of them, so it says
+/// none of them; each arrives with its own story and its own words, from the Mac's.
+/// </summary>
+public static class StudentPanel
+{
+    /// <summary>
+    /// Builds the menu from the school's branding kept and the live situation: synchronous, with no network and never blank. In a room
+    /// wins over not connected, most-capturing first, so no branch says less than is happening.
+    /// </summary>
+    public static PanelContent Build(ThemeTokens? theme, PanelSituation situation, int unreadMessages = 0)
+    {
+        ArgumentNullException.ThrowIfNull(situation);
+        PanelState state = situation.Membership is not null || situation.Capturing ? PanelState.InRoom
+            : !situation.Connected ? PanelState.NotConnected
+            : PanelState.NotInRoom;
+        Admission? membership = situation.Membership;
+        string school = IndicatorContent.Clean(theme?.DisplayName) ?? IndicatorContent.DefaultDisplayName;
+        string? notice = theme is null ? IndicatorContent.BrandingUnavailable : null;
+
+        (string heading, string body) = state switch
+        {
+            PanelState.NotConnected => (StudentPanelCopy.NotConnectedHeading, StudentPanelCopy.NotConnectedBody),
+            PanelState.NotInRoom => (StudentPanelCopy.NotInRoomHeading, StudentPanelCopy.NotInRoomBody),
+            _ when membership?.Scope == CaptureScope.StudyWindows => (StudentPanelCopy.StudyHeading, StudentPanelCopy.StudyBody(StudentPanelCopy.YourTeacher)),
+            _ => (StudentPanelCopy.AssessmentHeading, StudentPanelCopy.AssessmentBody(StudentPanelCopy.YourTeacher)),
+        };
+
+        string roomLine = state == PanelState.InRoom ? IndicatorContent.Clean(membership?.RoomName) ?? StudentPanelCopy.UnnamedRoom : StudentPanelCopy.NoRoom;
+        string? gap = state == PanelState.InRoom && situation.CaptureGap is { } reason ? StudentPanelCopy.CaptureGapLine(reason) : null;
+        string? watching = state == PanelState.InRoom && IndicatorContent.Clean(membership?.Watchers) is { } watchers ? StudentPanelCopy.AlsoWatching(watchers) : null;
+        string? connection = state == PanelState.InRoom && !situation.Connected ? StudentPanelCopy.Reconnecting : null;
+        bool study = membership?.Scope == CaptureScope.StudyWindows;
+        string? chat = state == PanelState.InRoom ? null : StudentPanelCopy.NoChat;
+        return new PanelContent(state, Capped(school), notice, Capped(roomLine), heading, body, gap, connection, watching is null ? null : Capped(watching), chat, StudentPanelCopy.StatusLabel(state, study, situation.Connected), Math.Max(0, unreadMessages));
+    }
+
+    // A name from the server at most 120 characters, as the indicator draws it, so no menu item runs off the screen.
+    private static string Capped(string text) => text.Length > 120 ? string.Concat(text.AsSpan(0, 119), "\u2026") : text;
+}
+
+/// <summary>
+/// Everything the student reads in the icon and its menu, in one file so that nothing student-facing is written anywhere else, and the
+/// honesty test walks it: the macOS agent's words (StudentPanelCopy), with Windows' names where they differ. Three rules run through
+/// every line: say who is watching, not that "this screen is monitored"; say what is NOT being captured; and nothing reads as approval.
+/// </summary>
+public static class StudentPanelCopy
+{
+    /// <summary>The menu's own footer: the one place the product names itself.</summary>
+    public const string Attribution = "Toesig - your school set this up";
+
+    /// <summary>Who is watching, until the agent knows a teacher's name from a message they sent (chat, S9): never a name it invents.</summary>
+    public const string YourTeacher = "Your teacher";
+
+    public const string NotInRoomHeading = "Nothing is being watched";
+
+    public const string NotInRoomBody =
+        "Your screen, camera and microphone are all off. A teacher has to admit you to a room before anything is watched, and you will see it here when they do.";
+
+    public const string AssessmentHeading = "Your screen is being watched";
+
+    /// <summary>A study room sees the schoolwork, and not the whole desktop (ADR-0084): said as what someone can see on this computer.</summary>
+    public const string StudyHeading = "Your schoolwork is being watched";
+
+    public const string NotConnectedHeading = "Not connected to your school";
+
+    public const string NotConnectedBody = "Toesig cannot reach your school right now. Nothing is being watched while it cannot.";
+
+    /// <summary>Where the room's name goes when there is none.</summary>
+    public const string NoRoom = "Not in a room";
+
+    /// <summary>Where the room's name goes when the server sent none.</summary>
+    public const string UnnamedRoom = "In a room";
+
+    /// <summary>Why there is no one to message outside a room (ADR-0006).</summary>
+    public const string NoChat = "There is no one to message while you are not in a room.";
+
+    /// <summary>What Narrator reads from the icon, and its tooltip, per state: in a study room, the schoolwork, as the menu says.</summary>
+    public static string StatusLabel(PanelState state, bool study = false, bool connected = true) => state switch
+    {
+        PanelState.NotInRoom => "Toesig - connected, not in a room",
+        PanelState.InRoom when !connected => "Toesig - in a room, reconnecting to your school",
+        PanelState.InRoom when study => "Toesig - in a room, your schoolwork is being watched",
+        PanelState.InRoom => "Toesig - in a room, your screen is being watched",
+        _ => "Toesig - not connected to your school",
+    };
+
+    /// <summary>In a room with the connection lost: capture goes on, nothing is sent, and sending resumes by itself when it reconnects.</summary>
+    public const string Reconnecting =
+        "Toesig has lost its connection to your school. Nothing is sent while it is gone, and your teacher sees your screen again as soon as it reconnects.";
+
+    /// <summary>What the menu says when the agent could not read its own state: the bar is the one to trust.</summary>
+    public const string Unreadable = "Toesig could not read what it is doing just now. The bar at the top of your screen shows whenever your screen is watched.";
+
+    public static string AssessmentBody(string teacher) =>
+        $"{teacher} can see everything on this screen, including other apps. Your camera and microphone are off.";
+
+    public static string StudyBody(string teacher) =>
+        $"{teacher} can see your schoolwork and the browser tabs you have open. They cannot see the rest of your screen. Your camera and microphone are off.";
+
+    /// <summary>
+    /// What the student is told when no picture of their screen can be taken (as W22-S3-AC4): what is not happening and what still is,
+    /// claiming nothing is protected and not suggesting the student did anything wrong.
+    /// </summary>
+    public static string CaptureGapLine(string reason)
+    {
+        // Not the Mac's "which applications and browser tabs are open": this agent sends no list of applications, so it says only the
+        // tabs, which Toesig's browser extension reports where it is installed.
+        const string StillSeen = "Where Toesig's browser extension is installed, they can still see which browser tabs are open.";
+        return reason switch
+        {
+            "window_minimised" => $"Your study window is minimised, so your teacher is not seeing a picture of your screen right now. {StillSeen} When you bring it back, only that window is seen.",
+            "window_unreadable" => $"Toesig cannot read your study window right now, so your teacher is not seeing a picture of your screen. {StillSeen} When it can, only that window is seen.",
+            "permission_lost" => $"Windows is not letting Toesig see your screen right now, so your teacher is not seeing a picture of it. {StillSeen} Ask your teacher if you need help.",
+            _ => $"Your study window is not open, so your teacher is not seeing a picture of your screen right now. {StillSeen} When you open it, only that window is seen.",
+        };
+    }
+
+    /// <summary>The icon's tooltip, which Narrator reads: the state's label, and how many of the teacher's messages are waiting.</summary>
+    public static string Tooltip(string label, int unread) => unread switch
+    {
+        <= 0 => label,
+        1 => $"{label}, 1 message from your teacher waiting",
+        _ => $"{label}, {unread} messages from your teacher waiting",
+    };
+
+    /// <summary>The menu's line for the teacher's messages waiting, or null when none are.</summary>
+    public static string? UnreadLine(int unread) => unread switch
+    {
+        <= 0 => null,
+        1 => "1 message from your teacher is waiting",
+        _ => $"{unread} messages from your teacher are waiting",
+    };
+
+    /// <summary>Everyone else who can see it, named by the server rather than counted.</summary>
+    public static string AlsoWatching(string watchers) => $"Also watching: {watchers}";
+}

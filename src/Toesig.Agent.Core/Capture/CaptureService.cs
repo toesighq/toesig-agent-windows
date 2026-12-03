@@ -56,7 +56,7 @@ public sealed class CaptureService : ICaptureControl, IDisposable
     private int _generation;
     private int _outstanding;
     private int _turnedAway;
-    private string? _reportedGap;
+    private volatile string? _reportedGap;
     private long _lastGapMs;
     private int _disposed;
     private volatile bool _interrupted;
@@ -73,6 +73,12 @@ public sealed class CaptureService : ICaptureControl, IDisposable
         _thread = new Thread(Run) { IsBackground = true, Name = "Toesig capture" };
         _thread.Start();
     }
+
+    /// <summary>
+    /// Whether capture is running or frames are still being written, read without the capture lock for the notification-area icon on
+    /// the interface thread: a moment out of date at most, and never held up by a capture in progress.
+    /// </summary>
+    public bool IsRunning => _loop.IsCapturing || Volatile.Read(ref _outstanding) > 0;
 
     public bool IsCapturing
     {
@@ -94,17 +100,11 @@ public sealed class CaptureService : ICaptureControl, IDisposable
     /// <summary>How many frames the gate turned away: three already in flight, or captured before a stop.</summary>
     public int FramesTurnedAway => Volatile.Read(ref _turnedAway);
 
-    /// <summary>The scope gap said for the membership now, or null when there is none.</summary>
-    public string? Gap
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return _reportedGap;
-            }
-        }
-    }
+    /// <summary>
+    /// The scope gap said for the membership now, or null when there is none: read without the capture lock, so the notification-area
+    /// icon, on the interface thread, never waits on a capture in progress.
+    /// </summary>
+    public string? Gap => _reportedGap;
 
     public bool StartCapture(HeldMembership held, CaptureScope scope)
     {

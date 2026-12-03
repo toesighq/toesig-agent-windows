@@ -96,6 +96,7 @@ public sealed class RelayConnection
     private bool _secondGreetingSaid;
     private int _running;
     private volatile bool _greeted;
+    private volatile bool _live;
     private volatile object? _greeting;
 
     // The run's timings, once greeted; when the relay last acknowledged a beat (the greeting until the first), on the time provider's
@@ -149,6 +150,12 @@ public sealed class RelayConnection
 
     /// <summary>Whether the relay greeted the current run's connection and the agent answered it.</summary>
     public bool Greeted => _greeted;
+
+    /// <summary>
+    /// Whether the relay has greeted this agent on a connection that is open now: false again the moment that connection ends, through
+    /// the wait before the next, so the notification-area icon never says connected over a connection that is gone (W35-S6-AC4).
+    /// </summary>
+    public bool Connected => _live;
 
     /// <summary>The relay's greeting on the current run's connection, as the schema took it.</summary>
     public JsonElement? Greeting => _greeting as JsonElement?;
@@ -268,6 +275,7 @@ public sealed class RelayConnection
         }
         finally
         {
+            _live = false;
             CryptographicOperations.ZeroMemory(secret);
         }
     }
@@ -515,6 +523,7 @@ public sealed class RelayConnection
                 _greeting = greeting.Body;
                 Volatile.Write(ref _lastAnswered, _time.GetTimestamp());
                 _greeted = true;
+                _live = true;
                 await (_greetedWake?.CancelAsync() ?? Task.CompletedTask).ConfigureAwait(false);
                 _beating = BeatAsync(socket, device, Nonce(greeting.Body), timings.Beat, sending, stop, abandon, ending);
                 Volatile.Write(ref _outbox, new Outbox(socket, sending, stop, abandon));

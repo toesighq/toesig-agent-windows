@@ -44,6 +44,9 @@ public sealed class AgentSession : IFrameSink, IDisposable
         connection.ActiveMembership = () => _effects.Held is { IsActive: true } held ? held.Id : null;
     }
 
+    /// <summary>The admission whose indicator is on the screen, or null: what the notification-area icon says the student is in.</summary>
+    public Admission? Admitted => _effects.Admitted;
+
     /// <summary>The capture service, which the beat asks whether capture is interrupted.</summary>
     public CaptureService Capture => _capture;
 

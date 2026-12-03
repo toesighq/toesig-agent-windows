@@ -1,0 +1,246 @@
+using System.Drawing;
+using System.Reflection;
+using System.Runtime.Versioning;
+using System.Text.RegularExpressions;
+using Toesig.Agent.Core.Capture;
+using Toesig.Agent.Core.Membership;
+using Toesig.Agent.Core.Surfaces;
+using Toesig.Agent.Core.Theme;
+using Toesig.Agent.Surfaces;
+
+namespace Toesig.Agent.Tests;
+
+/// <summary>
+/// @ac(W35-S6-AC4) The student's notification-area icon (as W15-S11 and W33-S1 on macOS): what it says decided from the agent's real state
+/// and nothing else, never less than is captured (a room never says nothing is watched) and never more (a study room says what it cannot
+/// see, and the camera and microphone are said to be off); a shape of its own for each state; the count of waiting messages drawn on it
+/// and said; and the real icon on this computer, present from the start, its menu built live when it opens. Every student-facing string
+/// is walked against the monorepo's overclaim pattern (honesty.ts), so nothing claims protection, approval or that it cannot be closed.
+/// </summary>
+[SupportedOSPlatform("windows")]
+internal static class StudentPanelTests
+{
+    // The monorepo's OVERCLAIM (packages/protocol/src/honesty.ts), the same words: one rule, so its two spellings are checked alike.
+    private static readonly Regex _overclaim = new(
+        @"\b(protected|secure|secured|tamper[- ]?proof|tamperproof|cannot be bypassed|can['\u2019]t be bypassed|unbypassable|fully monitored|complete coverage|all clear|safe)\b|100\s*%|\bcan(?:not|['\u2019]t) be (?:moved|switched off|turned off|disabled|removed|closed|stopped|dismissed|hidden|avoided)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly string[] _gaps = ["window_minimised", "window_unreadable", "permission_lost", "no_study_window"];
+
+    private static readonly ThemeTokens _school = new("Ridge High", "#1a4d8f", "#ffffff", false, 1, null, null);
+
+    public static void Run(Harness h)
+    {
+        Words(h);
+        Admitted(h);
+        Honesty(h);
+        Icon(h);
+    }
+
+    private static void Words(Harness h)
+    {
+        h.Section("what the icon and its menu say, from the agent's real state and nothing else (W35-S6-AC4)");
+
+        PanelContent away = StudentPanel.Build(_school, new PanelSituation(false));
+        h.Expect(away is { State: PanelState.NotConnected, Heading: "Not connected to your school", RoomLine: "Not in a room" }, "not connected: says so, and that nothing is watched while it cannot reach the school");
+        PanelContent idle = StudentPanel.Build(_school, new PanelSituation(true));
+        h.Expect(idle is { State: PanelState.NotInRoom, Heading: "Nothing is being watched", SchoolName: "Ridge High" } && idle.Body.Contains("camera and microphone are all off", StringComparison.Ordinal), "connected and not in a room: nothing is watched, and what a teacher must do first");
+        h.Expect(idle.ChatNotice == StudentPanelCopy.NoChat, "and that there is no one to message outside a room, rather than a field whose messages go nowhere");
+
+        var assessment = new Admission(Guid.NewGuid(), CaptureScope.FullDesktop, "Grade 9 Mathematics", "Ms Dube and Mr Naidoo");
+        PanelContent watched = StudentPanel.Build(_school, new PanelSituation(true, assessment));
+        h.Expect(watched is { State: PanelState.InRoom, Heading: "Your screen is being watched", RoomLine: "Grade 9 Mathematics", ChatNotice: null }, "in a room: the room's name and that the screen is watched");
+        h.Expect(watched.Body.Contains("everything on this screen, including other apps", StringComparison.Ordinal) && watched.Body.Contains("camera and microphone are off", StringComparison.Ordinal), "a whole-screen room says everything on it can be seen, and that the camera and microphone are off");
+        h.Expect(watched.AlsoWatching == "Also watching: Ms Dube and Mr Naidoo", "everyone the server names as watching, named rather than counted");
+        h.Expect(watched.Body.StartsWith("Your teacher", StringComparison.Ordinal), "and 'Your teacher', never a name the agent was not told");
+
+        var study = assessment with { Scope = CaptureScope.StudyWindows, Watchers = null };
+        PanelContent studying = StudentPanel.Build(_school, new PanelSituation(true, study));
+        h.Expect(studying.Heading == "Your schoolwork is being watched" && studying.Body.Contains("cannot see the rest of your screen", StringComparison.Ordinal) && studying.AlsoWatching is null, "a study room says only the schoolwork is seen, and what cannot be seen");
+        PanelContent gap = StudentPanel.Build(_school, new PanelSituation(true, study, "window_minimised"));
+        h.Expect(gap.GapLine is { } line && line.Contains("minimised", StringComparison.Ordinal) && line.Contains("not seeing a picture", StringComparison.Ordinal) && gap.Heading == studying.Heading, "with the study window minimised: says no picture is being taken, and the heading still says what may be");
+        h.Expect(StudentPanel.Build(_school, new PanelSituation(true, null, "window_minimised")).GapLine is null, "and a gap is never said outside a room");
+
+        h.Expect(new[] { away, idle, watched }.Select(c => c.StatusLabel).Distinct().Count() == 3, "each state has its own label for Narrator and the tooltip");
+        h.Expect(!StudentPanel.Build(_school, new PanelSituation(true, assessment)).Lines.Any(l => l.Contains("Nothing is being watched", StringComparison.Ordinal)), "never less: a room never says nothing is watched");
+        h.Expect(StudentPanel.Build(null, new PanelSituation(true)) is { SchoolName: "Toesig", Notice: IndicatorContent.BrandingUnavailable }, "without the school's branding kept: Toesig, saying the branding is unavailable");
+        h.Expect(StudentPanel.Build(_school, new PanelSituation(true, assessment), unreadMessages: 2).Lines.Contains("2 messages from your teacher are waiting") && StudentPanelCopy.Tooltip("x", 1) == "x, 1 message from your teacher waiting", "messages waiting are said in the menu and the tooltip");
+        h.Expect(watched.Lines[0] == "Ridge High" && watched.Lines[^1] == StudentPanelCopy.Attribution, "the school first and the footer last, which names who set it up");
+
+        PanelContent reconnecting = StudentPanel.Build(_school, new PanelSituation(false, assessment));
+        h.Expect(reconnecting is { State: PanelState.InRoom, Heading: "Your screen is being watched", ConnectionLine: StudentPanelCopy.Reconnecting, RoomLine: "Grade 9 Mathematics" } && reconnecting.StatusLabel.Contains("reconnecting", StringComparison.Ordinal), "in a room with the connection lost: still in the room, saying nothing is sent until it reconnects and then it resumes, never that nothing is watched");
+        PanelContent stopping = StudentPanel.Build(_school, new PanelSituation(true, null, null, Capturing: true));
+        h.Expect(stopping is { State: PanelState.InRoom, Heading: "Your screen is being watched", RoomLine: StudentPanelCopy.UnnamedRoom }, "capture still running with no room named, a stop that failed: in a room, saying the whole screen may be seen");
+        h.Expect(studying.StatusLabel.Contains("schoolwork", StringComparison.Ordinal) && !studying.StatusLabel.Contains("screen", StringComparison.Ordinal), "a study room's label says schoolwork, as its menu does");
+        PanelContent longName = StudentPanel.Build(_school, new PanelSituation(true, assessment with { RoomName = new string('M', 300) }));
+        h.Expect(longName.RoomLine.Length == 120, "a room's name from the server at most 120 characters, as the indicator draws it");
+    }
+
+    private static void Admitted(Harness h)
+    {
+        h.Section("the room the icon names is the one the indicator names, set and cleared with it (W35-S6-AC4)");
+
+        var indicator = new ShownIndicator();
+        var capture = new ScriptedCapture();
+        var effects = new MembershipEffects(indicator, capture);
+        var admission = new Admission(Guid.NewGuid(), CaptureScope.FullDesktop, "Grade 9 Mathematics", null);
+        h.Expect(effects.Admitted is null, "before any admission, none");
+        effects.ApplyAdmission(admission, [MembershipEffects.IndicatorShow, MembershipEffects.CaptureStart]);
+        h.Expect(effects.Admitted == admission, "admitted: the admission whose indicator is on the screen");
+        capture.WillNotStop = true;
+        effects.ApplyRelease(admission.Membership, [MembershipEffects.CaptureStop, MembershipEffects.IndicatorClear]);
+        h.Expect(effects.Admitted == admission && indicator.IsShowing, "a release whose capture will not stop leaves the indicator, and the icon still names the room: never less than the bar says");
+        capture.WillNotStop = false;
+        effects.ApplyRelease(admission.Membership, [MembershipEffects.CaptureStop, MembershipEffects.IndicatorClear]);
+        h.Expect(effects.Admitted is null && !indicator.IsShowing, "released and cleared: none");
+        var again = admission with { Membership = Guid.NewGuid() };
+        effects.ApplyAdmission(again, [MembershipEffects.IndicatorShow]);
+        indicator.Refuse = true;
+        effects.ApplyAdmission(again, [MembershipEffects.IndicatorShow]);
+        h.Expect(effects.Admitted is null, "an indicator that would not show again names no room in the icon either");
+    }
+
+    private static void Honesty(Harness h)
+    {
+        h.Section("nothing a student reads claims more than the agent does (W35-S6-AC4, ADR-0017)");
+
+        h.Expect(_overclaim.IsMatch("Your session is protected") && _overclaim.IsMatch("The notice can\u2019t be closed") && _overclaim.IsMatch("All clear") && !_overclaim.IsMatch("Your screen is being watched"), "the pattern catches an overclaim and passes honest words (its positive control)");
+        List<string> words = [.. Constants(typeof(StudentPanelCopy)), .. Constants(typeof(IndicatorContent))];
+        foreach (PanelState state in Enum.GetValues<PanelState>())
+        {
+            words.Add(StudentPanelCopy.StatusLabel(state));
+        }
+
+        words.AddRange(_gaps.Select(StudentPanelCopy.CaptureGapLine));
+        words.AddRange([StudentPanelCopy.AssessmentBody("Your teacher"), StudentPanelCopy.StudyBody("Your teacher"), StudentPanelCopy.Tooltip("x", 1), StudentPanelCopy.Tooltip("x", 3), StudentPanelCopy.UnreadLine(1)!, StudentPanelCopy.UnreadLine(3)!, StudentPanelCopy.AlsoWatching("x")]);
+        words.AddRange([StudentPanelCopy.StatusLabel(PanelState.InRoom, study: true), StudentPanelCopy.StatusLabel(PanelState.InRoom, connected: false)]);
+        var room = new Admission(Guid.NewGuid(), CaptureScope.StudyWindows, "Grade 9", "Ms Dube");
+        foreach (PanelSituation situation in new[] { new PanelSituation(false), new PanelSituation(true), new PanelSituation(true, room, "no_study_window"), new PanelSituation(false, room) })
+        {
+            words.AddRange(StudentPanel.Build(_school, situation, 2).Lines);
+            words.AddRange(StudentPanel.Build(null, situation).Lines);
+        }
+
+        words.AddRange(new IndicatorContent("Ridge High", "#1a4d8f", "#ffffff", false, null, "Grade 9", "Ms Dube", LiveVideo: true).Lines);
+        words.Add(WindowsIndicatorDescription());
+        List<string> offenders = [.. words.Where(w => _overclaim.IsMatch(w))];
+        h.Expect(words.Count > 25 && offenders.Count == 0, $"every string the icon, its menu and the indicator show is free of overclaims ({words.Count} walked){(offenders.Count > 0 ? ": " + string.Join(" | ", offenders) : "")}");
+        h.Expect(!words.Any(w => w.Contains("applications", StringComparison.Ordinal)), "and none says applications are seen, which this agent does not send");
+    }
+
+    private static void Icon(Harness h)
+    {
+        h.Section("the real notification-area icon on this computer, present from the start (W35-S6-AC4)");
+
+        bool connected = false;
+        Admission? admitted = null;
+        int unread = 0;
+        using var ui = new InterfaceThread();
+        using var icon = new WindowsStatusIcon(ui, () => new PanelSituation(connected, admitted), () => _school, () => unread);
+        h.Expect(icon.Visible && icon.Tooltip == "Toesig - not connected to your school", "present before any admission, and saying it is not connected");
+        Bitmap notConnected = icon.Picture();
+        connected = true;
+        icon.RefreshNow();
+        h.Expect(icon.Tooltip == "Toesig - connected, not in a room", "connected: the tooltip, which Narrator reads, says so");
+        Bitmap notInRoom = icon.Picture();
+        admitted = new Admission(Guid.NewGuid(), CaptureScope.FullDesktop, "Grade 9 Mathematics", null);
+        icon.RefreshNow();
+        Bitmap inRoom = icon.Picture();
+        h.Expect(icon.Tooltip == "Toesig - in a room, your screen is being watched", "in a room: says the screen is watched");
+        h.Expect(Differs(notConnected, notInRoom) && Differs(notInRoom, inRoom) && Differs(notConnected, inRoom), "each state draws its own picture");
+        h.Expect(Differs(Greyed(notConnected), Greyed(notInRoom)) && Differs(Greyed(notInRoom), Greyed(inRoom)), "and its own shape, told apart without colour: a ring struck through, a ring, a filled disc");
+
+        string[] menu = icon.MenuNames();
+        h.Expect(menu.SequenceEqual(StudentPanel.Build(_school, new PanelSituation(true, admitted)).Lines), "its menu is built when it opens, from the agent and the school's branding at that moment, each line an item Narrator reads whole");
+        (string Name, string Text, Size Size, bool Separator)[] items = icon.MenuItems();
+        h.Expect(items.Where(i => !i.Separator).All(i => i.Size.Height * 96 / icon.MenuDpi >= 24 && !string.IsNullOrWhiteSpace(i.Name)), "every item at least 24 logical pixels high at this display's scale (WCAG 2.2's smallest target) and named");
+        admitted = admitted with { RoomName = "Maths & Science " + new string('x', 200) };
+        (string Name, string Text, Size Size, bool Separator)[] named = icon.MenuItems();
+        h.Expect(named.Any(i => i.Text.StartsWith("Maths && Science", StringComparison.Ordinal) && i.Name.StartsWith("Maths & Science", StringComparison.Ordinal)), "an ampersand in a name is drawn as one, never taken as a keyboard shortcut");
+        h.Expect(named.All(i => i.Text.Split('\n').All(part => part.Length <= 57)), "and a name with no spaces is broken to the menu's width, never running off the screen");
+        admitted = admitted with { RoomName = "Grade 9 Mathematics" };
+
+        unread = 3;
+        icon.RefreshNow();
+        h.Expect(icon.Tooltip.EndsWith("3 messages from your teacher waiting", StringComparison.Ordinal) && Differs(inRoom, icon.Picture()), "messages waiting: the count is drawn on the icon and said in the tooltip");
+        unread = 0;
+        icon.RefreshNow();
+        h.Expect(!Differs(inRoom, icon.Picture()), "and when none wait, the picture goes back to the room's");
+        admitted = null;
+        connected = false;
+        icon.RefreshNow();
+        h.Expect(icon.Tooltip == "Toesig - not connected to your school" && icon.MenuNames()[2] == "Not connected to your school", "the connection gone: the icon and its menu say so at once, keeping nothing from before");
+        h.Expect(ui.Faults == 0, "and nothing on the interface thread failed throughout");
+
+        using var broken = new WindowsStatusIcon(ui, () => throw new InvalidOperationException("the test's state cannot be read"), () => _school, () => 0);
+        h.Expect(broken.Tooltip == "Toesig" && broken.MenuNames().SequenceEqual([StudentPanelCopy.Unreadable, StudentPanelCopy.Attribution]), "a state that cannot be read: the icon says Toesig and its menu says so, pointing to the bar, never the menu from before");
+        h.Expect(!Differs(broken.Picture(), inRoom), "and it is drawn as in a room, the state that says the most, never left without a picture or showing less");
+        using var unthemed = new WindowsStatusIcon(ui, () => new PanelSituation(true), () => throw new IOException("the test's theme cannot be read"), () => 0);
+        h.Expect(unthemed.MenuNames().SequenceEqual([StudentPanelCopy.Unreadable, StudentPanelCopy.Attribution]), "and so is a theme that cannot be read");
+        h.Expect(ui.Faults == 0, "without failing the interface thread the indicator lives on");
+    }
+
+    private sealed class ShownIndicator : IIndicatorSurface
+    {
+        public bool Refuse { get; set; }
+
+        public bool IsShowing { get; private set; }
+
+        public void Show(IndicatorContent content) => IsShowing = !Refuse ? true : throw new IndicatorException("refused by the test");
+
+        public void Clear() => IsShowing = false;
+    }
+
+    private sealed class ScriptedCapture : ICaptureControl
+    {
+        public bool WillNotStop { get; set; }
+
+        public bool IsCapturing { get; private set; }
+
+        public bool StartCapture(HeldMembership held, CaptureScope scope) => IsCapturing = true;
+
+        public void StopCapture() => IsCapturing = WillNotStop;
+    }
+
+    private static IEnumerable<string> Constants(Type type) =>
+        type.GetFields(BindingFlags.Public | BindingFlags.Static).Where(f => f.IsLiteral && f.FieldType == typeof(string)).Select(f => (string)f.GetRawConstantValue()!);
+
+    private static string WindowsIndicatorDescription() =>
+        (string)typeof(WindowsIndicator).Assembly.GetType("Toesig.Agent.Surfaces.WindowsIndicator+IndicatorForm")!.GetField("Description", BindingFlags.NonPublic | BindingFlags.Static)!.GetRawConstantValue()!;
+
+    private static bool Differs(Bitmap one, Bitmap two)
+    {
+        if (one.Size != two.Size)
+        {
+            return true;
+        }
+
+        for (int y = 0; y < one.Height; y++)
+        {
+            for (int x = 0; x < one.Width; x++)
+            {
+                if (one.GetPixel(x, y) != two.GetPixel(x, y))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    // The picture as a mask of where anything is drawn at all, every colour the same: what a monochrome rendering would leave.
+    private static Bitmap Greyed(Bitmap picture)
+    {
+        var mask = new Bitmap(picture.Width, picture.Height);
+        for (int y = 0; y < picture.Height; y++)
+        {
+            for (int x = 0; x < picture.Width; x++)
+            {
+                mask.SetPixel(x, y, picture.GetPixel(x, y).A > 64 ? Color.Black : Color.White);
+            }
+        }
+
+        return mask;
+    }
+}
