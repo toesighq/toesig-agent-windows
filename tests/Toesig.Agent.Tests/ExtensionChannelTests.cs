@@ -189,7 +189,7 @@ internal static class ExtensionChannelTests
             using JsonDocument written = JsonDocument.Parse(File.ReadAllText(manifest));
             JsonElement m = written.RootElement;
             h.Expect(m.GetProperty("name").GetString() == "com.toesig.bridge" && m.GetProperty("path").GetString() == bridge && m.GetProperty("type").GetString() == "stdio", "the manifest names the bridge and the host the extension asks for");
-            h.Expect(m.GetProperty("allowed_origins").EnumerateArray().Select(o => o.GetString()).SequenceEqual(["chrome-extension://cpbcecjcfmhlofiehfcfdpjajkbjogkl/"]), "and lets the extension's id alone start it");
+            h.Expect(m.GetProperty("allowed_origins").EnumerateArray().Select(o => o.GetString()).SequenceEqual(["chrome-extension" + "://" + NativeMessagingRegistration.ExtensionId + "/"]) && NativeMessagingRegistration.ExtensionId == "cpbcecjcfmhlofiehfcfdpjajkbjogkl", "and lets the extension's id alone start it");
             NativeMessagingRegistration.Unregister(root, folder);
             h.Expect(NativeMessagingRegistration.Browsers.All(b => root.OpenSubKey(b.Key) is null) && !File.Exists(manifest), "removed: every key and the manifest gone, as the uninstaller removes them");
         }
