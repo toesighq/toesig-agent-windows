@@ -72,8 +72,10 @@ seconds so a quiet screen is told from a lost one. It is a JPEG made by Windows'
 four displays, each on its own. A locked screen or Windows' secure desktop stops capture for as long as it lasts, and no earlier
 picture is ever sent as current. Windows gives no picture of a screen until something on it is drawn, so a screen on which
 nothing at all moves after capture begins, or resumes after a failure, has no picture until something does; the agent never draws on it to get one. A
-rotated display is not captured yet rather than sent on its side. In a study room only the study browsers' windows may be captured; until that is built, a study
-room is captured not at all, never as the whole desktop. Capture starts only when the relay admits the computer to a room, after the bar
+rotated display is not captured yet rather than sent on its side. In a study room only the study browsers' windows are captured: Chrome, Edge and Firefox, each
+known by its file name, the original name its signed version information declares and its publisher's signature as Windows checks
+it, never by a window's title, so a renamed program is refused. Only the parts of their windows the student can see are kept and
+everything else is black; with no study window there is a gap, never the whole desktop. Capture starts only when the relay admits the computer to a room, after the bar
 below is on the screen, and stops when the room releases it.
 
 ## What it shows

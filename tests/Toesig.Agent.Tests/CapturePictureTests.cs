@@ -78,7 +78,7 @@ internal static class CapturePictureTests
 
         h.Section("the displays this computer lists, if it has any, are at most four, numbered from 0 with the primary first (ADR-0024)");
 
-        using var source = new DesktopDuplicationSource();
+        using var source = new DesktopDuplicationSource(new StudyBrowsers(_ => false));
         IReadOnlyList<DisplayInfo> displays = source.Displays();
         h.Expect(displays.Count <= 4 && displays.Select(d => d.Index).SequenceEqual(Enumerable.Range(0, displays.Count)), "at most four, numbered from 0 (this computer lists " + displays.Count + ")");
         h.Expect(displays.All(d => d.WidthPx > 0 && d.HeightPx > 0) && (displays.Count == 0 || displays[0].IsPrimary == displays.Any(d => d.IsPrimary)) && displays.Count(d => d.IsPrimary) <= 1, "each with a size, the primary first when there is one, and never two called primary");

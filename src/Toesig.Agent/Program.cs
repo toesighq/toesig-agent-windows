@@ -108,7 +108,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
     {
         _ui = new InterfaceThread();
         _indicator = new WindowsIndicator(_ui);
-        _source = new DesktopDuplicationSource();
+        _source = new DesktopDuplicationSource(new StudyBrowsers(log: log));
         DesktopDuplicationSource source = _source;
         _session = new AgentSession(
             connection,

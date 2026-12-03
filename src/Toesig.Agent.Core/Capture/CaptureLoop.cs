@@ -43,6 +43,16 @@ public sealed class NoStudyWindowException : Exception
     {
     }
 
+    /// <summary>A gap with its reason as the schema names it: <c>window_minimised</c> when every study window is minimised, else <c>no_study_window</c>.</summary>
+    public NoStudyWindowException(bool minimised)
+        : base(minimised ? "every study window is minimised" : "no study window on this display")
+    {
+        Reason = minimised ? "window_minimised" : "no_study_window";
+    }
+
+    /// <summary>The gap's reason as the schema names it.</summary>
+    public string Reason { get; } = "no_study_window";
+
     public NoStudyWindowException(string message)
         : base(message)
     {
@@ -348,11 +358,11 @@ public sealed class CaptureLoop(ICaptureSource source)
             _interrupted.Remove(display);
             return Judge(display, nowMs, held, floor, width, detector, surface);
         }
-        catch (NoStudyWindowException)
+        catch (NoStudyWindowException gap)
         {
             // When the window comes back it is sent at once, though it may look as it did, since what happened meanwhile is unknown.
             Unsettle(display, detector);
-            return new ScopeGap(display, "no_study_window");
+            return new ScopeGap(display, gap.Reason);
         }
         catch (CaptureInterruptedException)
         {

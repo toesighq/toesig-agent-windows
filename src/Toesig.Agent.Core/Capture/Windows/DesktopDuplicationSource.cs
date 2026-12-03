@@ -1,3 +1,4 @@
+using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
@@ -57,7 +58,11 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, IDisposabl
     private static readonly Guid _output1 = new("00cddea8-939b-4b83-a340-a685226666cc");
     private static readonly Guid _texture2D = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
 
+    private readonly StudyBrowsers _study;
     private List<Display> _displays = [];
+
+    /// <param name="study">The study browsers a study room may capture (ADR-0084); Windows' own signature check unless a test gives another.</param>
+    public DesktopDuplicationSource(StudyBrowsers? study = null) => _study = study ?? new StudyBrowsers();
     private bool _listed;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -200,7 +205,17 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, IDisposabl
 
     public ICaptureSurface Capture(int displayIndex, CaptureScope scope, int maximumWidth)
     {
-        if (scope != CaptureScope.FullDesktop)
+        // A study room's windows are found before anything is captured, so with none there is no capture at all (ADR-0084).
+        StudyView? view = null;
+        if (scope == CaptureScope.StudyWindows)
+        {
+            view = _study.Now();
+            if (view.Gap is { } gap)
+            {
+                throw new NoStudyWindowException(gap == "window_minimised");
+            }
+        }
+        else if (scope != CaptureScope.FullDesktop)
         {
             throw new NoStudyWindowException();
         }
@@ -212,7 +227,36 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, IDisposabl
 
         Display display = _displays.FirstOrDefault(d => d.Info.Index == displayIndex)
             ?? throw new CaptureInterruptedException("that display is not attached now");
-        return display.Capture(Math.Max(1, maximumWidth));
+        if (view is null)
+        {
+            return display.Capture(Math.Max(1, maximumWidth));
+        }
+
+        if (!view.Visible.Any(r => r.IntersectsWith(display.Bounds)))
+        {
+            throw new NoStudyWindowException();
+        }
+
+        // The windows are found again once the frame is taken, and only what was visible both times is kept: a window that moved while
+        // the frame was taken never shows what it uncovered (the eighteenth milestone's security review).
+        Surface surface = display.Capture(Math.Max(1, maximumWidth));
+        StudyView after = _study.Now();
+
+        // The frame may be a refresh older than the first look, so what the last tick saw is asked too.
+        List<Rectangle> both = StudyMask.Both(view.Visible, after.Visible);
+        if (display.LastView is { } earlier)
+        {
+            both = StudyMask.Both(both, earlier);
+        }
+
+        display.LastView = after.Visible;
+        List<Rectangle> onThis = [.. both.Where(r => r.IntersectsWith(display.Bounds))];
+        if (onThis.Count == 0)
+        {
+            throw after.Gap is { } moved ? new NoStudyWindowException(moved == "window_minimised") : new NoStudyWindowException();
+        }
+
+        return display.Masked(surface, onThis);
     }
 
     /// <summary>Lists the displays again and forgets every kept picture (see the remarks for the copy on the card).</summary>
@@ -251,6 +295,7 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, IDisposabl
             bool primary = desc.Left == 0 && desc.Top == 0 && !primaryNamed;
             primaryNamed |= primary;
             var info = new DisplayInfo(index++, desc.DeviceName ?? "", desc.Right - desc.Left, desc.Bottom - desc.Top, primary);
+            var bounds = Rectangle.FromLTRB(desc.Left, desc.Top, desc.Right, desc.Bottom);
             string identity = $"{AdapterId(adapter)}|{desc.DeviceName}|{desc.Left},{desc.Top},{desc.Right},{desc.Bottom}|{desc.Rotation}";
             Display? same = _displays.FirstOrDefault(d => d.Identity == identity && !next.Contains(d));
             if (same is not null)
@@ -263,7 +308,7 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, IDisposabl
             }
             else
             {
-                next.Add(new Display(info, identity, desc.Rotation, adapter, output));
+                next.Add(new Display(info, bounds, identity, desc.Rotation, adapter, output));
             }
         }
 
@@ -366,8 +411,10 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, IDisposabl
     }
 
     /// <summary>One display: its adapter's device, its duplication, the copy of its last frame on the card and the picture kept for it.</summary>
-    private sealed class Display(DisplayInfo info, string identity, int rotation, IntPtr adapter, IntPtr output) : IDisposable
+    private sealed class Display(DisplayInfo info, Rectangle bounds, string identity, int rotation, IntPtr adapter, IntPtr output) : IDisposable
     {
+        private List<Rectangle>? _lastMask;
+
         private IntPtr _adapter = adapter;
         private IntPtr _output = output;
         private IntPtr _device;
@@ -387,7 +434,33 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, IDisposabl
 
         public void Renumber(DisplayInfo info) => Info = info;
 
-        public void Forget() => _kept = null;
+        /// <summary>Where the display sits on the desktop, in the desktop's own coordinates.</summary>
+        public Rectangle Bounds { get; } = bounds;
+
+        /// <summary>What of the study windows was visible at this display's last capture, for the next to ask too.</summary>
+        public IReadOnlyCollection<Rectangle>? LastView { get; set; }
+
+        public void Forget()
+        {
+            _kept = null;
+            _lastMask = null;
+            LastView = null;
+        }
+
+        /// <summary>
+        /// A copy of <paramref name="surface"/>'s picture with everything outside <paramref name="visible"/> blackened (ADR-0084); unchanged
+        /// only when the screen and the visible parts are both as they were. The picture kept is never the masked one.
+        /// </summary>
+        public Surface Masked(Surface surface, List<Rectangle> visible)
+        {
+            Picture picture = surface.Picture;
+            List<Rectangle> parts = StudyMask.OntoPicture(visible, Bounds, picture.Width, picture.Height);
+            byte[] pixels = (byte[])picture.Pixels.Clone();
+            StudyMask.Blacken(pixels, picture.Width, picture.Height, parts);
+            bool same = _lastMask is { } last && last.SequenceEqual(parts);
+            _lastMask = parts;
+            return new Surface(new Picture(pixels, picture.Width, picture.Height), surface.Unchanged && same);
+        }
 
         public Surface Capture(int width)
         {
@@ -643,11 +716,13 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, IDisposabl
     {
         public bool Unchanged { get; } = unchanged;
 
-        public byte[] Greyscale(int width, int height) => picture.Greyscale(width, height);
+        public Picture Picture { get; } = picture;
+
+        public byte[] Greyscale(int width, int height) => Picture.Greyscale(width, height);
 
         public byte[] Jpeg(int maximumWidth, int quality)
         {
-            Picture sized = maximumWidth < picture.Width ? picture.Narrowed(maximumWidth) : picture;
+            Picture sized = maximumWidth < Picture.Width ? Picture.Narrowed(maximumWidth) : Picture;
             return JpegEncoder.Encode(sized.Pixels, sized.Width, sized.Height, sized.Width * 4, quality);
         }
 
