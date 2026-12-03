@@ -53,6 +53,9 @@ internal static class StudentPanelTests
         h.Expect(watched.Body.Contains("everything on this screen, including other apps", StringComparison.Ordinal) && watched.Body.Contains("camera and microphone are off", StringComparison.Ordinal), "a whole-screen room says everything on it can be seen, and that the camera and microphone are off");
         h.Expect(watched.AlsoWatching == "Also watching: Ms Dube and Mr Naidoo", "everyone the server names as watching, named rather than counted");
         h.Expect(watched.Body.StartsWith("Your teacher", StringComparison.Ordinal), "and 'Your teacher', never a name the agent was not told");
+        PanelContent named = StudentPanel.Build(_school, new PanelSituation(true, assessment, Teacher: "Ms Dube", Away: true));
+        h.Expect(named.Body.StartsWith("Ms Dube can see", StringComparison.Ordinal) && named.AwayLine is { } awayLine && awayLine.Contains("still being watched", StringComparison.Ordinal), "once a teacher has written, they are named; and a break the student declared says the screen is still watched");
+        h.Expect(StudentPanel.Build(_school, new PanelSituation(true, null, Teacher: "Ms Dube", Away: true)) is { AwayLine: null } idleNamed && !idleNamed.Body.Contains("Ms Dube", StringComparison.Ordinal), "and outside a room neither is said");
 
         var study = assessment with { Scope = CaptureScope.StudyWindows, Watchers = null };
         PanelContent studying = StudentPanel.Build(_school, new PanelSituation(true, study));
@@ -105,7 +108,8 @@ internal static class StudentPanelTests
         h.Section("nothing a student reads claims more than the agent does (W35-S6-AC4, ADR-0017)");
 
         h.Expect(_overclaim.IsMatch("Your session is protected") && _overclaim.IsMatch("The notice can\u2019t be closed") && _overclaim.IsMatch("All clear") && !_overclaim.IsMatch("Your screen is being watched"), "the pattern catches an overclaim and passes honest words (its positive control)");
-        List<string> words = [.. Constants(typeof(StudentPanelCopy)), .. Constants(typeof(IndicatorContent))];
+        List<string> words = [.. Constants(typeof(StudentPanelCopy)), .. Constants(typeof(IndicatorContent)), .. Constants(typeof(Toesig.Agent.Core.Chat.StudentChatCopy))];
+        words.AddRange([Toesig.Agent.Core.Chat.StudentChatCopy.RoomPrefix("Ms Dube"), Toesig.Agent.Core.Chat.StudentChatCopy.OpenLink("example.org"), Toesig.Agent.Core.Chat.StudentChatCopy.AwayNotice("Ridge High"), Toesig.Agent.Core.Chat.StudentChatCopy.OpenChatRow(0), Toesig.Agent.Core.Chat.StudentChatCopy.OpenChatRow(2), StudentPanelCopy.AwayLine("Ms Dube")]);
         foreach (PanelState state in Enum.GetValues<PanelState>())
         {
             words.Add(StudentPanelCopy.StatusLabel(state));
@@ -115,7 +119,7 @@ internal static class StudentPanelTests
         words.AddRange([StudentPanelCopy.AssessmentBody("Your teacher"), StudentPanelCopy.StudyBody("Your teacher"), StudentPanelCopy.Tooltip("x", 1), StudentPanelCopy.Tooltip("x", 3), StudentPanelCopy.UnreadLine(1)!, StudentPanelCopy.UnreadLine(3)!, StudentPanelCopy.AlsoWatching("x")]);
         words.AddRange([StudentPanelCopy.StatusLabel(PanelState.InRoom, study: true), StudentPanelCopy.StatusLabel(PanelState.InRoom, connected: false)]);
         var room = new Admission(Guid.NewGuid(), CaptureScope.StudyWindows, "Grade 9", "Ms Dube");
-        foreach (PanelSituation situation in new[] { new PanelSituation(false), new PanelSituation(true), new PanelSituation(true, room, "no_study_window"), new PanelSituation(false, room) })
+        foreach (PanelSituation situation in new[] { new PanelSituation(false), new PanelSituation(true), new PanelSituation(true, room, "no_study_window"), new PanelSituation(false, room), new PanelSituation(true, room, Teacher: "Ms Dube", Away: true) })
         {
             words.AddRange(StudentPanel.Build(_school, situation, 2).Lines);
             words.AddRange(StudentPanel.Build(null, situation).Lines);
@@ -166,6 +170,9 @@ internal static class StudentPanelTests
         unread = 0;
         icon.RefreshNow();
         h.Expect(!Differs(inRoom, icon.Picture()), "and when none wait, the picture goes back to the room's");
+        icon.Quiet = true;
+        icon.Announce(Toesig.Agent.Core.Chat.StudentChatCopy.UnreadAnnouncement);
+        h.Expect(icon.LastAnnouncement == Toesig.Agent.Core.Chat.StudentChatCopy.UnreadAnnouncement, "a message waiting is announced from the icon as a notification, which Narrator reads");
         admitted = null;
         connected = false;
         icon.RefreshNow();

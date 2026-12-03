@@ -109,6 +109,14 @@ the rest of the screen), and who else is watching when the school names them. It
 room it never says nothing is watched, even while the connection is lost, since capture resumes the moment it reconnects. It does not
 replace the bar.
 
+In a room the student can message their teacher, and only their teacher can read what they write. A teacher's message opens the
+conversation without taking the keyboard from whatever the student is typing in, and the teacher is told it was delivered only once
+it is on the screen, never while the student has closed it or it could not be drawn. The student's own line says "sending" until the
+school's server has it, and one written with no connection is kept and sent when the connection comes back. "I'm stepping away" says
+plainly that the screen is still being recorded, and "Tell my teacher I've finished" is a request, never a release. A link in a
+message opens in the student's browser only when they click it, and only a web link. A release takes the conversation away with the
+bar, and says so when it cannot.
+
 ## How it runs
 
 Two small programs, both running as the signed-in Windows user with no console window, and neither ever asking for

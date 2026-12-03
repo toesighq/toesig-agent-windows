@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.Versioning;
 using Toesig.Agent.Core.Capture;
 using Toesig.Agent.Core.Capture.Windows;
+using Toesig.Agent.Core.Chat;
 using Toesig.Agent.Core.Configuration;
 using Toesig.Agent.Core.Connection;
 using Toesig.Agent.Core.Diagnostics;
@@ -107,6 +108,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
     private DesktopDuplicationSource? _source;
     private AgentSession? _session;
     private WindowsStatusIcon? _status;
+    private WindowsChatPanel? _chatPanel;
     private readonly CancellationTokenSource _themeStop = new();
     private HttpMessageInvoker? _themeHttp;
     private Task? _themeRunning;
@@ -116,6 +118,10 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         _ui = new InterfaceThread();
         _indicator = new WindowsIndicator(_ui);
         var theme = new ThemeCache(ThemeCache.DefaultFolder, connection.Tenant);
+
+        // The conversation with the teacher (W35-S9), its panel on the interface thread; cleared with the indicator at a release.
+        _chatPanel = new WindowsChatPanel(_ui);
+        var chat = new ChatController(_chatPanel) { SchoolName = () => theme.Read()?.DisplayName ?? "Toesig" };
         _source = new DesktopDuplicationSource(new StudyBrowsers(log: log));
         DesktopDuplicationSource source = _source;
         _session = new AgentSession(
@@ -124,7 +130,8 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             _indicator,
             sink => new CaptureService(source, source.Displays, sink, connection.Tenant, () => connection.Device, TimeProvider.System),
             log,
-            theme);
+            theme,
+            chat);
 
         // The school's branding, fetched at the start and hourly into the cache the indicator reads (W35-S6-AC3).
         _themeHttp = new HttpMessageInvoker(AgentConnections.Handler(connection.Where, log));
@@ -150,10 +157,20 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         _status = new WindowsStatusIcon(
             _ui,
             () => session.Admitted is var admitted && admitted is not null
-                ? new PanelSituation(connection.Connected, admitted, session.Capture.Gap, session.Capture.IsRunning)
+                ? new PanelSituation(connection.Connected, admitted, session.Capture.Gap, session.Capture.IsRunning, chat.Teacher, chat.Away)
                 : new PanelSituation(connection.Connected, null, null, session.Capture.IsRunning),
             theme.Read,
-            () => 0);
+            () => chat.UnreadCount,
+            () =>
+            {
+                // Only in a room: a menu opened before a release names no room to message now.
+                if (session.Admitted is not null)
+                {
+                    _ = chat.Reopen();
+                }
+            });
+        WindowsStatusIcon status = _status;
+        chat.Waiting += _ => status.Announce(StudentChatCopy.UnreadAnnouncement);
     }
 
     public void Dispose()
@@ -171,6 +188,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         _themeHttp?.Dispose();
         _themeStop.Dispose();
         _status?.Dispose();
+        _chatPanel?.Dispose();
         _session?.Dispose();
         _source?.Dispose();
         _indicator?.Dispose();

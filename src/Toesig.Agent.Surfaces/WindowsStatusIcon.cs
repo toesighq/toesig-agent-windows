@@ -22,6 +22,7 @@ public sealed class WindowsStatusIcon : IDisposable
     private readonly Func<PanelSituation> _situation;
     private readonly Func<ThemeTokens?> _theme;
     private readonly Func<int> _unread;
+    private readonly Action? _openChat;
     private NotifyIcon? _icon;
     private ContextMenuStrip? _menu;
     private System.Windows.Forms.Timer? _timer;
@@ -34,9 +35,11 @@ public sealed class WindowsStatusIcon : IDisposable
     /// <param name="ui">The interface thread the icon lives on.</param>
     /// <param name="situation">The agent's live state: connected, the admission whose indicator is on the screen, the capture gap.</param>
     /// <param name="theme">The school's branding kept, read when the menu opens.</param>
-    /// <param name="unread">How many of the teacher's messages are waiting (chat, S9; none until it arrives).</param>
-    public WindowsStatusIcon(InterfaceThread ui, Func<PanelSituation> situation, Func<ThemeTokens?> theme, Func<int> unread)
+    /// <param name="unread">How many of the teacher's messages are waiting because the student closed the conversation.</param>
+    /// <param name="openChat">Opens the conversation with the teacher, from a row of the menu shown while in a room; none when not given.</param>
+    public WindowsStatusIcon(InterfaceThread ui, Func<PanelSituation> situation, Func<ThemeTokens?> theme, Func<int> unread, Action? openChat = null)
     {
+        _openChat = openChat;
         _ui = ui ?? throw new ArgumentNullException(nameof(ui));
         _situation = situation ?? throw new ArgumentNullException(nameof(situation));
         _theme = theme ?? throw new ArgumentNullException(nameof(theme));
@@ -62,6 +65,38 @@ public sealed class WindowsStatusIcon : IDisposable
             _timer.Start();
         });
     }
+
+    /// <summary>
+    /// Says <paramref name="text"/> from the icon as a notification, which Narrator reads: for a message that waits because the student
+    /// closed the conversation, so a student who cannot see the notification area still hears of it.
+    /// </summary>
+    public void Announce(string text)
+    {
+        try
+        {
+            _ui.Run(() =>
+            {
+                if (_icon is { Visible: true } icon)
+                {
+                    LastAnnouncement = text;
+                    if (!Quiet)
+                    {
+                        icon.ShowBalloonTip(5000, IndicatorContent.DefaultDisplayName, text, ToolTipIcon.Info);
+                    }
+                }
+            });
+        }
+        catch (Exception problem) when (problem is TimeoutException or ObjectDisposedException or InvalidOperationException)
+        {
+            // The interface is stuck or gone; the count on the icon still says it.
+        }
+    }
+
+    /// <summary>Records what would be announced without showing Windows' notification, for tests that share the screen with others.</summary>
+    internal bool Quiet { get; set; }
+
+    /// <summary>The last thing announced from the icon, for the tests.</summary>
+    internal string? LastAnnouncement { get; private set; }
 
     /// <summary>The tooltip, which is also what Narrator reads from the icon.</summary>
     internal string Tooltip => _ui.Run(() => _icon?.Text ?? "");
@@ -184,11 +219,18 @@ public sealed class WindowsStatusIcon : IDisposable
     {
         IReadOnlyList<string> lines;
         string? heading;
+        string? chatRow = null;
         try
         {
             PanelContent content = StudentPanel.Build(_theme(), _situation(), _unread());
             lines = content.Lines;
             heading = content.Heading;
+
+            // The conversation, reachable at any time in a room, not only after a teacher writes (as W15-S11-AC3); absent outside one.
+            if (_openChat is not null && content.State == PanelState.InRoom)
+            {
+                chatRow = Toesig.Agent.Core.Chat.StudentChatCopy.OpenChatRow(content.UnreadMessages);
+            }
         }
 #pragma warning disable CA1031 // Whatever reading the agent's state met, the menu says so and points to the bar.
         catch (Exception)
@@ -198,17 +240,27 @@ public sealed class WindowsStatusIcon : IDisposable
             heading = null;
         }
 
-        if (onlyIfChanged && _menuLines is { } before && before.SequenceEqual(lines))
+        string[] drawn = chatRow is null ? [.. lines] : [chatRow, .. lines];
+        if (onlyIfChanged && _menuLines is { } before && before.SequenceEqual(drawn))
         {
             return;
         }
 
-        _menuLines = [.. lines];
+        _menuLines = drawn;
         ToolStripItem[] old = [.. menu.Items.Cast<ToolStripItem>()];
         menu.Items.Clear();
         foreach (ToolStripItem item in old)
         {
             item.Dispose();
+        }
+
+        if (chatRow is not null)
+        {
+            var open = new ToolStripMenuItem(chatRow.Replace("&", "&&", StringComparison.Ordinal)) { AccessibleName = chatRow, Padding = new Padding(0, 4, 0, 4) };
+            open.Font = _bold ??= new Font(menu.Font, FontStyle.Bold);
+            open.Click += (_, _) => _openChat?.Invoke();
+            menu.Items.Add(open);
+            menu.Items.Add(new ToolStripSeparator());
         }
 
         bool first = true;

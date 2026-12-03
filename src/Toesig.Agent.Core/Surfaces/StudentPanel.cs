@@ -28,7 +28,9 @@ public enum PanelState
 /// <param name="Membership">The admission whose indicator is on the screen, or null.</param>
 /// <param name="CaptureGap">Why no picture of the student's screen is being taken in this membership, from the capture service, or null.</param>
 /// <param name="Capturing">Capture is running, whatever the admission says: a stop that failed still counts as in a room.</param>
-public sealed record PanelSituation(bool Connected, Admission? Membership = null, string? CaptureGap = null, bool Capturing = false);
+/// <param name="Teacher">The name of the teacher who last wrote in this room, or null until one has: never a name the agent invents.</param>
+/// <param name="Away">The student declared a break that was sent; capture goes on.</param>
+public sealed record PanelSituation(bool Connected, Admission? Membership = null, string? CaptureGap = null, bool Capturing = false, string? Teacher = null, bool Away = false);
 
 /// <summary>The icon's menu as words, built from the situation: one layout, three states.</summary>
 public sealed record PanelContent(
@@ -40,6 +42,7 @@ public sealed record PanelContent(
     string Body,
     string? GapLine,
     string? ConnectionLine,
+    string? AwayLine,
     string? AlsoWatching,
     string? ChatNotice,
     string StatusLabel,
@@ -51,7 +54,7 @@ public sealed record PanelContent(
         get
         {
             List<string> lines = [SchoolName, RoomLine, Heading, Body];
-            lines.AddRange(new[] { ConnectionLine, GapLine, AlsoWatching, StudentPanelCopy.UnreadLine(UnreadMessages), ChatNotice, Notice }.OfType<string>());
+            lines.AddRange(new[] { ConnectionLine, AwayLine, GapLine, AlsoWatching, StudentPanelCopy.UnreadLine(UnreadMessages), ChatNotice, Notice }.OfType<string>());
             lines.Add(StudentPanelCopy.Attribution);
             return lines;
         }
@@ -81,12 +84,13 @@ public static class StudentPanel
         string school = IndicatorContent.Clean(theme?.DisplayName) ?? IndicatorContent.DefaultDisplayName;
         string? notice = theme is null ? IndicatorContent.BrandingUnavailable : null;
 
+        string teacher = state == PanelState.InRoom ? IndicatorContent.Clean(situation.Teacher) ?? StudentPanelCopy.YourTeacher : StudentPanelCopy.YourTeacher;
         (string heading, string body) = state switch
         {
             PanelState.NotConnected => (StudentPanelCopy.NotConnectedHeading, StudentPanelCopy.NotConnectedBody),
             PanelState.NotInRoom => (StudentPanelCopy.NotInRoomHeading, StudentPanelCopy.NotInRoomBody),
-            _ when membership?.Scope == CaptureScope.StudyWindows => (StudentPanelCopy.StudyHeading, StudentPanelCopy.StudyBody(StudentPanelCopy.YourTeacher)),
-            _ => (StudentPanelCopy.AssessmentHeading, StudentPanelCopy.AssessmentBody(StudentPanelCopy.YourTeacher)),
+            _ when membership?.Scope == CaptureScope.StudyWindows => (StudentPanelCopy.StudyHeading, StudentPanelCopy.StudyBody(teacher)),
+            _ => (StudentPanelCopy.AssessmentHeading, StudentPanelCopy.AssessmentBody(teacher)),
         };
 
         string roomLine = state == PanelState.InRoom ? IndicatorContent.Clean(membership?.RoomName) ?? StudentPanelCopy.UnnamedRoom : StudentPanelCopy.NoRoom;
@@ -94,8 +98,9 @@ public static class StudentPanel
         string? watching = state == PanelState.InRoom && IndicatorContent.Clean(membership?.Watchers) is { } watchers ? StudentPanelCopy.AlsoWatching(watchers) : null;
         string? connection = state == PanelState.InRoom && !situation.Connected ? StudentPanelCopy.Reconnecting : null;
         bool study = membership?.Scope == CaptureScope.StudyWindows;
+        string? away = state == PanelState.InRoom && situation.Away ? StudentPanelCopy.AwayLine(teacher) : null;
         string? chat = state == PanelState.InRoom ? null : StudentPanelCopy.NoChat;
-        return new PanelContent(state, Capped(school), notice, Capped(roomLine), heading, body, gap, connection, watching is null ? null : Capped(watching), chat, StudentPanelCopy.StatusLabel(state, study, situation.Connected), Math.Max(0, unreadMessages));
+        return new PanelContent(state, Capped(school), notice, Capped(roomLine), heading, body, gap, connection, away is null ? null : Capped(away), watching is null ? null : Capped(watching), chat, StudentPanelCopy.StatusLabel(state, study, situation.Connected), Math.Max(0, unreadMessages));
     }
 
     // A name from the server at most 120 characters, as the indicator draws it, so no menu item runs off the screen.
@@ -194,6 +199,12 @@ public static class StudentPanelCopy
         1 => "1 message from your teacher is waiting",
         _ => $"{unread} messages from your teacher are waiting",
     };
+
+    /// <summary>
+    /// A break the student declared (D48, ADR-0035): the bluntest line, deliberately, since capture does not stop and a student who read
+    /// a break as a privacy pause would walk away from a screen they believe is no longer watched.
+    /// </summary>
+    public static string AwayLine(string teacher) => $"You told {teacher} you are stepping away. Your screen is still being watched while you are gone.";
 
     /// <summary>Everyone else who can see it, named by the server rather than counted.</summary>
     public static string AlsoWatching(string watchers) => $"Also watching: {watchers}";

@@ -1,0 +1,491 @@
+using System.Drawing;
+using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Toesig.Agent.Core.Capture;
+using Toesig.Agent.Core.Chat;
+using Toesig.Agent.Core.Configuration;
+using Toesig.Agent.Core.Connection;
+using Toesig.Agent.Core.Enrolment;
+using Toesig.Agent.Core.Membership;
+using Toesig.Agent.Core.Surfaces;
+using Toesig.Agent.Surfaces;
+
+namespace Toesig.Agent.Tests;
+
+/// <summary>
+/// @ac(W35-S9-AC1) @ac(W35-S9-AC2) @ac(W35-S9-AC3) The conversation with the teacher (as W6, W30-S2 and W22-S1 on macOS): a teacher's
+/// message is acknowledged as delivered only once it is drawn, never while the panel is closed or could not draw, and drawn once however
+/// often it is sent again; the student's line says "sending" until the server has it; their break and their "finished" are believed only
+/// once sent, and the break's words say capture goes on; a link opens only on the student's click, and only an http or https one; a
+/// release clears the conversation and takes the panel away, and says so when it cannot. On a real connection to a relay inside the test
+/// (development build) and on the real panel on this computer's screen.
+/// </summary>
+[SupportedOSPlatform("windows")]
+internal static class ChatTests
+{
+    private static readonly Guid _tenant = Guid.NewGuid();
+    private static readonly Guid _membership = Guid.Parse("22334455-6677-4889-9aab-bccddeeff001");
+
+    public static void Run(Harness h)
+    {
+        Controller(h);
+        Links(h);
+        Wire(h);
+        Released(h);
+        Replaced(h);
+        Panel(h);
+#if TOESIG_DEVELOPMENT
+        string folder = Path.Combine(Path.GetTempPath(), "toesig-chat-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            OverTheWire(h, folder);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+#endif
+    }
+
+    private static void Controller(Harness h)
+    {
+        h.Section("a teacher's message is acknowledged only once it is drawn (W35-S9-AC1, ADR-0039)");
+
+        var surface = new RecordingChat();
+        var chat = new ChatController(surface) { SchoolName = () => "Ridge High" };
+        var confirmed = new List<string>();
+        chat.Confirm = ids => confirmed.AddRange(ids);
+        chat.Received("m1", "Ms Dube", "Open page 4", toWholeRoom: false);
+        h.Expect(surface.Draws == 1 && surface.Last!.Single() is { Author: ChatAuthor.Teacher, From: "Ms Dube", Body: "Open page 4" } && confirmed.SequenceEqual(["m1"]), "drawn, and then acknowledged as delivered");
+        h.Expect(chat.Teacher == "Ms Dube", "and the teacher who wrote is known by the name the server sent");
+        chat.Received("m1", "Ms Dube", "Open page 4", toWholeRoom: false);
+        h.Expect(surface.Last!.Count == 1 && confirmed.SequenceEqual(["m1", "m1"]), "sent again after a reconnect: drawn once, acknowledged again");
+        surface.Fail = true;
+        chat.Received("m2", "Ms Dube", "Now page 5", toWholeRoom: true);
+        h.Expect(!confirmed.Contains("m2"), "a message the panel could not draw is never acknowledged: the teacher goes on seeing 'sent'");
+        surface.Fail = false;
+        chat.Received("m2", "Ms Dube", "Now page 5", toWholeRoom: true);
+        h.Expect(confirmed.Contains("m2") && surface.Last!.Count == 2 && surface.Last[1].ToWholeRoom, "and when it is sent again and drawn, it is");
+
+        surface.Fail = true;
+        chat.Received("m1", "Ms Dube", "Open page 4", toWholeRoom: false);
+        surface.Fail = false;
+        chat.Received("m9", "Ms Dube", "x", toWholeRoom: false);
+        h.Expect(surface.Last!.Any(e => e.Id == "m1"), "a line drawn before stays when a draw of it sent again fails");
+
+        int waited = 0;
+        chat.Waiting += count => waited = count;
+        surface.ClosedRaced = true;
+        chat.Received("raced", "Ms Dube", "as the student closed it", toWholeRoom: false);
+        h.Expect(chat.UnreadCount == 1 && !confirmed.Contains("raced") && waited == 1, "a message that raced the student's close waits, unacknowledged, and is said from the icon, never drawing the panel back");
+        surface.ClosedRaced = false;
+        h.Expect(chat.Reopen() && confirmed.Contains("raced"), "and is acknowledged once the student opens it");
+
+        surface.RaiseClosed();
+        chat.Received("m3", "Ms Dube", "Are you there?", toWholeRoom: false);
+        chat.Received("m4", "Ms Dube", "Hello?", toWholeRoom: false);
+        chat.Received("m4", "Ms Dube", "Hello?", toWholeRoom: false);
+        h.Expect(chat.UnreadCount == 2 && !confirmed.Contains("m3") && !confirmed.Contains("m4") && waited == 2, "the student closed the panel: messages wait, counted once each, said from the icon, and none is acknowledged, not having been drawn");
+        int draws = surface.Draws;
+        chat.ShowNotice("a notice");
+        h.Expect(surface.Draws == draws, "and nothing else brings back a panel the student closed");
+        h.Expect(chat.Reopen() && chat.UnreadCount == 0 && confirmed.Contains("m3") && confirmed.Contains("m4") && surface.Last!.Any(e => e.Id == "m3") && surface.Last!.Any(e => e.Id == "m4"), "opened again from the icon: drawn, and only then are the waiting messages acknowledged");
+
+        h.Section("the student's own line and statements are believed only once they are sent (W35-S9-AC1, ADR-0035)");
+        var sent = new List<(string Reference, string Body)>();
+        bool online = true;
+        chat.Send = (reference, body) =>
+        {
+            sent.Add((reference, body));
+            return online;
+        };
+        chat.StudentTyped("  I'm on page 5  ");
+        h.Expect(sent.Single().Body == "I'm on page 5" && surface.Last![^1] is { Author: ChatAuthor.Student, Confirmed: false, Body: "I'm on page 5" }, "the student's line is drawn at once as not yet acknowledged, and sent");
+        chat.Acknowledged(sent[0].Reference, "server-9");
+        h.Expect(surface.Last![^1] is { Id: "server-9", Confirmed: true }, "and when the server acknowledges it, it stops saying 'sending'");
+        online = false;
+        chat.StudentTyped("hello?");
+        h.Expect(surface.LastNotice == StudentChatCopy.Offline, "written with no connection: the panel says it will be sent when the connection comes back");
+        chat.StudentTyped("   ");
+        h.Expect(sent.Count == 2, "and nothing is sent for nothing typed");
+        string keptReference = sent[1].Reference;
+        chat.SendKept();
+        h.Expect(sent.Count == 3, "a line kept is tried again, and kept while it still cannot go");
+        online = true;
+        chat.SendKept();
+        h.Expect(sent.Count == 4 && sent[3] == (keptReference, "hello?") && surface.LastNotice is null, "when the connection and the room come back it is sent, with its own reference, and the notice goes");
+        chat.SendKept();
+        h.Expect(sent.Count == 4, "and sent once");
+        online = false;
+        chat.StudentTyped("first");
+        online = true;
+        chat.StudentTyped("second");
+        h.Expect(sent.Count == 5 && sent[4].Body == "first", "a line written while older ones wait is kept behind them, never sent ahead");
+        chat.SendKept();
+        h.Expect(sent.Count == 7 && sent[5].Body == "first" && sent[6].Body == "second", "and they go in the order they were written");
+        chat.Unsent(sent[6].Reference, "second");
+        chat.SendKept();
+        h.Expect(sent.Count == 8 && sent[7].Body == "second", "a line the connection took but could not write is kept and sent again");
+
+        bool declare = false;
+        chat.DeclareAway = _ => declare;
+        surface.RaiseAway(true);
+        h.Expect(!chat.Away && surface.LastNotice == StudentChatCopy.NotSent, "stepping away that could not be sent: not marked away, and told to try again, never that it will be sent");
+        declare = true;
+        surface.RaiseAway(true);
+        h.Expect(chat.Away && surface.LastAway && surface.LastNotice == "Away - Ridge High is still recording this screen", "stepping away that was sent: the button turns to 'I'm back', and the words say the screen is still recorded");
+        surface.RaiseAway(false);
+        h.Expect(!chat.Away && surface.LastNotice is null, "and back again");
+        chat.RequestRelease = () => true;
+        surface.RaiseFinish();
+        h.Expect(surface.LastNotice == StudentChatCopy.FinishSent, "'I've finished' that was sent: a request, and the words say the teacher will release them");
+
+        for (int i = 0; i < ChatController.MaximumEntries + 10; i++)
+        {
+            chat.Received($"many-{i}", "Ms Dube", $"line {i}", toWholeRoom: false);
+        }
+
+        h.Expect(surface.Last!.Count == ChatController.MaximumEntries && surface.Last[^1].Body == $"line {ChatController.MaximumEntries + 9}", "at most fifty lines are kept, the oldest dropped");
+        chat.Received("many-0", "Ms Dube", "line 0", toWholeRoom: false);
+        h.Expect(surface.Last![^1].Body == "line 0", "and a dropped line sent again is drawn again, not mistaken for one still shown");
+
+        surface.RaiseClosed();
+        chat.Received("late", "Ms Dube", "for the room being released", toWholeRoom: false);
+        surface.DuringPresent = () =>
+        {
+            surface.DuringPresent = null;
+            chat.Clear();
+        };
+        int beforeLate = confirmed.Count;
+        chat.Reopen();
+        surface.DuringPresent = null;
+        h.Expect(confirmed.Count == beforeLate && !surface.IsShowing, "a release that comes while the student reopens it: that room's waiting messages are acknowledged under no other, and the panel it drew goes again");
+        chat.Received("again", "Ms Dube", "x", toWholeRoom: false);
+        int hiddenBefore = surface.Hidden;
+        h.Expect(chat.Clear() is null && !surface.IsShowing && chat.UnreadCount == 0 && chat.Teacher is null && !chat.Away, "a release clears it all and takes the panel away, never drawing an empty one");
+        h.Expect(surface.Hidden == hiddenBefore + 1 && surface.Last!.Count > 0, "hidden, not redrawn empty");
+        surface.FailHide = true;
+        h.Expect(chat.Clear() is { } stuck && stuck.Contains("still on the student's screen", StringComparison.Ordinal), "and a panel that could not be taken away is said, for the release to report");
+    }
+
+    private static void Replaced(Harness h)
+    {
+        h.Section("a room's conversation never carries into another, nor outlives an indicator that would not show (W35-S9-AC3)");
+
+        var surface = new RecordingChat();
+        var chat = new ChatController(surface);
+        var indicator = new ShownIndicator();
+        var effects = new MembershipEffects(indicator, new StillCapture(), clearChat: chat.Clear);
+        effects.ApplyAdmission(new Admission(Guid.NewGuid(), CaptureScope.FullDesktop, "Grade 9", null), [MembershipEffects.IndicatorShow]);
+        chat.Received("a1", "Ms Dube", "room A", toWholeRoom: false);
+        effects.ApplyAdmission(new Admission(Guid.NewGuid(), CaptureScope.FullDesktop, "Grade 10", null), [MembershipEffects.IndicatorShow]);
+        h.Expect(!surface.IsShowing && chat.Teacher is null, "the indicator naming another room: the first room's conversation is gone");
+        chat.Received("b1", "Mr Naidoo", "room B", toWholeRoom: false);
+        indicator.Refuse = true;
+        effects.ApplyAdmission(effects.Admitted!, [MembershipEffects.IndicatorShow]);
+        h.Expect(!surface.IsShowing && effects.Admitted is null, "and an indicator that would not show again takes the conversation with it");
+    }
+
+    private static void Links(Harness h)
+    {
+        h.Section("only an http or https link in a teacher's message can be opened, and only by the student (W35-S9-AC2)");
+
+        IReadOnlyList<(int Start, int Length, Uri Address)> found = ChatLinks.Openable("See https://example.org/page, and http://maths.example/4.");
+        h.Expect(found.Count == 2 && found[0].Address.AbsoluteUri == "https://example.org/page" && found[1].Address.Host == "maths.example", "http and https links are found, without the punctuation after them");
+        h.Expect(ChatLinks.Openable("file:///C:/Windows javascript:alert(1) mailto:a@b.c ftp://x.example").Count == 0, "file, javascript, mailto and every other scheme stay plain text");
+        h.Expect(ChatLinks.Openable("https://school.example@evil.example/").Count == 0, "and a link that hides its real host behind a name is not offered");
+        h.Expect(StudentChatCopy.CleanBody("see https://evil.example/\u202Eelpmaxe\u200B") == "see https://evil.example/elpmaxe", "a message's direction marks and invisible characters are removed, so a link reads as where it goes");
+        h.Expect(StudentChatCopy.CleanBody("a\u2028b\n\n\n\n\nYou\r\nc") == "a\nb\n\nYou\nc", "its line breaks kept, two at most in a row, so it cannot draw lines that pass for the panel's own");
+        h.Expect(StudentChatCopy.CleanBody("a\n \n \n \nb\rc") == "a\n\nb\nc", "lines of only spaces count as empty, and a lone carriage return is a line break");
+    }
+
+    private static void Wire(Harness h)
+    {
+        h.Section("the chat's own messages meet the schema copy (W35-S9-AC1)");
+
+        Guid device = Guid.NewGuid();
+        h.Expect(ChatWire.Problem(ChatWire.StudentMessage(_tenant, device, _membership, "ref-1", "hello"), "StudentMessage") is null, "the student's line");
+        h.Expect(ChatWire.Problem(ChatWire.Delivered(_tenant, device, _membership, Enumerable.Range(0, ChatWire.MaximumDelivered).Select(i => $"m{i}")), "ChatDelivered") is null, "a delivery acknowledgement of up to a hundred messages");
+        h.Expect(ChatWire.Problem(ChatWire.Delivered(_tenant, device, _membership, Enumerable.Range(0, ChatWire.MaximumDelivered + 1).Select(i => $"m{i}")), "ChatDelivered") is not null, "and not more, which is why they are sent in hundreds");
+        h.Expect(ChatWire.Problem(ChatWire.Away(_tenant, device, _membership, true), "AwayStatus") is null && ChatWire.Problem(ChatWire.ReleaseRequest(_tenant, device, _membership), "ReleaseRequest") is null, "a break and a request to be released");
+    }
+
+    private static void Released(Harness h)
+    {
+        h.Section("a release clears the conversation as it clears the indicator, and says when it cannot (W35-S9-AC3, ADR-0015)");
+
+        var surface = new RecordingChat();
+        var chat = new ChatController(surface);
+        var indicator = new ShownIndicator();
+        var effects = new MembershipEffects(indicator, new StillCapture(), clearChat: chat.Clear);
+        var admission = new Admission(_membership, CaptureScope.FullDesktop, "Grade 9", null);
+        effects.ApplyAdmission(admission, [MembershipEffects.IndicatorShow]);
+        chat.Received("m1", "Ms Dube", "hello", toWholeRoom: false);
+        EffectOutcome cleared = effects.ApplyRelease(_membership, [MembershipEffects.IndicatorClear]);
+        h.Expect(cleared.Applied.SequenceEqual([MembershipEffects.IndicatorClear]) && !surface.IsShowing && !indicator.IsShowing, "released: the indicator and the conversation are both gone, the clear applied");
+
+        effects.ApplyAdmission(admission with { Membership = Guid.NewGuid() }, [MembershipEffects.IndicatorShow]);
+        chat.Received("m2", "Ms Dube", "hello again", toWholeRoom: false);
+        surface.FailHide = true;
+        EffectOutcome stuck = effects.ApplyRelease(effects.Admitted!.Membership, [MembershipEffects.IndicatorClear]);
+        surface.FailHide = false;
+        h.Expect(stuck.Failed.SingleOrDefault() is { Effect: MembershipEffects.IndicatorClear } failure && failure.Detail.Contains("chat panel", StringComparison.Ordinal) && !indicator.IsShowing, "a conversation that would not go: the clear reported failed, naming it, though the indicator went, so the release stays owed");
+    }
+
+    private static void Panel(Harness h)
+    {
+        h.Section("the real chat panel on this computer's screen (W35-S9-AC1, AC2, W35-S6-AC5)");
+
+        var opened = new List<Uri>();
+        using var ui = new InterfaceThread();
+        using var panel = new WindowsChatPanel(ui, address =>
+        {
+            opened.Add(address);
+            return true;
+        });
+        var chat = new ChatController(panel) { SchoolName = () => "Ridge High" };
+        var confirmed = new List<string>();
+        chat.Confirm = ids => confirmed.AddRange(ids);
+        IntPtr before = NativeMethods.GetForegroundWindow();
+        chat.Received("m1", "Ms Dube", "Read https://example.org/maths then javascript:alert(1)", toWholeRoom: false);
+        h.Expect(panel.IsShowing && confirmed.SequenceEqual(["m1"]), "a message draws the panel, and only then is it acknowledged");
+        h.Expect(NativeMethods.GetForegroundWindow() != panel.Handle || before == panel.Handle, "it does not take the keyboard from whatever the student is typing in");
+        string[] lines = panel.Transcript();
+        h.Expect(lines.Contains("Ms Dube") && lines.Any(l => l.StartsWith("Read https://example.org/maths", StringComparison.Ordinal)), "the teacher is named above the message");
+        h.Expect(panel.LinkNames().SequenceEqual(["Open example.org"]), "the one http or https link is offered, named for its site; the javascript one is plain text");
+        h.Expect(opened.Count == 0, "and nothing has opened on its own");
+        panel.ClickLink(0);
+        h.Expect(opened.SingleOrDefault()?.AbsoluteUri == "https://example.org/maths", "the student's click opens it");
+        chat.Received("idn", "Ms Dube", "https://\u0430pple.example/x", toWholeRoom: false);
+        h.Expect(panel.LinkNames()[^1].StartsWith("Open xn--", StringComparison.Ordinal), "a link to a name in another script is named in the letters it really has, so a look-alike cannot pass for a known site");
+
+        bool online = true;
+        var sent = new List<string>();
+        chat.Send = (_, body) =>
+        {
+            sent.Add(body);
+            return online;
+        };
+        panel.TypeAndSend("On it");
+        h.Expect(sent.SequenceEqual(["On it"]) && panel.Transcript().Contains("You (sending)"), "the student's reply is sent, and drawn as 'You (sending)' until the server has it");
+        chat.DeclareAway = _ => true;
+        panel.PressAway();
+        h.Expect(panel.AwayButtonText() == StudentChatCopy.BackButton && panel.Notice().Contains("still recording", StringComparison.Ordinal), "stepping away: the button says 'I'm back' and the words say the screen is still recorded");
+
+        (string Name, Size Size, bool Focusable)[] controls = panel.Controls();
+        int dpi = NativeMethods.GetDpiForWindow(panel.Handle);
+        h.Expect(controls.Length == 5 && controls.All(c => !string.IsNullOrWhiteSpace(c.Name) && c.Size.Height * 96 / Math.Max(96, dpi) >= 24), "every control is named for Narrator and at least 24 logical pixels high (WCAG 2.2's smallest target)");
+        h.Expect(controls.Any(c => c.Name == StudentChatCopy.ReplyLabel) && controls.Any(c => c.Name == StudentChatCopy.CloseButton), "the reply field is named by its purpose, not only by its placeholder, and Close says what it closes");
+
+        panel.PressClose();
+        h.Expect(!panel.IsShowing, "the student closes it");
+        chat.Received("m2", "Ms Dube", "Still there?", toWholeRoom: false);
+        h.Expect(!panel.IsShowing && chat.UnreadCount == 1 && !confirmed.Contains("m2"), "a message then waits, unacknowledged and counted, the panel left closed");
+        h.Expect(chat.Reopen() && panel.IsShowing && confirmed.Contains("m2"), "opened from the icon, it is drawn and acknowledged");
+        h.Expect(chat.Clear() is null && !panel.IsShowing, "a release takes it away");
+        panel.PressClose();
+        chat.Clear();
+        chat.Received("next-room", "Mr Naidoo", "Welcome", toWholeRoom: false);
+        h.Expect(panel.IsShowing && confirmed.Contains("next-room"), "and a close in one room does not carry into the next: its first message opens the panel");
+        h.Expect(chat.Clear() is null && !panel.IsShowing, "taken away again");
+        h.Expect(ui.Faults == 0, "and nothing on the interface thread failed throughout");
+    }
+
+#if TOESIG_DEVELOPMENT
+    private static void OverTheWire(Harness h, string folder)
+    {
+        h.Section("the conversation on a real connection to a relay inside the test (W35-S9-AC1, development build)");
+
+        using var authority = new TestAuthority();
+        LaunchConfiguration where = LaunchConfiguration.Create("https://" + TestAuthority.Host, "wss://" + TestAuthority.Host + "/ws", _tenant.ToString("D"), [TestAuthority.PinOf(authority.Server)], authority.WriteRoot(folder)).Configuration
+            ?? throw new InvalidOperationException("the test's configuration is refused");
+        var store = new CredentialStore(Path.Combine(folder, "credential"));
+        store.Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
+        using var relay = new TestRelay(authority, TestRelay.Greeting("10", "300"), answer: text => Kind(text) == "hello" ? Admit() : null);
+        var connection = new RelayConnection(where, store, "0.1.0", null, relay.Connect, null) { ScreenPermission = () => "granted" };
+        var surface = new RecordingChat();
+        var chat = new ChatController(surface);
+        DisplayInfo[] displays = [new(0, "display", 1920, 1080, true)];
+        using var session = new AgentSession(connection, where.Tenant, new ShownIndicator(), sink => new CaptureService(new NoSource(), () => displays, sink, where.Tenant, () => connection.Device ?? Guid.Empty, TimeProvider.System), _ => { }, null, chat);
+        using var stop = new CancellationTokenSource();
+        Task<RelayResult> running = connection.RunAsync(stop.Token);
+
+        h.Expect(Until(relay, "admitAck") is not null, "admitted over the wire");
+        relay.Send(ChatMessage(Guid.NewGuid(), "x1", "for another room"));
+        relay.Send(ChatMessage(_membership, "c1", "Open page 4"));
+        string? delivered = Until(relay, "chatDelivered");
+        h.Expect(delivered is not null && Ids(delivered).SequenceEqual(["c1"]) && surface.Last?.Single().Body == "Open page 4", "the teacher's message is drawn and acknowledged as delivered; one for another room is neither");
+
+        chat.StudentTyped("On page 4");
+        string? reply = Until(relay, "studentMessage");
+        h.Expect(reply is not null && Field(reply, "body") == "On page 4" && Field(reply, "membershipId") == _membership.ToString("D"), "the student's reply reaches the relay for the membership");
+        relay.Send($$"""{"type":"studentMessageAck","clientRef":"{{Field(reply, "clientRef")}}","messageId":"s1","sentAt":"2026-12-03T05:00:01.000Z"}""");
+        h.Expect(Eventually.Reaches(() => surface.Last is { Count: > 0 } drawn && drawn[^1] is { Confirmed: true, Id: "s1" } ? 1 : 0, 1), "and when the server acknowledges it, it stops saying 'sending'");
+        surface.RaiseAway(true);
+        string? away = Until(relay, "awayStatus");
+        h.Expect(away is not null && away.Contains("\"away\":true", StringComparison.Ordinal) && chat.Away, "stepping away reaches the relay, and only then is the student marked away");
+        surface.RaiseFinish();
+        h.Expect(Until(relay, "releaseRequest") is not null && surface.LastNotice == StudentChatCopy.FinishSent, "'I've finished' reaches the relay as a request");
+
+        relay.Send($$"""{"type":"release","membershipId":"{{_membership:D}}","releasedAt":"2026-12-03T05:10:00.000Z","reason":"proctor","effects":["INDICATOR_CLEAR"]}""");
+        string? released = Until(relay, "releaseAck");
+        h.Expect(released is not null && released.Contains("\"applied\":[\"INDICATOR_CLEAR\"]", StringComparison.Ordinal) && !surface.IsShowing && chat.UnreadCount == 0, "a release over the wire clears the conversation with the indicator, and is acknowledged");
+        h.Expect(!chat.DeclareAway!(true), "and with no membership, nothing of the student's can be sent");
+        stop.Cancel();
+        h.Expect(running.Wait(TimeSpan.FromSeconds(10)), "and the connection ends when the agent stops");
+    }
+
+    private static string Admit() =>
+        $$"""{"type":"admit","membershipId":"{{_membership:D}}","roomId":"room-1","roomName":"Grade 9 Mathematics","roomType":"ASSESSMENT","admittedAt":"2026-12-03T05:00:00.000Z","profile":{"captureScope":"FULL_DESKTOP","windowTitleDetail":"APP_AND_DOMAIN","recordingEligible":false},"effects":["INDICATOR_SHOW"]}""";
+
+    private static string ChatMessage(Guid membership, string id, string body) =>
+        $$"""{"type":"chatMessage","tenantId":"{{_tenant:D}}","deviceId":"00000000-0000-0000-0000-000000000000","membershipId":"{{membership:D}}","protocolVersion":"{{Toesig.Agent.Core.ProtocolVersion.Current}}","messageId":"{{id}}","scope":"DIRECT","fromName":"Ms Dube","body":"{{body}}","sentAt":"2026-12-03T05:00:00.000Z"}""";
+
+    private static string? Until(TestRelay relay, string kind)
+    {
+        for (int i = 0; i < 12; i++)
+        {
+            string? text = relay.Next();
+            if (text is null || Kind(text) == kind)
+            {
+                return text;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? Kind(string? text) => Field(text, "type");
+
+    private static string? Field(string? text, string name)
+    {
+        if (text is null)
+        {
+            return null;
+        }
+
+        using JsonDocument document = JsonDocument.Parse(text);
+        return document.RootElement.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+    }
+
+    private static string[] Ids(string text)
+    {
+        using JsonDocument document = JsonDocument.Parse(text);
+        return [.. document.RootElement.GetProperty("messageIds").EnumerateArray().Select(e => e.GetString()!)];
+    }
+
+    private sealed class NoSource : ICaptureSource
+    {
+        public ICaptureSurface Capture(int displayIndex, CaptureScope scope, int maximumWidth) => throw new InvalidOperationException("nothing is captured in the chat test");
+
+        public void Discard()
+        {
+        }
+    }
+#endif
+
+    private sealed class RecordingChat : IChatSurface
+    {
+        public event Action<string>? Sent;
+
+        public event Action<bool>? AwayPressed;
+
+        public event Action? FinishPressed;
+
+        public event Action? Closed;
+
+        public bool Fail { get; set; }
+
+        public bool FailHide { get; set; }
+
+        public int Draws { get; private set; }
+
+        public int Hidden { get; private set; }
+
+        public IReadOnlyList<ChatEntry>? Last { get; private set; }
+
+        public string? LastNotice { get; private set; }
+
+        public bool LastAway { get; private set; }
+
+        public bool IsShowing { get; private set; }
+
+        public bool ClosedRaced { get; set; }
+
+        public Action? DuringPresent { get; set; }
+
+        public bool Present(IReadOnlyList<ChatEntry> entries, string? notice, bool away, bool reopening = false)
+        {
+            if (Fail)
+            {
+                throw new ChatSurfaceException("the test's panel will not draw");
+            }
+
+            if (ClosedRaced && !reopening)
+            {
+                return false;
+            }
+
+            DuringPresent?.Invoke();
+            Draws++;
+            (Last, LastNotice, LastAway, IsShowing) = (entries, notice, away, true);
+            return true;
+        }
+
+        public void Hide()
+        {
+            if (FailHide)
+            {
+                throw new ChatSurfaceException("the test's panel will not go");
+            }
+
+            Hidden++;
+            IsShowing = false;
+        }
+
+        public void RaiseClosed()
+        {
+            IsShowing = false;
+            Closed?.Invoke();
+        }
+
+        public void RaiseAway(bool away) => AwayPressed?.Invoke(away);
+
+        public void RaiseFinish() => FinishPressed?.Invoke();
+
+        public void RaiseSent(string text) => Sent?.Invoke(text);
+    }
+
+    private sealed class ShownIndicator : IIndicatorSurface
+    {
+        public bool Refuse { get; set; }
+
+        public bool IsShowing { get; private set; }
+
+        public void Show(IndicatorContent content) => IsShowing = !Refuse ? true : throw new IndicatorException("refused by the test");
+
+        public void Clear() => IsShowing = false;
+    }
+
+    private sealed class StillCapture : ICaptureControl
+    {
+        public bool IsCapturing => false;
+
+        public bool StartCapture(HeldMembership held, CaptureScope scope) => false;
+
+        public void StopCapture()
+        {
+        }
+    }
+
+    private static class NativeMethods
+    {
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        public static extern IntPtr GetForegroundWindow();
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        public static extern int GetDpiForWindow(IntPtr window);
+    }
+}

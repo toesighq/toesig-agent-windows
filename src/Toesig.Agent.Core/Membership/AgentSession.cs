@@ -1,6 +1,7 @@
 using System.Runtime.Versioning;
 using System.Text.Json;
 using Toesig.Agent.Core.Capture;
+using Toesig.Agent.Core.Chat;
 using Toesig.Agent.Core.Connection;
 using Toesig.Agent.Core.Protocol;
 using Toesig.Agent.Core.Surfaces;
@@ -23,6 +24,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
     private readonly Action<string> _log;
     private readonly CaptureService _capture;
     private readonly MembershipEffects _effects;
+    private readonly ChatController? _chat;
 
     /// <param name="connection">The connection whose directives this session answers and whose socket carries capture.</param>
     /// <param name="tenant">The school the launch configuration names.</param>
@@ -30,7 +32,8 @@ public sealed class AgentSession : IFrameSink, IDisposable
     /// <param name="capture">Makes the capture service, given this session as the place its frames go.</param>
     /// <param name="log">The agent's log, which names no value from a message.</param>
     /// <param name="theme">The school's branding kept on this computer, which the indicator carries; Toesig's own when none is kept.</param>
-    public AgentSession(RelayConnection connection, Guid tenant, IIndicatorSurface indicator, Func<IFrameSink, CaptureService> capture, Action<string> log, ThemeCache? theme = null)
+    /// <param name="chat">The conversation with the teacher (W35-S9), cleared with the indicator at a release; none when not given.</param>
+    public AgentSession(RelayConnection connection, Guid tenant, IIndicatorSurface indicator, Func<IFrameSink, CaptureService> capture, Action<string> log, ThemeCache? theme = null, ChatController? chat = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(capture);
@@ -38,7 +41,24 @@ public sealed class AgentSession : IFrameSink, IDisposable
         _tenant = tenant;
         _log = log;
         _capture = capture(this);
-        _effects = new MembershipEffects(indicator, _capture, admission => Content(theme, admission));
+        _chat = chat;
+        _effects = new MembershipEffects(indicator, _capture, admission => Content(theme, admission), chat is null ? null : chat.Clear);
+        if (chat is not null)
+        {
+            // Each sent only for the membership whose indicator is on the screen, on a connection open now; false otherwise, so the
+            // panel never says a statement went that did not.
+            chat.Send = (reference, body) => SendOwn((t, d, m) => ChatWire.StudentMessage(t, d, m, reference, body), "StudentMessage", "the student's message", () => chat.Unsent(reference, body));
+            chat.DeclareAway = away => SendOwn((t, d, m) => ChatWire.Away(t, d, m, away), "AwayStatus", "the student's break");
+            chat.RequestRelease = () => SendOwn(ChatWire.ReleaseRequest, "ReleaseRequest", "the student's request to be released");
+            chat.Confirm = ids =>
+            {
+                foreach (string[] part in ids.Chunk(ChatWire.MaximumDelivered))
+                {
+                    _ = SendOwn((t, d, m) => ChatWire.Delivered(t, d, m, part), "ChatDelivered", "a delivery acknowledgement");
+                }
+            };
+        }
+
         connection.Received += Handle;
         connection.NewConnection += _capture.SayTopology;
         connection.ActiveMembership = () => _effects.Held is { IsActive: true } held ? held.Id : null;
@@ -108,6 +128,23 @@ public sealed class AgentSession : IFrameSink, IDisposable
             case "CaptureConfig":
                 Configure(message.Body);
                 break;
+            case "ChatMessage":
+                // Only for the membership whose indicator is on the screen: a message for another room is not this student's to see.
+                // A body with nothing left once cleaned is not drawn, so not acknowledged.
+                if (_chat is not null && Id(message.Body, "membershipId") is { } room && _effects.Admitted?.Membership == room
+                    && Text(message.Body, "messageId") is { } id && Text(message.Body, "body") is { } words && StudentChatCopy.CleanBody(words) is { Length: > 0 } cleaned)
+                {
+                    _chat.Received(id, Surfaces.IndicatorContent.Clean(Text(message.Body, "fromName")) ?? "Your teacher", cleaned, Text(message.Body, "scope") == "ROOM");
+                }
+
+                break;
+            case "StudentMessageAck":
+                if (_chat is not null && Text(message.Body, "clientRef") is { } reference && Text(message.Body, "messageId") is { } acknowledged)
+                {
+                    _chat.Acknowledged(reference, acknowledged);
+                }
+
+                break;
             case "StillKeyframeDirective":
                 if (Id(message.Body, "membershipId") is { } wanted && !_capture.StillKeyframe(wanted))
                 {
@@ -116,6 +153,35 @@ public sealed class AgentSession : IFrameSink, IDisposable
 
                 break;
         }
+    }
+
+    // A message of the student's own, for the membership whose indicator is on the screen: built, checked against the schema and handed to
+    // the connection; true when it was handed over, false when there is no such membership, no device id or no connection.
+    private bool SendOwn(Func<Guid, Guid, Guid, byte[]> build, string schema, string what, Action? notWritten = null)
+    {
+        if (_effects.Admitted is not { } admitted || _connection.Device is not { } device || device == Guid.Empty || !_connection.Connected)
+        {
+            return false;
+        }
+
+        byte[] message = build(_tenant, device, admitted.Membership);
+        if (ChatWire.Problem(message, schema) is { } wrong)
+        {
+            _log($"{what} does not meet the schema ({wrong}), so it was not sent");
+            return false;
+        }
+
+        _ = _connection.SendTextAsync(message).ContinueWith(
+            sent =>
+            {
+                if (sent.IsFaulted || sent.IsCanceled || !sent.Result)
+                {
+                    _log($"{what} could not be written");
+                    notWritten?.Invoke();
+                }
+            },
+            TaskScheduler.Default);
+        return true;
     }
 
     private void Admit(JsonElement body)
@@ -138,6 +204,12 @@ public sealed class AgentSession : IFrameSink, IDisposable
         if (running && outcome.Applied.Contains(MembershipEffects.CaptureStart))
         {
             _capture.SayTopology();
+        }
+
+        // Admitted on a connection greeted now: what the student wrote while nothing could be sent goes, as they were told it would.
+        if (_effects.Admitted?.Membership == membership)
+        {
+            _chat?.SendKept();
         }
 
         Acknowledge(membership, MembershipAcks.Admit, MembershipAcks.AdmitProblem, "admission", outcome);

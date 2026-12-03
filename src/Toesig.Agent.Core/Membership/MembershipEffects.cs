@@ -36,7 +36,7 @@ public sealed record Admission(Guid Membership, CaptureScope Scope, string? Room
 /// one is held. Stopping capture is never gated, and a release ends the membership whatever the stop says. Any failure of a part is
 /// reported as that effect failed, so an acknowledgement always goes. Not thread-safe: the relay's receive loop calls it.
 /// </summary>
-public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureControl capture, Func<Admission, IndicatorContent>? content = null)
+public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureControl capture, Func<Admission, IndicatorContent>? content = null, Func<string?>? clearChat = null)
 {
     public const string IndicatorShow = "INDICATOR_SHOW";
     public const string CaptureStart = "CAPTURE_START";
@@ -169,6 +169,13 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
         {
             // From the cache of the school's branding and nothing else, so a slow network never delays or blanks the indicator.
             _indicator.Show(content?.Invoke(admission) ?? IndicatorContent.Unbranded(admission.RoomName, admission.Watchers));
+
+            // The indicator now names another room than the one before: that room's conversation goes with it, never carried across.
+            if (_admitted is { } before && before.Membership != admission.Membership)
+            {
+                _ = clearChat?.Invoke();
+            }
+
             _indicatorFor = admission.Membership;
             Volatile.Write(ref _admitted, admission);
             return null;
@@ -178,6 +185,7 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
             // No capture without the indicator: if it could not be shown again for the membership being captured, capture stops.
             _indicatorFor = null;
             Volatile.Write(ref _admitted, null);
+            _ = clearChat?.Invoke();
             if (Held is { } held && held.Id == admission.Membership)
             {
                 held.Release();
@@ -251,9 +259,12 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
             return null;
         }
 
+        // The chat panel belongs to the membership as the indicator does, so its clearing is part of the same effect, attempted either
+        // way (as the macOS agent's): if either stays on the student's screen, the effect is reported failed and the release stays owed.
+        string? chat = clearChat?.Invoke();
         if (_capture.IsCapturing)
         {
-            return "capture is still running, so the indicator stays on the screen";
+            return Joined("capture is still running, so the indicator stays on the screen", chat);
         }
 
         try
@@ -261,13 +272,15 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
             _indicator.Clear();
             _indicatorFor = null;
             Volatile.Write(ref _admitted, null);
-            return null;
+            return chat;
         }
         catch (IndicatorException problem)
         {
-            return problem.Message;
+            return Joined(problem.Message, chat);
         }
     }
+
+    private static string Joined(string first, string? second) => second is null ? first : $"{first}; {second}";
 }
 
 /// <summary>The acknowledgements of an admission and a release, each checked against the schema copy before it is sent.</summary>
