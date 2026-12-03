@@ -29,6 +29,12 @@ using Toesig.Agent.Surfaces;
 var log = new AgentLog(Path.Combine(DevelopmentHooks.LogDirectory ?? AgentLog.Folder, "agent.log"));
 Crashes.Quietly(log, "the agent");
 
+// Install and uninstall (W35-S16): their own modes, which take no session lock and start no link to the relay.
+if (InstallMode.Asked(args))
+{
+    return InstallMode.Run(args, log, Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown");
+}
+
 // Setup (W35-S8): its own mode, opened by the installer or the parent, which takes no session lock and starts no link to the relay.
 if (SetupArguments.Asked(args))
 {

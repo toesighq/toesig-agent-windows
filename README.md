@@ -168,8 +168,19 @@ administrator rights: the agent, and a supervisor that starts it, starts it agai
 leaves it stopped when it stops on purpose. One of each runs in a user's session. When the user signs out or the computer shuts
 down, Windows tells the agent, which stops cleanly, and the supervisor starts nothing while the session is ending. Each keeps a
 small log under
-`%LOCALAPPDATA%\Toesig`, held to a few megabytes, which says why it stopped. Both programs are built, and the development build's
-tests start them on the computer that runs them; nothing installs them yet or starts them when someone signs in.
+`%LOCALAPPDATA%\Toesig`, held to a few megabytes, which says why it stopped.
+
+## Installing, setting up and removing it
+
+Installing puts Toesig in `%LOCALAPPDATA%\Programs\Toesig` for the signed-in Windows user, with no administrator prompt, and lists
+it in Windows' Settings under installed apps; it does not set Toesig to start. Setup opens next: the parent enters the school's
+code, reads and accepts the school's notice, sees which browsers Toesig can be added to, and sees the bar a student will see. Only
+then is Toesig set to start when the user signs in, as a value under the user's own Run key, and nothing system-wide is written.
+
+Removing Toesig from Settings asks first, then stops Toesig, removes its startup entry, its registration with the browsers, its
+Settings entry, its data (the credential, the log and the school's branding) and finally its program folder, and says anything it
+could not remove. Nothing else on the computer is touched. The school sees that the computer is no longer supervised, and the
+enrolment on the school's side is the school's to remove.
 
 ## What it keeps
 

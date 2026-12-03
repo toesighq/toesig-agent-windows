@@ -1,0 +1,146 @@
+using System.Runtime.Versioning;
+using Microsoft.Win32;
+using Toesig.Agent.Core.Extension;
+using Toesig.Agent.Core.Install;
+using Toesig.Agent.Core.Setup;
+
+namespace Toesig.Agent.Tests;
+
+/// <summary>
+/// @ac(W35-S16-AC1) @ac(W35-S16-AC2) Toesig's per-user installation (ADR-0072): the package copied into the user's own program folder, a
+/// per-user uninstall entry Windows lists, and no startup entry; removed with nothing left (the startup entry, the browsers' registration,
+/// the uninstall entry, the agent's data and, once the uninstaller has exited, the program folder), and nothing outside Toesig's own ever
+/// removed. Shown on folders and a registry key of the test's own, never the user's real ones.
+/// </summary>
+[SupportedOSPlatform("windows")]
+internal static class InstallTests
+{
+    public static void Run(Harness h)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "toesig-install-" + Guid.NewGuid().ToString("N"));
+        string keyName = @"Software\Toesig\Tests\" + Guid.NewGuid().ToString("N");
+        Directory.CreateDirectory(root);
+        try
+        {
+            using RegistryKey user = Registry.CurrentUser.CreateSubKey(keyName);
+            var places = new InstallPlaces(Path.Combine(root, "Programs", "Toesig"), Path.Combine(root, "Data", "Toesig"), user);
+            Installing(h, root, places);
+            Removing(h, root, places);
+        }
+        finally
+        {
+            Registry.CurrentUser.DeleteSubKeyTree(keyName, throwOnMissingSubKey: false);
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    private static void Installing(Harness h, string root, InstallPlaces places)
+    {
+        h.Section("the package installed into the user's own program folder, listed for removal, and never set to start (W35-S16-AC1)");
+
+        string package = Path.Combine(root, "package");
+        Directory.CreateDirectory(Path.Combine(package, "runtimes"));
+        File.WriteAllBytes(Path.Combine(package, Installation.AgentProgram), [0x4D, 0x5A]);
+        File.WriteAllBytes(Path.Combine(package, "Toesig.Supervisor.exe"), [0x4D, 0x5A]);
+        File.WriteAllText(Path.Combine(package, "runtimes", "native.dll"), "a library");
+        File.WriteAllText(Path.Combine(package, "desktop.ini"), "Windows' own");
+        File.SetAttributes(Path.Combine(package, "desktop.ini"), FileAttributes.Hidden | FileAttributes.System);
+
+        string empty = Path.Combine(root, "not-a-package");
+        Directory.CreateDirectory(empty);
+        h.Expect(Throws<ArgumentException>(() => Installation.Install(empty, places, "0.1.0")) && !Directory.Exists(places.Programs), "a folder that is not Toesig's package installs nothing");
+
+        string downloads = Path.Combine(root, "downloads");
+        Directory.CreateDirectory(downloads);
+        File.WriteAllBytes(Path.Combine(downloads, Installation.AgentProgram), [0x4D, 0x5A]);
+        File.WriteAllText(Path.Combine(downloads, "holiday photos.jpg"), "a family's own file");
+        h.Expect(Throws<ArgumentException>(() => Installation.Install(downloads, places, "0.1.0")) && !Directory.Exists(places.Programs), "a folder holding more than the package (a Downloads folder it was unpacked into) installs nothing, and copies none of it");
+        h.Expect(Throws<ArgumentException>(() => Installation.Install(package, places with { Programs = Path.Combine(root, "Programs", "Other") }, "0.1.0")) && Throws<ArgumentException>(() => Installation.Install(package, places with { Programs = Path.Combine(package, "Toesig") }, "0.1.0")), "nor into a folder not named Toesig, or inside the package itself");
+
+        string agent = Installation.Install(package, places, "0.1.0");
+        h.Expect(agent == Path.Combine(places.Programs, Installation.AgentProgram) && File.Exists(agent) && File.Exists(Path.Combine(places.Programs, "runtimes", "native.dll")), "the package, folders and all, is copied into the program folder");
+        h.Expect(!File.Exists(Path.Combine(places.Programs, "desktop.ini")), "while a hidden file Windows put there is neither copied nor taken for more than the package");
+        using (RegistryKey? entry = places.User.OpenSubKey(Installation.UninstallKey))
+        {
+            h.Expect(entry?.GetValue("DisplayName") as string == "Toesig" && entry.GetValue("DisplayVersion") as string == "0.1.0" && entry.GetValue("UninstallString") as string == $"\"{agent}\" uninstall", "a per-user uninstall entry names Toesig, its version and how to remove it");
+            h.Expect(entry?.GetValue("InstallLocation") as string == Path.GetFullPath(places.Programs) && entry.GetValue("NoModify") is 1 && entry.GetValue("NoRepair") is 1, "with where it is, and no modify or repair Toesig does not offer");
+        }
+
+        h.Expect(StartupEntry.Read(places.User) is null, "and no startup entry: setup writes that, last");
+        h.Expect(Installation.Install(package, places, "0.2.0") == agent && places.User.OpenSubKey(Installation.UninstallKey)?.GetValue("DisplayVersion") as string == "0.2.0", "installed again, the files and the entry are replaced");
+    }
+
+    private static void Removing(Harness h, string root, InstallPlaces places)
+    {
+        h.Section("removed with nothing left, and nothing outside Toesig's own ever removed (W35-S16-AC2)");
+
+        StartupEntry.Write(places.User, Path.Combine(places.Programs, "Toesig.Supervisor.exe"));
+        string bridge = Path.Combine(places.Programs, "Toesig.Bridge.exe");
+        File.WriteAllBytes(bridge, [0x4D, 0x5A]);
+        _ = NativeMessagingRegistration.Register(places.User, Path.Combine(places.Data, "native-messaging"), bridge);
+        File.WriteAllText(Path.Combine(places.Data, "credential"), "a credential");
+        File.WriteAllText(Path.Combine(places.Data, "agent.log"), "a log");
+        string beside = Path.Combine(root, "Data", "Other");
+        Directory.CreateDirectory(beside);
+        File.WriteAllText(Path.Combine(beside, "theirs.txt"), "another program's");
+
+        string held = Path.Combine(places.Data, "held.log");
+        using (var holding = new FileStream(held, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+        {
+            IReadOnlyList<string> partly = Installation.RemoveAllButPrograms(places, () => { });
+            h.Expect(partly.SequenceEqual(["the agent's data"]) && places.User.OpenSubKey(Installation.UninstallKey) is not null, "a file still held open is said as left, and the uninstall entry kept, so Toesig can be removed again from Settings");
+        }
+
+        _ = NativeMessagingRegistration.Register(places.User, Path.Combine(places.Data, "native-messaging"), bridge);
+        File.WriteAllText(Path.Combine(places.Data, "credential"), "a credential");
+        StartupEntry.Write(places.User, Path.Combine(places.Programs, "Toesig.Supervisor.exe"));
+        var order = new List<string>();
+        IReadOnlyList<string> left = Installation.RemoveAllButPrograms(places, () => order.Add($"stopped with the startup entry {(StartupEntry.Read(places.User) is null ? "gone" : "there")}"));
+        h.Expect(order.SequenceEqual(["stopped with the startup entry there", "stopped with the startup entry gone"]), "this user's Toesig programs are stopped first, before anything is removed, and again once no browser can start the bridge");
+        h.Expect(left.Count == 0, "and everything is removed, nothing said as left");
+        h.Expect(StartupEntry.Read(places.User) is null && places.User.OpenSubKey(Installation.UninstallKey) is null, "the startup entry and the uninstall entry are gone");
+        h.Expect(NativeMessagingRegistration.Browsers.All(b => places.User.OpenSubKey(b.Key) is null), "and so is each browser's registration");
+        h.Expect(!Directory.Exists(places.Data), "and the agent's data, the credential with it");
+        h.Expect(File.Exists(Path.Combine(beside, "theirs.txt")), "while another program's folder beside it is untouched");
+        h.Expect(Directory.Exists(places.Programs), "the program folder is left for after the uninstaller exits");
+
+        h.Expect(!Installation.IsProgramFolder(beside, places) && !Installation.IsProgramFolder(root, places), "a folder other than the one named is never taken for Toesig's program folder");
+        h.Expect(Throws<InvalidOperationException>(() => Installation.RemoveProgramsAfterExit(places with { Programs = beside }, TimeSpan.FromSeconds(1))) && Directory.Exists(beside), "and is never removed");
+        string elsewhere = Path.Combine(root, "Elsewhere", "Toesig");
+        Directory.CreateDirectory(elsewhere);
+        File.WriteAllBytes(Path.Combine(elsewhere, Installation.AgentProgram), [0x4D, 0x5A]);
+        h.Expect(!Installation.IsProgramFolder(elsewhere, places), "not even another folder named Toesig holding the agent's program");
+        string emptied = Path.Combine(root, "Empty", "Toesig");
+        Directory.CreateDirectory(emptied);
+        h.Expect(!Installation.IsProgramFolder(emptied, places with { Programs = emptied }), "nor is the named folder if it does not hold the agent's program");
+
+        string odd = Path.Combine(root, "50%", "Toesig");
+        Directory.CreateDirectory(odd);
+        File.WriteAllBytes(Path.Combine(odd, Installation.AgentProgram), [0x4D, 0x5A]);
+        h.Expect(Installation.IsProgramFolder(odd, places with { Programs = odd }) && Throws<InvalidOperationException>(() => Installation.RemoveProgramsAfterExit(places with { Programs = odd }, TimeSpan.FromSeconds(1))) && Directory.Exists(odd), "a program folder whose path the command interpreter would read as more than a path is never handed to it");
+        var busy = new FileStream(Path.Combine(places.Programs, Installation.AgentProgram), FileMode.Open, FileAccess.Read, FileShare.None);
+        Installation.RemoveProgramsAfterExit(places, TimeSpan.FromSeconds(1));
+        Thread.Sleep(TimeSpan.FromSeconds(3));
+        bool stillThere = Directory.Exists(places.Programs);
+        busy.Dispose();
+        h.Expect(stillThere && Eventually.Reaches(() => Directory.Exists(places.Programs) ? 0 : 1, 1, TimeSpan.FromSeconds(30)), "a program folder still busy when the removal starts (the uninstaller closing) is tried again until it is gone");
+        h.Expect(Directory.Exists(beside) && Directory.Exists(Path.Combine(root, "Programs")), "and nothing above or beside it");
+    }
+
+    private static bool Throws<T>(Action act)
+        where T : Exception
+    {
+        try
+        {
+            act();
+            return false;
+        }
+        catch (T)
+        {
+            return true;
+        }
+    }
+}
