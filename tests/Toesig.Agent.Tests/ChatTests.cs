@@ -24,6 +24,10 @@ namespace Toesig.Agent.Tests;
 [SupportedOSPlatform("windows")]
 internal static class ChatTests
 {
+    // The parts of the chat panel set in each of the website's two faces (design-system.md section 8).
+    private static readonly string[] _monoParts = ["eyebrow", "sender", "send", "quiet"];
+    private static readonly string[] _sansParts = ["scope", "body", "reply"];
+
     // Made-up addresses, each written in parts so the public tree's check, which refuses a whole address to a host not on its list,
     // reads none of them as one (as its own tests write theirs).
     private const string Web = "https" + "://";
@@ -40,6 +44,7 @@ internal static class ChatTests
         Released(h);
         Replaced(h);
         Panel(h);
+        Look(h);
 #if TOESIG_DEVELOPMENT
         string folder = Path.Combine(Path.GetTempPath(), "toesig-chat-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -237,6 +242,57 @@ internal static class ChatTests
         EffectOutcome stuck = effects.ApplyRelease(effects.Admitted!.Membership, [MembershipEffects.IndicatorClear]);
         surface.FailHide = false;
         h.Expect(stuck.Failed.SingleOrDefault() is { Effect: MembershipEffects.IndicatorClear } failure && failure.Detail.Contains("chat panel", StringComparison.Ordinal) && !indicator.IsShowing, "a conversation that would not go: the clear reported failed, naming it, though the indicator went, so the release stays owed");
+    }
+
+    private static void Look(Harness h)
+    {
+        h.Section("the chat panel looks like the product and reads as a conversation, its typefaces asked for only when it first draws (ADR-0086, as W18-S4-AC7 on the Mac)");
+
+        using var ui = new InterfaceThread();
+        var school = new Toesig.Agent.Core.Theme.ThemeTokens("Riverside Primary", "#2f6f4e", "#ffffff", false, 1, null, null);
+        ChatEntry[] entries =
+        [
+            new("m1", ChatAuthor.Teacher, "Ms Dube", "Please open " + Web + "example.org/maths and start on question 4.", false, true),
+            new("s1", ChatAuthor.Student, null, "On it.", false, true),
+        ];
+        int asked = 0;
+        Typefaces? Faces()
+        {
+            asked++;
+            return Typefaces.ForProcess(_ => { });
+        }
+
+        using (var panel = new WindowsChatPanel(ui, _ => true, () => school, Faces, new IndicatorSettings(() => false, () => 100)))
+        {
+            h.Expect(!panel.Drawn && asked == 0, "made with the agent, it draws nothing and asks for no typeface: an agent never messaged never loads them");
+            panel.Present(entries, StudentChatCopy.AwayNotice("Riverside Primary"), away: true);
+            panel.Present(entries, null, away: false);
+            h.Expect(panel.Drawn && asked == 1, "the first message draws it and asks for the typefaces, once");
+            IReadOnlyDictionary<string, Font> faces = panel.FacesShown();
+            h.Expect(_monoParts.All(part => faces[part].FontFamily.Name == "JetBrains Mono") && _sansParts.All(part => faces[part].FontFamily.Name == "Plus Jakarta Sans") && faces["notice"].FontFamily.Name == "Plus Jakarta Sans Medium", "its title, senders and buttons are in JetBrains Mono, its words and field in Plus Jakarta Sans, and its notice in that face's medium weight");
+            panel.Present(entries, StudentChatCopy.AwayNotice("Riverside Primary"), away: true);
+            (List<(string Text, Color Foreground, Color Background)> words, List<(bool Student, Color Rule)> rules) = panel.Colours();
+            SetupTheme theme = panel.ThemeShown!;
+            h.Expect(words.Count >= 9 && words.All(w => ToesigPalette.Contrast(w.Foreground, w.Background) >= 4.5), $"every word on it reads at 4.5:1 or more against what it is drawn on: the title, the scope, each sender and message, a link, the notice and each button ({words.Count} measured)");
+            h.Expect(rules.SequenceEqual([(false, ToesigPalette.Ink), (true, theme.Accent)]) && theme.Accent == ToesigPalette.Parse("#2f6f4e"), "the teacher's message has an ink rule and the student's the school's accent, a fill");
+            h.Expect(words.All(w => w.Foreground.ToArgb() != theme.Accent.ToArgb()), "and the school's accent is never a word's colour");
+            h.Expect(words.Any(w => w.Text.StartsWith("Away", StringComparison.Ordinal) && w.Foreground == ToesigPalette.Live && w.Background == ToesigPalette.LiveSoft), "its notice is ochre on soft ochre, never red: stepping away is the student's own word, not a fault");
+        }
+
+        using (var plain = new WindowsChatPanel(ui, _ => true, () => school, () => null, new IndicatorSettings(() => false, () => 100)))
+        {
+            plain.Present(entries, null, away: false);
+            IReadOnlyDictionary<string, Font> faces = plain.FacesShown();
+            h.Expect(plain.IsShowing && faces["body"].FontFamily.Name == Typefaces.SystemSans && faces["sender"].FontFamily.Name == Typefaces.SystemMono && plain.Controls().Length == 5, "without the website's typefaces it still opens, in Windows' own, with the same five controls");
+        }
+
+        using (var contrast = new WindowsChatPanel(ui, _ => true, () => school, () => null, new IndicatorSettings(() => true, () => 100)))
+        {
+            contrast.Present(entries, null, away: false);
+            h.Expect(contrast.ThemeShown == SetupTheme.FromSystem() && contrast.Colours().Rules.All(r => r.Rule == SystemColors.WindowText || r.Rule == SystemColors.Highlight), "under Windows' high contrast it wears Windows' colours, the person's own, and no school's");
+        }
+
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
     }
 
     private static void Panel(Harness h)

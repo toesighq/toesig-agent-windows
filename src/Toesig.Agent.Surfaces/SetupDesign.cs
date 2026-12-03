@@ -207,14 +207,22 @@ internal sealed class ToesigButton : Button, IDeclaresContrast
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public SetupColours Colours { get; set; }
 
+    /// <summary>How tall it is, in logical pixels: 44 as everywhere, unless a window has a stated reason to be smaller (WCAG 2.5.8's floor is 24).</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int TargetHeight { get; set; } = SetupLayout.ControlHeight;
+
+    /// <summary>The space either side of its label, in logical pixels.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int HorizontalPadding { get; set; } = LabelPadding;
+
     public (Color Foreground, Color Background)? DeclaredContrast => !Enabled ? null
         : Kind == ButtonKind.Primary ? (_theme.OnAccent, _theme.Accent)
         : (Colours.Ink, Backdrop);
 
     public override Size GetPreferredSize(Size proposedSize)
     {
-        int width = TextRenderer.MeasureText(Text, Font).Width + LogicalToDeviceUnits(LabelPadding * 2);
-        return new Size(Kind == ButtonKind.Quiet ? width : Math.Max(width, LogicalToDeviceUnits(96)), LogicalToDeviceUnits(SetupLayout.ControlHeight));
+        int width = TextRenderer.MeasureText(Text, Font).Width + LogicalToDeviceUnits(HorizontalPadding * 2);
+        return new Size(Kind == ButtonKind.Quiet ? width : Math.Max(width, LogicalToDeviceUnits(96)), LogicalToDeviceUnits(TargetHeight));
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -399,6 +407,64 @@ internal sealed class ToesigField : Panel, IDeclaresContrast
 
         (Color colour, int width) = Border;
         ToesigButton.Stroke(e.Graphics, ClientRectangle, colour, width);
+    }
+}
+
+/// <summary>
+/// Words that wrap to the width they are given and size their height to fit, drawn from the edge as the website sets text: for windows laid
+/// out by docking, where a label's own sizing would either not wrap or not grow.
+/// </summary>
+[SupportedOSPlatform("windows")]
+internal sealed class WrappedText : Label
+{
+    private const TextFormatFlags Flags = TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.TextBoxControl;
+
+    public WrappedText()
+    {
+        AutoSize = false;
+        UseMnemonic = false;
+    }
+
+    /// <summary>Space below the words, in logical pixels.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int After { get; set; }
+
+    protected override void OnSizeChanged(EventArgs e)
+    {
+        base.OnSizeChanged(e);
+        Fit();
+    }
+
+    protected override void OnTextChanged(EventArgs e)
+    {
+        base.OnTextChanged(e);
+        Fit();
+    }
+
+    protected override void OnFontChanged(EventArgs e)
+    {
+        base.OnFontChanged(e);
+        Fit();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        using (var ground = new SolidBrush(BackColor))
+        {
+            e.Graphics.FillRectangle(ground, ClientRectangle);
+        }
+
+        TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(Padding.Left, Padding.Top, Width - Padding.Horizontal, Height - Padding.Vertical), ForeColor, BackColor, Flags);
+    }
+
+    private void Fit()
+    {
+        int width = Math.Max(1, Width - Padding.Horizontal);
+        int height = TextRenderer.MeasureText(Text.Length == 0 ? " " : Text, Font, new Size(width, int.MaxValue), Flags).Height + Padding.Vertical + LogicalToDeviceUnits(After);
+        if (Height != height)
+        {
+            Height = height;
+        }
     }
 }
 

@@ -72,14 +72,14 @@ internal static class TypefacesTests
             h.Expect(!thrown.Complete && fine.Count == 2, "a resource that cannot be read is said and costs only its face, never the window");
         }
 
-        h.Section("only the setup window and setup's mode refer to the typefaces, never what guards the student (ADR-0086 decision 3)");
+        h.Section("only the setup window and the chat panel refer to the typefaces, never what guards the student (ADR-0086 decision 3)");
         string root = Repository.Root();
-        string[] allowed = ["src/Toesig.Agent.Surfaces/Typefaces.cs", "src/Toesig.Agent.Surfaces/SetupWindow.cs"];
+        string[] allowed = ["src/Toesig.Agent.Surfaces/Typefaces.cs", "src/Toesig.Agent.Surfaces/SetupWindow.cs", "src/Toesig.Agent.Surfaces/WindowsChatPanel.cs"];
         string[] referring = [.. Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories)
             .Where(file => !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
             .Where(file => File.ReadAllText(file).Contains("Typefaces", StringComparison.Ordinal))
             .Select(file => Path.GetRelativePath(root, file).Replace('\\', '/'))];
-        h.Expect(referring.Length > 0 && referring.All(allowed.Contains), "the typefaces are referred to only by their own file and the setup window" + (referring.All(allowed.Contains) ? "" : ": " + string.Join(", ", referring.Except(allowed))));
+        h.Expect(referring.Length > 0 && referring.All(allowed.Contains), "the typefaces are referred to only by their own file, the setup window and the chat panel" + (referring.All(allowed.Contains) ? "" : ": " + string.Join(", ", referring.Except(allowed))));
         string indicator = File.ReadAllText(Path.Combine(root, "src", "Toesig.Agent.Surfaces", "WindowsIndicator.cs"));
         h.Expect(!indicator.Contains("Jakarta", StringComparison.Ordinal) && !indicator.Contains("JetBrains", StringComparison.Ordinal) && indicator.Contains("\"Segoe UI\"", StringComparison.Ordinal), "the indicator and the banner draw in the system's face alone, the strictest failure budget in the product (CLAUDE.md section 8)");
     }

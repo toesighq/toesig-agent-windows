@@ -173,8 +173,9 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
 
         var theme = new ThemeCache(ThemeCache.DefaultFolder, connection.Tenant);
 
-        // The conversation with the teacher (W35-S9), its panel on the interface thread; cleared with the indicator at a release.
-        _chatPanel = new WindowsChatPanel(_ui);
+        // The conversation with the teacher (W35-S9), its panel on the interface thread; cleared with the indicator at a release. In the
+        // website's typefaces, registered the first time it draws, and the school's colours from the cache the indicator reads (ADR-0086).
+        _chatPanel = new WindowsChatPanel(_ui, null, theme.Read, log);
         var chat = new ChatController(_chatPanel) { SchoolName = () => theme.Read()?.DisplayName ?? "Toesig" };
         _source = new DesktopDuplicationSource(new StudyBrowsers(log: log));
         var extensions = new ExtensionChannel();
