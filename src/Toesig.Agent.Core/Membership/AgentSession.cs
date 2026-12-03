@@ -3,6 +3,7 @@ using System.Text.Json;
 using Toesig.Agent.Core.Capture;
 using Toesig.Agent.Core.Chat;
 using Toesig.Agent.Core.Connection;
+using Toesig.Agent.Core.Findings;
 using Toesig.Agent.Core.Protocol;
 using Toesig.Agent.Core.Surfaces;
 using Toesig.Agent.Core.Theme;
@@ -25,6 +26,8 @@ public sealed class AgentSession : IFrameSink, IDisposable
     private readonly CaptureService _capture;
     private readonly MembershipEffects _effects;
     private readonly ChatController? _chat;
+    private readonly EvasionScanner? _scanner;
+    private long _lastScan = long.MinValue / 2;
 
     /// <param name="connection">The connection whose directives this session answers and whose socket carries capture.</param>
     /// <param name="tenant">The school the launch configuration names.</param>
@@ -33,9 +36,11 @@ public sealed class AgentSession : IFrameSink, IDisposable
     /// <param name="log">The agent's log, which names no value from a message.</param>
     /// <param name="theme">The school's branding kept on this computer, which the indicator carries; Toesig's own when none is kept.</param>
     /// <param name="chat">The conversation with the teacher (W35-S9), cleared with the indicator at a release; none when not given.</param>
-    public AgentSession(RelayConnection connection, Guid tenant, IIndicatorSurface indicator, Func<IFrameSink, CaptureService> capture, Action<string> log, ThemeCache? theme = null, ChatController? chat = null)
+    /// <param name="scanner">The findings' scanner (W35-S13), which answers the server's scan requests; none when not given.</param>
+    public AgentSession(RelayConnection connection, Guid tenant, IIndicatorSurface indicator, Func<IFrameSink, CaptureService> capture, Action<string> log, ThemeCache? theme = null, ChatController? chat = null, EvasionScanner? scanner = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
+        _scanner = scanner;
         ArgumentNullException.ThrowIfNull(capture);
         _connection = connection;
         _tenant = tenant;
@@ -145,6 +150,13 @@ public sealed class AgentSession : IFrameSink, IDisposable
                 }
 
                 break;
+            case "EvasionScanRequest":
+                Scan(Text(message.Body, "requestId"), Text(message.Body, "reason"));
+                break;
+            case "SignatureUpdate":
+                // Accepted and not used on Windows: its names are a Mac's, and a list the server fills would let it ask whether any program
+                // it named were running. The scanner looks only for the VPNs on the agent's own list (EvasionSignatures).
+                break;
             case "StillKeyframeDirective":
                 if (Id(message.Body, "membershipId") is { } wanted && !_capture.StillKeyframe(wanted))
                 {
@@ -182,6 +194,65 @@ public sealed class AgentSession : IFrameSink, IDisposable
             },
             TaskScheduler.Default);
         return true;
+    }
+
+    // A scan the server asked for, before an admission or during a membership: every finding, said as what it is and never acted on. A
+    // membership's scan only while there is one; at most one scan in five seconds; and off the thread that reads the relay, so a release
+    // never waits behind it.
+    private void Scan(string? requestId, string? reason)
+    {
+        if (_scanner is null || requestId is null || _connection.Device is not { } device || device == Guid.Empty)
+        {
+            return;
+        }
+
+        if (reason == "membership" && _effects.Admitted is null)
+        {
+            return;
+        }
+
+        long now = Environment.TickCount64;
+        if (now - Interlocked.Read(ref _lastScan) < 5000)
+        {
+            _log("a scan the server asked for came within five seconds of the last, so it was not made again");
+            return;
+        }
+
+        Interlocked.Exchange(ref _lastScan, now);
+        EvasionScanner scanner = _scanner;
+        _ = Task.Run(() => ScanAndReport(scanner, device, requestId));
+    }
+
+    private void ScanAndReport(EvasionScanner scanner, Guid device, string requestId)
+    {
+        IReadOnlyList<EvasionFinding> findings;
+        try
+        {
+            findings = scanner.Scan();
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            // A scan that could not be made is not a scan that found nothing: no report is sent, and the server sees none came.
+            _log($"a scan the server asked for could not be made ({error.GetType().Name})");
+            return;
+        }
+
+        byte[] report = FindingsWire.Report(_tenant, device, requestId, findings);
+        if (FindingsWire.Problem(report, "EvasionReport") is { } wrong)
+        {
+            _log($"a findings report does not meet the schema ({wrong}), so it was not sent");
+            return;
+        }
+
+        _ = _connection.SendTextAsync(report).ContinueWith(
+            sent =>
+            {
+                if (sent.IsFaulted || sent.IsCanceled || !sent.Result)
+                {
+                    _log("a findings report could not be written");
+                }
+            },
+            TaskScheduler.Default);
     }
 
     private void Admit(JsonElement body)

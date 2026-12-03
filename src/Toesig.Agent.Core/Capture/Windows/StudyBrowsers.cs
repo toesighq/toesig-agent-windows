@@ -80,7 +80,7 @@ public sealed class StudyBrowsers
                 return false;
             }
 
-            string? signer = SignedBy(path, file.SafeFileHandle.DangerousGetHandle());
+            string? signer = Verified(path, file.SafeFileHandle.DangerousGetHandle()).Publisher;
             if (signer != publisher)
             {
                 why = signer is null ? "it carries no signature Windows accepts" : $"it is signed by {signer}, not {publisher}";
@@ -98,10 +98,16 @@ public sealed class StudyBrowsers
     }
 
     /// <summary>The publisher whose signature Windows accepts on the file, read from the certificate Windows itself verified; null when none.</summary>
-    public static string? SignedBy(string path)
+    public static string? SignedBy(string path) => Verify(path).Publisher;
+
+    /// <summary>
+    /// Windows' verdict on the file's signature (0 when it holds, or the error Windows gives), and the publisher it names when the verdict
+    /// holds and the root is one the machine itself trusts; for the agent's check of its own file (W35-S13-AC3).
+    /// </summary>
+    public static (int Verdict, string? Publisher) Verify(string path)
     {
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        return SignedBy(path, file.SafeFileHandle.DangerousGetHandle());
+        return Verified(path, file.SafeFileHandle.DangerousGetHandle());
     }
 
     /// <summary>The visible parts of every study browser window now, in desktop coordinates, or the gap that says why there are none.</summary>
@@ -131,7 +137,7 @@ public sealed class StudyBrowsers
     }
 
     // The signing certificate's name from the very check Windows ran on this handle, which is then closed.
-    private static unsafe string? SignedBy(string path, IntPtr handle)
+    private static unsafe (int Verdict, string? Publisher) Verified(string path, IntPtr handle)
     {
         fixed (char* file = path)
         {
@@ -152,7 +158,7 @@ public sealed class StudyBrowsers
             {
                 if (verdict != 0)
                 {
-                    return null;
+                    return (verdict, null);
                 }
 
                 // CRYPT_PROVIDER_SGNR: its chain of CRYPT_PROVIDER_CERT at offset 16; each certificate context at offset 8.
@@ -160,7 +166,7 @@ public sealed class StudyBrowsers
                 IntPtr signer = provider == IntPtr.Zero ? IntPtr.Zero : NativeMethods.WTHelperGetProvSignerFromChain(provider, 0, false, 0);
                 if (signer == IntPtr.Zero)
                 {
-                    return null;
+                    return (verdict, null);
                 }
 
                 // The chain Windows built: its count at offset 12, the certificates at 16, each element as long as its own first field says.
@@ -169,7 +175,7 @@ public sealed class StudyBrowsers
                 IntPtr certificate = chain == IntPtr.Zero || count < 1 ? IntPtr.Zero : Marshal.ReadIntPtr(chain, IntPtr.Size);
                 if (certificate == IntPtr.Zero)
                 {
-                    return null;
+                    return (verdict, null);
                 }
 
                 // Only a root the machine itself trusts counts: one a user added to their own store, which needs no administrator, does not.
@@ -177,12 +183,12 @@ public sealed class StudyBrowsers
                 IntPtr root = Marshal.ReadIntPtr(chain + ((count - 1) * stride), IntPtr.Size);
                 if (root == IntPtr.Zero || !MachineTrusts(root))
                 {
-                    return null;
+                    return (verdict, null);
                 }
 
                 char[] name = new char[256];
                 int length = NativeMethods.CertGetNameStringW(certificate, 4, 0, IntPtr.Zero, name, name.Length);
-                return length > 1 ? new string(name, 0, length - 1) : null;
+                return (verdict, length > 1 ? new string(name, 0, length - 1) : null);
             }
             finally
             {

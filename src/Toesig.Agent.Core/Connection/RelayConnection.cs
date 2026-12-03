@@ -187,6 +187,9 @@ public sealed class RelayConnection
     /// </summary>
     public Func<string>? ScreenPermission { get; set; }
 
+    /// <summary>The agent's own signature status from its check at start (W35-S13-AC3), said in every hello; unknown when not set.</summary>
+    public string SignatureStatus { get; set; } = "unknown";
+
     /// <summary>Whether capture is interrupted (W35-S5-AC8), asked at each beat: the beat then says <c>locked</c> instead of <c>active</c>.</summary>
     public Func<bool>? Locked { get; set; }
 
@@ -503,7 +506,7 @@ public sealed class RelayConnection
                 break;
             case AcceptedMessage { Schema: "ServerHello" } greeting:
                 // The screen permission as the agent's hook reports it (ADR-0082 decision 7), unknown without one, and the membership held.
-                byte[] hello = AgentHello.Build(_where.Tenant, device, _agentVersion, Tier, Permission(), Held());
+                byte[] hello = AgentHello.Build(_where.Tenant, device, _agentVersion, Tier, Permission(), Held(), SignatureStatus);
                 if (AgentHello.Problem(hello) is { } problem)
                 {
                     Say($"the agent's own hello does not meet the schema ({problem}), so it was not sent");

@@ -7,6 +7,7 @@ using Toesig.Agent.Core.Configuration;
 using Toesig.Agent.Core.Connection;
 using Toesig.Agent.Core.Diagnostics;
 using Toesig.Agent.Core.Enrolment;
+using Toesig.Agent.Core.Findings;
 using Toesig.Agent.Core.Membership;
 using Toesig.Agent.Core.RunModel;
 using Toesig.Agent.Core.Surfaces;
@@ -107,6 +108,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
     private WindowsIndicator? _indicator;
     private DesktopDuplicationSource? _source;
     private AgentSession? _session;
+    private static readonly string[] _libraries = ["Toesig.Agent.dll", "Toesig.Agent.Core.dll", "Toesig.Agent.Surfaces.dll"];
     private WindowsStatusIcon? _status;
     private WindowsChatPanel? _chatPanel;
     private readonly CancellationTokenSource _themeStop = new();
@@ -117,6 +119,17 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
     {
         _ui = new InterfaceThread();
         _indicator = new WindowsIndicator(_ui);
+        // The agent's own signature, its launcher's and its libraries', checked at start and said in every hello (W35-S13-AC3): a mismatch
+        // is reported to the server and the agent keeps running.
+        string folder = AppContext.BaseDirectory;
+        string[] own = [.. new[] { Environment.ProcessPath ?? "" }.Concat(_libraries.Select(name => Path.Combine(folder, name))).Where(File.Exists)];
+        string signature = SelfSignature.Check(own);
+        connection.SignatureStatus = signature;
+        if (signature == "mismatch")
+        {
+            log("the agent's own signature does not match its publisher's; the hello says so, and the agent keeps running");
+        }
+
         var theme = new ThemeCache(ThemeCache.DefaultFolder, connection.Tenant);
 
         // The conversation with the teacher (W35-S9), its panel on the interface thread; cleared with the indicator at a release.
@@ -131,7 +144,8 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             sink => new CaptureService(source, source.Displays, sink, connection.Tenant, () => connection.Device, TimeProvider.System),
             log,
             theme,
-            chat);
+            chat,
+            new EvasionScanner(new WindowsEvasionEnvironment()));
 
         // The school's branding, fetched at the start and hourly into the cache the indicator reads (W35-S6-AC3).
         _themeHttp = new HttpMessageInvoker(AgentConnections.Handler(connection.Where, log));

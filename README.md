@@ -78,6 +78,17 @@ it, never by a window's title, so a renamed program is refused. Only the parts o
 everything else is black; with no study window there is a gap, never the whole desktop. Capture starts only when the relay admits the computer to a room, after the bar
 below is on the screen, and stops when the room releases it.
 
+## What it reports about the computer
+
+When the school's server asks, before an admission or during a room, the agent says whether something on the computer may mean
+supervision is being worked around, as what it is and never more: a known VPN whose network adapter is carrying traffic or whose
+program is running, a virtual machine (told from what the computer's firmware calls it, so a computer using Windows' own
+virtualisation-based security is not called one) and a remote desktop session. It acts on none of them: nothing is closed, blocked or
+changed. It looks only for the VPNs on its own list and names each by its own spelling, so it never sends the names of the family's
+adapters or programs, and the server cannot make it ask about any other program. Remote access software is not reported, as it runs
+whenever it is installed. The agent also checks its own files' signature when it starts and says what it found in every greeting to
+the relay; that is a report, never proof.
+
 ## What it shows
 
 While a screen is captured, a bar at the top of the screen says so: the room, the school supervising the computer, and anything

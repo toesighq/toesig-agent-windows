@@ -18,8 +18,13 @@ public static class AgentHello
     /// The hello naming the membership the agent holds, as the macOS agent's does, so the relay tells a reconnect from a restart and
     /// stands down a membership the server no longer knows (W35-S7-AC3); null when it holds none.
     /// </summary>
-    public static byte[] Build(Guid tenant, Guid device, string agentVersion, string distributionTier, string screenPermission, Guid? activeMembership)
+    public static byte[] Build(Guid tenant, Guid device, string agentVersion, string distributionTier, string screenPermission, Guid? activeMembership) =>
+        Build(tenant, device, agentVersion, distributionTier, screenPermission, activeMembership, "unknown");
+
+    /// <summary>The hello with the agent's own signature status, from its check at start (W35-S13-AC3): valid, mismatch, unsigned or unknown.</summary>
+    public static byte[] Build(Guid tenant, Guid device, string agentVersion, string distributionTier, string screenPermission, Guid? activeMembership, string signatureStatus)
     {
+        signatureStatus = signatureStatus is "valid" or "mismatch" or "unsigned" ? signatureStatus : "unknown";
         using var body = new MemoryStream();
         using (var writer = new Utf8JsonWriter(body))
         {
@@ -30,7 +35,7 @@ public static class AgentHello
             writer.WriteString("protocolVersion", ProtocolVersion.Current);
             writer.WriteString("agentVersion", agentVersion);
             writer.WriteString("platform", "windows");
-            writer.WriteString("signatureStatus", "unknown");
+            writer.WriteString("signatureStatus", signatureStatus);
             if (activeMembership is { } held)
             {
                 writer.WriteString("activeMembershipId", held.ToString("D"));
