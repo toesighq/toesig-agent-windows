@@ -58,6 +58,21 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
     /// <summary>The colours each line is drawn in, as the window's own controls hold them, for the tests that measure their contrast.</summary>
     internal (Color Back, Color Fore)[] DrawnColours => _ui.Run(() => _form?.DrawnColours() ?? []);
 
+    /// <summary>The banner's size now, for the tests.</summary>
+    internal IndicatorSize CurrentSize => _ui.Run(() => _form?.CurrentSize ?? IndicatorSize.Full);
+
+    /// <summary>The size control's window and a line's, for the tests that send them what another program could.</summary>
+    internal (IntPtr Control, IntPtr Line) Parts() => _ui.Run(() => _form?.Parts() ?? (IntPtr.Zero, IntPtr.Zero));
+
+    /// <summary>Presses the size control, as the student would.</summary>
+    internal void PressSize() => _ui.Run(() => _form?.ToggleSize());
+
+    /// <summary>Drags the banner by this much with the student's mouse, through the same code the mouse runs.</summary>
+    internal void DragBy(int dx, int dy) => _ui.Run(() => _form?.DragBy(dx, dy));
+
+    /// <summary>The size control's name, size and whether it is a tab stop, for the tests.</summary>
+    internal (string Name, Size Size, bool TabStop) SizeControl() => _ui.Run(() => _form?.SizeControl() ?? ("", Size.Empty, false));
+
     /// <summary>The size in points of each line's font, for the tests that check the student's text size is honoured.</summary>
     internal float[] DrawnFontSizes => _ui.Run(() => _form?.DrawnFontSizes() ?? []);
 
@@ -148,6 +163,15 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
         private IndicatorContent? _content;
         private string? _announced;
 
+        // The banner's size and place, the student's (W35-S10-AC1, as W24-S8 on macOS): each admission starts full, at the top centre.
+        private readonly SizeButton _sizeControl = new() { FlatStyle = FlatStyle.Flat, TabStop = false, UseMnemonic = false, AccessibleRole = AccessibleRole.PushButton };
+        private long _lastToggle;
+        private IndicatorSize _size = IndicatorSize.Full;
+        private Point? _placed;
+        private Point _dragFrom;
+        private Point _dragStart;
+        private bool _dragging;
+
         /// <summary>What the bar is, as a screen reader describes it.</summary>
         internal const string Description = "Toesig's indicator, shown while this computer is supervised.";
 
@@ -166,8 +190,142 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
             Text = "Toesig";
             Controls.Add(_logo);
             Controls.Add(_lines);
+            Controls.Add(_sizeControl);
+            _sizeControl.FlatAppearance.BorderSize = 1;
+            _sizeControl.Click += (_, _) =>
+            {
+                // Any press: the mouse's, and Narrator's, Voice Access's, a switch's or the on-screen keyboard's through accessibility, so
+                // the student who cannot use a mouse can make it smaller too. The smaller banner still names the school and says it can see
+                // this screen, and is full again whenever what it says changes, so a press by another program shows the student no less.
+                // Presses closer together than a third of a second are one press.
+                if (Environment.TickCount64 - _lastToggle > 300)
+                {
+                    _lastToggle = Environment.TickCount64;
+                    ToggleSize();
+                }
+            };
+            Hook(this);
+            Hook(_logo);
+            Hook(_lines);
             _watchdog.Tick += (_, _) => Guard();
         }
+
+        /// <summary>The banner's size now.</summary>
+        public IndicatorSize CurrentSize => _size;
+
+        public (IntPtr Control, IntPtr Line) Parts() => (_sizeControl.Handle, _lines.Controls.Count > 0 ? _lines.Controls[0].Handle : IntPtr.Zero);
+
+        /// <summary>The size control's name, size and whether it is a tab stop, for the tests.</summary>
+        public (string Name, Size Size, bool TabStop) SizeControl() => (_sizeControl.AccessibleName ?? "", _sizeControl.Size, _sizeControl.TabStop);
+
+        /// <summary>The student pressed the size control: the same banner at the other size, from where it is; it closes nothing.</summary>
+        public void ToggleSize()
+        {
+            if (!Meant || _content is null)
+            {
+                return;
+            }
+
+            // Made smaller where it is: at the top centre if the student has not moved it, where they put it if they have.
+            _size = IndicatorLayout.Toggled(_size);
+            _moving = true;
+            try
+            {
+                Apply(_content);
+                Place();
+            }
+            finally
+            {
+                _moving = false;
+            }
+
+            Announce(Message(_content, _size));
+        }
+
+        /// <summary>A drag by the student's own mouse on the banner's body, by this much, as the mouse handlers make it.</summary>
+        public void DragBy(int dx, int dy)
+        {
+            StartDrag(Point.Empty);
+            DragTo(new Point(dx, dy));
+            _dragging = false;
+        }
+
+        // The student's mouse on the banner's body (not its control) moves it: the banner moves itself, so every other program's move is
+        // still refused, and every place it goes is clamped wholly inside the display's work area.
+        private void Hook(Control control)
+        {
+            control.MouseDown += (_, e) =>
+            {
+                // Only the student's own mouse, touch or pen moves it: a message another program posted or injected does not.
+                if (e.Button == MouseButtons.Left && FromStudent())
+                {
+                    control.Capture = true;
+                    StartDrag(Cursor.Position);
+                }
+            };
+            control.MouseMove += (_, _) =>
+            {
+                // A drag ends when the button is up, whatever became of the mouse's capture.
+                if (_dragging && (Control.MouseButtons & MouseButtons.Left) == 0)
+                {
+                    _dragging = false;
+                }
+
+                if (_dragging && FromStudent())
+                {
+                    DragTo(Cursor.Position);
+                }
+            };
+            control.MouseUp += (_, _) =>
+            {
+                _dragging = false;
+                control.Capture = false;
+            };
+            control.MouseCaptureChanged += (_, _) => _dragging = false;
+        }
+
+        // Whether the message being handled came from a mouse, touch screen or pen in the student's hand, not posted or injected by a
+        // program (Windows 8 and later say where each input came from).
+        private static bool FromStudent() =>
+            NativeMethods.GetCurrentInputMessageSource(out NativeMethods.InputSource source)
+            && source.DeviceType is NativeMethods.MouseDevice or NativeMethods.TouchDevice or NativeMethods.PenDevice or NativeMethods.TouchpadDevice
+            && source.Origin == NativeMethods.HardwareOrigin;
+
+        private void StartDrag(Point pointer)
+        {
+            if (!Meant)
+            {
+                return;
+            }
+
+            _dragging = true;
+            _dragFrom = pointer;
+            _dragStart = Location;
+        }
+
+        private void DragTo(Point pointer)
+        {
+            if (!_dragging || !Meant)
+            {
+                return;
+            }
+
+            var wanted = new Point(_dragStart.X + pointer.X - _dragFrom.X, _dragStart.Y + pointer.Y - _dragFrom.Y);
+            _placed = IndicatorLayout.Clamp(wanted, Size, PrimaryArea());
+            _moving = true;
+            try
+            {
+                Location = _placed.Value;
+            }
+            finally
+            {
+                _moving = false;
+            }
+        }
+
+        // The primary display's work area: the only place the banner may be, so a student cannot drag it to a display they never look at
+        // (a dummy plug, a projector turned away) while every other check still passes.
+        private static Rectangle PrimaryArea() => Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1024, 768);
 
         public bool Meant { get; private set; }
 
@@ -188,6 +346,12 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
 
         public void Present(IndicatorContent content)
         {
+            // What the banner says changed (enhanced view starting, another watcher): full again, so the student reads the whole of it.
+            if (_content is not null && !_content.Lines.SequenceEqual(content.Lines))
+            {
+                _size = IndicatorSize.Full;
+            }
+
             _moving = true;
             try
             {
@@ -205,13 +369,16 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
             }
 
             _watchdog.Start();
-            Announce(Message(content));
+            Announce(Message(content, _size));
         }
 
         public void Withdraw()
         {
             Meant = false;
             _announced = null;
+            _size = IndicatorSize.Full;
+            _placed = null;
+            _dragging = false;
             _watchdog.Stop();
             _moving = true;
             try
@@ -261,9 +428,9 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
             }
 
             Rectangle bounds = Bounds;
-            if (bounds.Width < 40 || bounds.Height < 16 || !Screen.AllScreens.Any(s => s.WorkingArea.Contains(bounds)))
+            if (bounds.Width < 40 || bounds.Height < 16 || !PrimaryArea().Contains(bounds))
             {
-                return $"too small, or not wholly inside a display's work area ({bounds} in {string.Join(", ", Screen.AllScreens.Select(s => s.WorkingArea))})";
+                return $"too small, or not wholly inside the main display's work area ({bounds} in {PrimaryArea()})";
             }
 
             if (NativeMethods.SHQueryUserNotificationState(out int state) == 0 && state == 3)
@@ -486,6 +653,8 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
                         Apply(_content);
                     }
 
+                    // A repair puts it back at the top centre: where the student had moved it is where it stopped being seen.
+                    _placed = null;
                     Place();
                     Show();
                     NativeMethods.SetWindowPos(Handle, NativeMethods.TopmostWindow, Left, Top, 0, 0, NativeMethods.NoSize | NativeMethods.NoActivateFlag | NativeMethods.ShowWindowFlag);
@@ -531,17 +700,18 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
                 _logo.Visible = false;
             }
 
-            int widest = Math.Max(200, area.Width - (4 * Gap) - (2 * Inset) - (left - Gap));
+            int side = Math.Max(LogicalToDeviceUnits(IndicatorLayout.ControlSide), _bold.Height + LogicalToDeviceUnits(6));
+            int widest = Math.Max(200, area.Width - (4 * Gap) - (2 * Inset) - (left - Gap) - side - (Gap / 2));
             BackColor = accent;
             ForeColor = foreground;
             _lines.SuspendLayout();
             DisposeLabels();
             bool roomFirst = !string.IsNullOrWhiteSpace(content.RoomName);
             int index = 0;
-            foreach (string line in Drawn(content))
+            foreach (string line in Drawn(content, _size))
             {
                 Font font = index == 0 && roomFirst ? _bold : _regular;
-                _lines.Controls.Add(new Label
+                var label = new Label
                 {
                     Text = line,
                     AutoSize = true,
@@ -551,34 +721,46 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
                     Font = font,
                     Margin = new Padding(0, 2, 0, 2),
                     UseMnemonic = false,
-                });
+                };
+                Hook(label);
+                _lines.Controls.Add(label);
                 index++;
             }
 
             _lines.Location = new Point(left, Gap / 2);
             _lines.ResumeLayout();
+
+            // The one control a student has: smaller, or larger again. At least 24 logical pixels, named for which way it goes, drawn in
+            // the bar's own colours the other way round, so it is as readable as the text.
+            _sizeControl.Text = _size == IndicatorSize.Full ? "-" : "+";
+            _sizeControl.AccessibleName = IndicatorLayout.ControlLabel(_size);
+            _sizeControl.Font = _bold;
+            _sizeControl.BackColor = foreground;
+            _sizeControl.ForeColor = accent;
+            _sizeControl.FlatAppearance.BorderColor = accent;
+            _sizeControl.Bounds = new Rectangle(_lines.Right + (Gap / 2), Gap / 2, side, side);
             Padding = new Padding(0, 0, Gap, Gap / 2);
             // Never wider or taller than the display's work area allows, however the lines lay out: a bar that does not fit is a bar
             // the student cannot wholly see, and capture would be refused for it.
             MaximumSize = new Size(Math.Max(200, area.Width - (2 * Inset)), Math.Max(60, area.Height / 2));
             // What Narrator reads: the bar's own words as its name, and what the bar is as its description (W35-S6-AC5).
-            AccessibleName = Message(content);
+            AccessibleName = Message(content, _size);
             AccessibleDescription = Description;
         }
 
         public (Color Back, Color Fore)[] DrawnColours() =>
             [.. _lines.Controls.Cast<Control>().Select(line => (line.BackColor, line.ForeColor)), (BackColor, ForeColor)];
 
-        /// <summary>The lines as the bar draws them: at most five, each cut to 120 characters with an ellipsis.</summary>
-        internal static IReadOnlyList<string> Drawn(IndicatorContent content) =>
-            [.. content.Lines.Take(MaximumLines).Select(line => line.Length > MaximumCharacters ? string.Concat(line.AsSpan(0, MaximumCharacters - 1), "\u2026") : line)];
+        /// <summary>The lines as the bar draws them at a size: at most five, each cut to 120 characters with an ellipsis.</summary>
+        internal static IReadOnlyList<string> Drawn(IndicatorContent content, IndicatorSize size = IndicatorSize.Full) =>
+            [.. IndicatorLayout.Lines(content, size).Take(MaximumLines).Select(line => line.Length > MaximumCharacters ? string.Concat(line.AsSpan(0, MaximumCharacters - 1), "\u2026") : line)];
 
         /// <summary>
         /// What the bar says, read as its name and announced: exactly the lines it draws, one sentence after another, so a student using
         /// Narrator hears what a student who can see the bar reads and nothing more.
         /// </summary>
-        internal static string Message(IndicatorContent content) =>
-            string.Join(" ", Drawn(content).Select(line => line.Length > 0 && ".?!:;\u2026".Contains(line[^1], StringComparison.Ordinal) ? line : line + "."));
+        internal static string Message(IndicatorContent content, IndicatorSize size = IndicatorSize.Full) =>
+            string.Join(" ", Drawn(content, size).Select(line => line.Length > 0 && ".?!:;\u2026".Contains(line[^1], StringComparison.Ordinal) ? line : line + "."));
 
         // The fonts at the size the student chose for text in Windows' settings, from 100% to 225%.
         private void Scale(int percent)
@@ -655,16 +837,47 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
             }
         }
 
-        // Top centre of the primary display's work area, so it never sits under the taskbar.
+        // Where the student put it, kept wholly inside that display's work area as the screens change; otherwise the top centre of the
+        // primary display's work area, so it never sits under the taskbar.
         private void Place()
         {
+            if (_placed is { } placed)
+            {
+                _placed = IndicatorLayout.Clamp(placed, Size, PrimaryArea());
+                Location = _placed.Value;
+                return;
+            }
+
             Rectangle area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1024, 768);
             Location = new Point(area.Left + Math.Max(0, (area.Width - Width) / 2), area.Top + Inset);
         }
     }
 
+    // The size control: never focused, so no keystroke the student types elsewhere reaches it.
+    private sealed class SizeButton : Button
+    {
+        public SizeButton() => SetStyle(ControlStyles.Selectable, false);
+    }
+
     private static class NativeMethods
     {
+        public const int MouseDevice = 2;
+        public const int TouchDevice = 4;
+        public const int PenDevice = 8;
+        public const int TouchpadDevice = 0x10;
+        public const int HardwareOrigin = 1;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct InputSource
+        {
+            public int DeviceType;
+            public int Origin;
+        }
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetCurrentInputMessageSource(out InputSource source);
+
         public const int ExtendedStyle = -20;
         public const long Topmost = 0x8;
         public const long Transparent = 0x20;

@@ -73,7 +73,10 @@ internal static class AccessibilityTests
         h.Expect(reachable.Exists(f => f.Role == RoleGraphic && f.Name == "Ridge High logo"), "the logo is a picture named for the school");
         // Windows says "focusable" of every enabled window's own object, so that flag says nothing; what a student could press or tab to
         // is a control of an interactive kind, or a window that is a tab stop, and the bar has neither.
-        h.Expect(!reachable.Exists(f => _interactive.Contains(f.Role)), "nothing in it can be pressed or typed in: no button, link, field, box or menu, so no target to size");
+        List<(int Role, string? Name, int State)> pressable = [.. reachable.Where(f => _interactive.Contains(f.Role))];
+        h.Expect(pressable.Count > 0 && pressable.All(f => f.Role == 43 && f.Name == IndicatorLayout.ControlLabel(IndicatorSize.Full)), "the one thing in it that can be pressed is its size control, named for which way it goes (W35-S10-AC1); nothing can be typed in");
+        (string controlName, Size controlSize, bool controlTabStop) = indicator.SizeControl();
+        h.Expect(controlSize.Height * 96 / Math.Max(96, NativeMethods.GetDpiForWindow(window)) >= 24 && controlSize.Width * 96 / Math.Max(96, NativeMethods.GetDpiForWindow(window)) >= 24 && controlName.Length > 0 && !controlTabStop, "and it is at least 24 logical pixels each way (WCAG 2.2's smallest target), and not a tab stop, so the bar still never takes the keyboard");
         h.Expect(!ChildWindows(window).Exists(child => (NativeMethods.GetWindowLongPtrW(child, -16).ToInt64() & 0x10000) != 0), "and no part of it is a tab stop, so nothing takes the keyboard");
 
         h.Expect(indicator.DrawnColours.Length > content.Lines.Count && indicator.DrawnColours.All(c => ThemeBranding.Contrast(Hex(c.Back), Hex(c.Fore)) is >= ThemeBranding.MinimumContrast), "every line's text, and the bar's own, is at least 4.5 to 1 on what it is drawn on");
@@ -312,6 +315,9 @@ internal static class AccessibilityTests
 
         [DllImport("user32.dll")]
         public static extern IntPtr GetWindowLongPtrW(IntPtr window, int index);
+
+        [DllImport("user32.dll")]
+        public static extern int GetDpiForWindow(IntPtr window);
 
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]

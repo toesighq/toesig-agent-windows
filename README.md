@@ -88,6 +88,11 @@ trusting that it was shown. That is noticed and put right, not impossible: a pro
 with Windows Forms, part of .NET, chosen because it costs a few megabytes and nothing at rest. An admission shows the bar before capture starts,
 and capture is refused if the bar cannot be seen; a release stops capture before the bar is taken away.
 
+A student on a small screen may make the bar smaller, to one line that still names the school and says it can see this screen, and
+may drag it elsewhere on the main display; nothing lets them close or hide it. Only the student's own mouse, touch or pen does
+either: a click or a drag another program sends is refused. The bar is full again whenever what it says changes, each admission starts
+it full at the top centre, and when something has hidden it the watchdog puts it back at the top centre.
+
 The school's name, colours and logo come from the school's server with the computer's own credential, once an hour, and are kept on
 the computer for that school only, so the bar carries them offline. They are held to the macOS agent's rules: a name of at most 120
 characters with nothing invisible in it, text that can be read on the colour behind it (at least 4.5 to 1), and a PNG or JPEG logo of
