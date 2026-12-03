@@ -6,6 +6,7 @@ using Toesig.Agent.Core.Enrolment;
 using Toesig.Agent.Core.RunModel;
 using Toesig.Agent.Core.Setup;
 using Toesig.Agent.Core.Surfaces;
+using Toesig.Agent.Core.Theme;
 using Toesig.Agent.Core.Transport;
 using Toesig.Agent.Surfaces;
 
@@ -99,7 +100,9 @@ internal static class SetupMode
 
         ui.Run(() =>
         {
-            var window = new SetupWindow(flow, Preview);
+            // In the website's typefaces, and after the code in the school's colours from the cache the indicator draws from (ADR-0086).
+            var theme = new ThemeCache(ThemeCache.DefaultFolder, where.Tenant);
+            var window = new SetupWindow(flow, Preview, theme.Read, log.Write);
             window.FormClosed += (_, _) => closed.Set();
             window.Show();
         });

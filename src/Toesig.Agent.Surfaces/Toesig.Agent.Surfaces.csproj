@@ -13,4 +13,13 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Toesig.Agent.Tests" />
   </ItemGroup>
+
+  <!-- The website's two typefaces, for the setup window and the chat panel only (ADR-0086): the Mac's files byte for byte, embedded so the
+       package holds no loose font and the library's signature covers them, each with its SIL Open Font Licence beside it. -->
+  <ItemGroup>
+    <EmbeddedResource Include="Fonts/PlusJakartaSans-Variable.ttf" LogicalName="Toesig.Agent.Surfaces.Fonts.PlusJakartaSans-Variable.ttf" />
+    <EmbeddedResource Include="Fonts/JetBrainsMono-Variable.ttf" LogicalName="Toesig.Agent.Surfaces.Fonts.JetBrainsMono-Variable.ttf" />
+    <EmbeddedResource Include="Fonts/OFL-Plus-Jakarta-Sans.txt" LogicalName="Toesig.Agent.Surfaces.Fonts.OFL-Plus-Jakarta-Sans.txt" />
+    <EmbeddedResource Include="Fonts/OFL-JetBrains-Mono.txt" LogicalName="Toesig.Agent.Surfaces.Fonts.OFL-JetBrains-Mono.txt" />
+  </ItemGroup>
 </Project>

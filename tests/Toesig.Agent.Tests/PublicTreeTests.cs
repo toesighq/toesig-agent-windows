@@ -28,6 +28,7 @@ internal static partial class PublicTreeTests
         "www.apache.org",     // the licence's own text
         "learn.microsoft.com", // documentation links in comments
         "schemas.microsoft.com", // the XML namespaces of a Windows application manifest
+        "scripts.sil.org",    // the SIL Open Font Licence's own address, in the two typefaces' licences (ADR-0086)
     ];
 
     // The tests' made-up server, under the reserved .invalid domain (RFC 2606, RFC 6761), which can never resolve. Named exactly,
@@ -37,8 +38,10 @@ internal static partial class PublicTreeTests
     private const string ReservedUserPart = "user";
     private const string ReservedAddress = "user@api.example.invalid";
 
-    // A binary file is refused unless it is one of these kinds.
+    // A binary file is refused unless it is one of these kinds, or one of the two typefaces the setup window and the chat panel carry,
+    // known by the digest the agent compiles in (ADR-0086): any other font, or a font changed, is refused.
     private static readonly string[] _binaryAllowed = [".png", ".ico"];
+    private static readonly string[] _typefaces = [Toesig.Agent.Surfaces.Typefaces.SansDigest, Toesig.Agent.Surfaces.Typefaces.MonoDigest];
 
     // Prose, which may hold characters beyond ASCII (a name, a word in Afrikaans or isiZulu); every other kind of file may not.
     private static readonly string[] _proseExtensions = [".md", ".txt"];
@@ -115,8 +118,9 @@ internal static partial class PublicTreeTests
                     continue; // a deletion not yet committed
                 }
 
-                string? content = Decode(File.ReadAllBytes(full));
-                if (content is null && !_binaryAllowed.Contains(Path.GetExtension(relative).ToLowerInvariant()))
+                byte[] bytes = File.ReadAllBytes(full);
+                string? content = Decode(bytes);
+                if (content is null && !_binaryAllowed.Contains(Path.GetExtension(relative).ToLowerInvariant()) && !Typeface(relative, bytes))
                 {
                     problems.Add($"{relative}: a binary file of a kind not allowed here");
                 }
@@ -273,4 +277,9 @@ internal static partial class PublicTreeTests
     // bracketed host is an IPv6 address.
     [GeneratedRegex(@"[A-Za-z][A-Za-z0-9+.-]*://(?:(?<user>[^\s/?#@""'<>]*)@)?(?<host>\[[^\]\s]*\]?|[^\s/?#:@""'<>()\[\]{}|\\^`,;!*]+)")]
     private static partial Regex Url();
+
+    // One of the two typefaces, by name and by the digest compiled into the agent.
+    private static bool Typeface(string relative, byte[] bytes) =>
+        relative.StartsWith("src/Toesig.Agent.Surfaces/Fonts/", StringComparison.Ordinal) && relative.EndsWith(".ttf", StringComparison.Ordinal)
+        && _typefaces.Contains(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)));
 }

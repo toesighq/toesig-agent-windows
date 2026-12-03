@@ -1,9 +1,11 @@
 using System.Buffers.Text;
+using System.Drawing;
 using System.Net.Http;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Windows.Forms;
 using Microsoft.Win32;
 using Toesig.Agent.Core.Configuration;
 using Toesig.Agent.Core.Enrolment;
@@ -27,6 +29,10 @@ internal static class SetupTests
 {
     private static readonly Disclosure _notice = new(7, "Toesig captures this computer's screen only during a supervised school session.", false);
 
+    // The parts of setup's window set in each of the website's two faces (design-system.md section 3).
+    private static readonly string[] _sansParts = ["title", "lede", "field", "hint", "notice"];
+    private static readonly string[] _monoParts = ["eyebrow", "field label", "action", "cells", "wordmark"];
+
     public static void Run(Harness h)
     {
         Flow(h);
@@ -34,6 +40,7 @@ internal static class SetupTests
         Copy(h);
         Startup(h);
         Window(h);
+        Look(h);
         Arguments(h);
         Steps(h);
 #if TOESIG_DEVELOPMENT
@@ -237,10 +244,10 @@ internal static class SetupTests
             steps.Kept = true;
             Press(ui, window);
             h.Expect(ui.Run(() => window.StepShown) == SetupStep.Disclosure, "an accepted code goes to the notice");
-            h.Expect(!ui.Run(() => window.ActionEnabled) && ui.Run(() => window.Problem) == SetupCopy.ScrollToEnd, "whose accept stays closed, saying why, until the notice is read to its end");
+            h.Expect(!ui.Run(() => window.ActionEnabled) && ui.Run(() => window.Hint) == SetupCopy.ScrollToEnd && ui.Run(() => window.Problem).Length == 0, "whose accept stays closed, the line under the notice saying why, until the notice is read to its end");
             ui.Run(() => window.Type("Thandi Mokoena", "Mother"));
             ui.Run(window.ScrollToEnd);
-            h.Expect(ui.Run(() => window.ActionEnabled) && ui.Run(() => window.ActionText) == SetupCopy.AcceptButton, "scrolled to its end, it opens");
+            h.Expect(ui.Run(() => window.ActionEnabled) && ui.Run(() => window.ActionText) == SetupCopy.AcceptButton && ui.Run(() => window.Hint).Length == 0, "scrolled to its end, it opens, and the line saying why goes");
             Press(ui, window);
             h.Expect(ui.Run(() => window.StepShown) == SetupStep.Browsers && steps.Accepted.SingleOrDefault() == ("Thandi Mokoena", "Mother", 9), "accepting sends the name, the relationship and the version read, and goes to the browsers");
             h.Expect(ui.Run(() => window.BrowsersText).Contains("Microsoft Edge: ready for Toesig's extension", StringComparison.Ordinal) && ui.Run(() => window.BrowsersText).Contains(SetupCopy.Firefox, StringComparison.Ordinal), "the browsers step says which browsers have Toesig, and that it cannot be added to Firefox");
@@ -336,6 +343,120 @@ internal static class SetupTests
             Registry.CurrentUser.DeleteSubKeyTree(keyName, throwOnMissingSubKey: false);
             Directory.Delete(folder, recursive: true);
         }
+    }
+
+    private static void Look(Harness h)
+    {
+        h.Section("setup's window looks like the product: the website's typefaces and controls, the school's colours only after the code and never as text (ADR-0086)");
+
+        using var ui = new InterfaceThread();
+        var school = new Toesig.Agent.Core.Theme.ThemeTokens("Riverside Primary", "#2f6f4e", "#ffffff", false, 1, null, null);
+        Typefaces faces = Typefaces.ForProcess(_ => { });
+        var normal = new IndicatorSettings(() => false, () => 100);
+        SetupWindow Made(Typefaces? withFaces, Toesig.Agent.Core.Theme.ThemeTokens? cached, IndicatorSettings settings) =>
+            ui.Run(() => new SetupWindow(new SetupFlow(new MadeUpSteps { Notice = new Disclosure(3, string.Join(" ", Enumerable.Repeat("Toesig captures this computer's screen only during a supervised school session.", 40)), false) }), _ => { }, withFaces, () => cached, settings));
+        void Start(SetupWindow window)
+        {
+            if (!ui.Run(window.StartAsync).Wait(TimeSpan.FromSeconds(10)))
+            {
+                throw new TimeoutException("the setup window did not start");
+            }
+        }
+
+        // Every word on show held to 4.5:1 against what it is really drawn on, and the accent never a word's colour; how many words were
+        // measured is returned too, so an audit of nothing cannot pass.
+        (bool Readable, bool AccentIsText, int Measured) Audit(SetupWindow window)
+        {
+            return ui.Run(() =>
+            {
+                SetupTheme theme = window.ThemeShown;
+                bool readable = true, accentIsText = false;
+                int measured = 0;
+                foreach (Control control in window.ControlsShown)
+                {
+                    (Color Foreground, Color Background)? pair = control is IDeclaresContrast declares ? declares.DeclaredContrast : control is Label label && label.Text.Length > 0 ? (label.ForeColor, label.BackColor) : null;
+                    if (pair is { } p)
+                    {
+                        measured++;
+                        readable &= ToesigPalette.Contrast(p.Foreground, p.Background) >= 4.5;
+                        accentIsText |= p.Foreground.ToArgb() == theme.Accent.ToArgb() && control is not ToesigButton;
+                    }
+                }
+
+                return (readable, accentIsText, measured);
+            });
+        }
+
+        SetupWindow window = Made(faces, school, normal);
+        try
+        {
+            Start(window);
+            IReadOnlyDictionary<string, Font> shown = ui.Run(() => window.FacesShown);
+            h.Expect(_sansParts.All(part => shown[part].FontFamily.Name == "Plus Jakarta Sans") && _monoParts.All(part => shown[part].FontFamily.Name == "JetBrains Mono"), "its headings, words and fields are in Plus Jakarta Sans, and its eyebrow, labels, button, code and wordmark in JetBrains Mono, as the website's (W18-S4-AC1)");
+            h.Expect(shown["title"].Bold && shown["title"].SizeInPoints == 22.5f && shown["lede"].SizeInPoints == 11.25f, "the title bold at the website's 30 and the lede at its 15, in Windows' points");
+            h.Expect(ui.Run(() => window.ThemeShown) == SetupTheme.ProductDefault, "before the code it wears the product's coral and ink, whatever an earlier install left in the cache");
+            (bool readable, bool accentIsText, int measured) = Audit(window);
+            h.Expect(readable && !accentIsText && measured >= 5, $"every word on the welcome reads at 4.5:1 or more against what it is drawn on, and none is in the accent ({measured} measured, W16-S2-AC3)");
+            h.Expect(ui.Run(() => ToesigPalette.Contrast(window.ColoursShown.Edge, window.ColoursShown.Ground) >= 3 && ToesigPalette.Contrast(window.ColoursShown.Edge, window.ColoursShown.Sunken) >= 3), "a field's edge, which is the control, reads at 3:1 on the page and on its own ground (WCAG 1.4.11)");
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.Eyebrow) == ("STEP 2 OF 5  //  ENROLMENT CODE", "Step 2 of 5, Enrolment code"), "the eyebrow says where the parent is in capitals, and Narrator hears it in words, without the separator");
+            h.Expect(!ui.Run(() => window.ActionEnabled), "the code is eight cells, and Continue stays closed while any is empty (W18-S4-AC6)");
+            ui.Run(() => window.Cells.TypeText("abc0"));
+            h.Expect(ui.Run(() => window.Problem) == SetupCopy.CodeExcluded && ui.Run(() => window.ProblemKind) == NoticeKind.Error && ui.Run(() => window.Cells.Entry.Value) == "ABC", "a character a code never has is refused and said as a mistake, and the others kept");
+            ui.Run(() => window.Cells.TypeText("defgh"));
+            h.Expect(ui.Run(() => window.ActionEnabled) && ui.Run(() => window.Problem).Length == 0, "typing on to a whole code opens Continue, and the refusal goes");
+            h.Expect(ui.Run(() => window.Cells.CellBounds(4).Left - window.Cells.CellBounds(3).Right) > ui.Run(() => window.Cells.CellBounds(3).Left - window.Cells.CellBounds(2).Right), "in two groups of four, with room for the dash between them");
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.StepShown) == SetupStep.Disclosure && ui.Run(() => window.ThemeShown) == new SetupTheme(ToesigPalette.Parse("#2f6f4e")!.Value, ToesigPalette.Parse("#ffffff")!.Value, "Riverside Primary"), "once the code is redeemed it wears the school's accent, with the server's text colour on it");
+            (readable, accentIsText, measured) = Audit(window);
+            h.Expect(readable && !accentIsText && measured >= 9, $"and in the school's colours every word on the notice's step still reads, and the accent is still never a word's colour ({measured} measured)");
+        }
+        finally
+        {
+            ui.Run(window.Close);
+        }
+
+        SetupWindow unreadable = Made(faces, new Toesig.Agent.Core.Theme.ThemeTokens("Pale School", "#ffff99", "#ffffff", false, 1, null, null), normal);
+        try
+        {
+            Start(unreadable);
+            Press(ui, unreadable);
+            ui.Run(() => unreadable.Type("ABCD-EFGH"));
+            Press(ui, unreadable);
+            h.Expect(ui.Run(() => unreadable.ThemeShown) == SetupTheme.ProductDefault, "a school's pair that reads at less than 4.5:1 is not worn: the product's is");
+        }
+        finally
+        {
+            ui.Run(unreadable.Close);
+        }
+
+        SetupWindow plain = Made(null, school, normal);
+        try
+        {
+            Start(plain);
+            IReadOnlyDictionary<string, Font> system = ui.Run(() => plain.FacesShown);
+            h.Expect(system["title"].FontFamily.Name == Typefaces.SystemSans && system["eyebrow"].FontFamily.Name == Typefaces.SystemMono, "without the website's typefaces it opens in Windows' own, Segoe UI and Consolas (W18-S4-AC2)");
+            Press(ui, plain);
+            h.Expect(ui.Run(() => plain.StepShown) == SetupStep.Code && ui.Run(() => plain.ControlsShown.Contains(plain.Cells)), "and the same steps, with the same controls, are there");
+        }
+        finally
+        {
+            ui.Run(plain.Close);
+        }
+
+        SetupWindow contrast = Made(faces, school, new IndicatorSettings(() => true, () => 150));
+        try
+        {
+            Start(contrast);
+            h.Expect(ui.Run(() => contrast.BackColor) == SystemColors.Window && ui.Run(() => contrast.ThemeShown) == SetupTheme.FromSystem(), "under Windows' high contrast it takes Windows' colours, the person's own, and no school's");
+            h.Expect(ui.Run(() => contrast.FacesShown["title"].SizeInPoints) == 22.5f * 1.5f, "and Windows' text size makes its words larger, as the indicator's");
+        }
+        finally
+        {
+            ui.Run(contrast.Close);
+        }
+
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
     }
 
     private static void Press(InterfaceThread ui, SetupWindow window)

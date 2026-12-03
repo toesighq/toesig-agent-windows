@@ -28,6 +28,50 @@ public static class SetupCopy
 
     public const string ScrollToEnd = "Scroll to the end of the notice to continue.";
 
+    /// <summary>The label over the code's cells.</summary>
+    public const string CodeFieldLabel = "Enrolment code";
+
+    /// <summary>What Narrator says for the code's cells: drawn as one control, so its one name carries the shape of the thing.</summary>
+    public const string CodeEntryName = "Enrolment code, eight characters";
+
+    public const string CodeEntryHelp = "Type the code, or paste it.";
+
+    /// <summary>Why a keystroke was refused: the server's alphabet has no O, 0, I, 1 or L, the characters a person misreads off a phone.</summary>
+    public const string CodeExcluded = "Codes never contain O, 0, I, 1 or L.";
+
+    /// <summary>A paste that is not a code, refused whole and never cut to length.</summary>
+    public const string CodeTooLong = "That is more than eight characters. A code has eight.";
+
+    /// <summary>A letter or digit the alphabet does not hold, an accent or another script.</summary>
+    public static string CodeUnused(string character) => $"Codes never contain the character {character}.";
+
+    /// <summary>"Step 2 of 5": the closing screen is not a step.</summary>
+    public static string StepCounter(int number, int total) => $"Step {number} of {total}";
+
+    /// <summary>How many steps there are: every one but the closing screen.</summary>
+    public const int TotalSteps = 5;
+
+    /// <summary>
+    /// The name of each step's region, for the eyebrow above the title: labels, not sentences (design system section 3), held in sentence
+    /// case and set in capitals when drawn, so the name Narrator reads keeps its case.
+    /// </summary>
+    public static string Region(SetupStep step) => step switch
+    {
+        SetupStep.Welcome => "Welcome",
+        SetupStep.Code => "Enrolment code",
+        SetupStep.Disclosure => "Disclosure",
+        SetupStep.Browsers => "Browsers",
+        SetupStep.Indicator => "Indicator",
+        _ => "Setup complete",
+    };
+
+    /// <summary>The eyebrow's parts: where the parent is, then what the region is called; the closing screen has no counter.</summary>
+    public static IReadOnlyList<string> Eyebrow(SetupStep step) =>
+        step == SetupStep.Done ? [Region(step)] : [StepCounter((int)step + 1, TotalSteps), Region(step)];
+
+    /// <summary>What Narrator says for the eyebrow, without the drawn separator.</summary>
+    public static string SpokenEyebrow(SetupStep step) => string.Join(", ", Eyebrow(step));
+
     public const string NoticeNotShown = "The school's notice could not be shown, so nothing was accepted. Please try again.";
 
     public const string NameAndRelationship = "Please give your name and your relationship to the student.";
