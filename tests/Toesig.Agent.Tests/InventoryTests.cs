@@ -83,6 +83,8 @@ internal static class InventoryTests
             window.Show();
         });
         h.Expect(Eventually.Reaches(() => inventory.Running().Any(app => app.Pid == self && app.Title == "Toesig inventory test window") ? 1 : 0, 1), "a window in the taskbar is listed, by its process, with its title");
+        string own = Path.GetFileName(Environment.ProcessPath!).ToLowerInvariant();
+        h.Expect(inventory.Programs().SequenceEqual([own]), "and its program is named by its file, with no window's title read, as the scan's browser list asks (W35-S14-AC4)");
         Form? hidden = null;
         ui.Run(() =>
         {
@@ -91,6 +93,7 @@ internal static class InventoryTests
             hidden.Show();
         });
         h.Expect(Eventually.Reaches(() => inventory.Running().Any(app => app.Pid == self) ? 0 : 1, 1), "a window kept out of the taskbar is not listed as an application");
+        h.Expect(inventory.Programs().Count == 0, "nor is its program");
         ui.Run(() =>
         {
             hidden!.Close();

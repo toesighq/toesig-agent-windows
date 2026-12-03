@@ -3,6 +3,7 @@ using System.Text.Json;
 using Toesig.Agent.Core.Capture;
 using Toesig.Agent.Core.Chat;
 using Toesig.Agent.Core.Connection;
+using Toesig.Agent.Core.Extension;
 using Toesig.Agent.Core.Findings;
 using Toesig.Agent.Core.Inventory;
 using Toesig.Agent.Core.Protocol;
@@ -29,6 +30,25 @@ public sealed class AgentSession : IFrameSink, IDisposable
     private readonly ChatController? _chat;
     private readonly EvasionScanner? _scanner;
     private readonly IAppInventory? _inventory;
+    private readonly ExtensionChannel? _extension;
+
+    // What the extension said, waiting to go (W35-S14-AC3): one send at a time, the newest tab list only, and activity held to a budget,
+    // so neither a flood from the student's own computer nor a slow connection queues without end, and what waits goes only if its
+    // membership is still the one admitted when its turn comes.
+    private readonly Lock _forwardGate = new();
+    private readonly Queue<(Guid Membership, byte[] Message)> _activity = new();
+    private readonly Queue<DateTimeOffset> _activitySent = new();
+    private (Guid Membership, byte[] Message)? _tabs;
+    private DateTimeOffset _tabsSent = DateTimeOffset.MinValue;
+    private bool _forwarding;
+    private DateTimeOffset? _forwardWake;
+    private int _activityDropped;
+
+    /// <summary>The least time between two tab lists sent.</summary>
+    public static readonly TimeSpan TabsEvery = TimeSpan.FromSeconds(2);
+
+    /// <summary>The most activity events sent in any minute, and the most that wait for the next; past that they are dropped and said.</summary>
+    public const int ActivityPerMinute = 30;
     private readonly TimeProvider _time;
     private readonly long _epoch;
     private readonly ITimer? _appTimer;
@@ -50,9 +70,11 @@ public sealed class AgentSession : IFrameSink, IDisposable
     /// <param name="scanner">The findings' scanner (W35-S13), which answers the server's scan requests; none when not given.</param>
     /// <param name="inventory">The applications on the student's screen (W35-S13-AC4), listed during a membership only; none when not given.</param>
     /// <param name="time">The clock the application list is sampled by, every five seconds; the system's when not given.</param>
-    public AgentSession(RelayConnection connection, Guid tenant, IIndicatorSurface indicator, Func<IFrameSink, CaptureService> capture, Action<string> log, ThemeCache? theme = null, ChatController? chat = null, EvasionScanner? scanner = null, IAppInventory? inventory = null, TimeProvider? time = null)
+    /// <param name="extension">The browser extension's channel (W35-S14-AC3): which browsers it covers, and what it matched; none when not given.</param>
+    public AgentSession(RelayConnection connection, Guid tenant, IIndicatorSurface indicator, Func<IFrameSink, CaptureService> capture, Action<string> log, ThemeCache? theme = null, ChatController? chat = null, EvasionScanner? scanner = null, IAppInventory? inventory = null, TimeProvider? time = null, ExtensionChannel? extension = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
+        _extension = extension;
         _scanner = scanner;
         _inventory = inventory;
         _time = time ?? TimeProvider.System;
@@ -328,9 +350,10 @@ public sealed class AgentSession : IFrameSink, IDisposable
     private void ScanAndReport(EvasionScanner scanner, Guid device, string requestId)
     {
         IReadOnlyList<EvasionFinding> findings;
+        IReadOnlyList<(string Name, bool Covered)> browsers;
         try
         {
-            findings = scanner.Scan();
+            (findings, browsers) = WithBrowsers(scanner.Scan());
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
@@ -339,7 +362,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
             return;
         }
 
-        byte[] report = FindingsWire.Report(_tenant, device, requestId, findings);
+        byte[] report = FindingsWire.Report(_tenant, device, requestId, findings, browsers);
         if (FindingsWire.Problem(report, "EvasionReport") is { } wrong)
         {
             _log($"a findings report does not meet the schema ({wrong}), so it was not sent");
@@ -355,6 +378,212 @@ public sealed class AgentSession : IFrameSink, IDisposable
                 }
             },
             TaskScheduler.Default);
+    }
+
+    // Layer 3 (W35-S14-AC3, AC4): each browser that is running, which on Windows means it has a window the taskbar shows (so Edge's
+    // processes that outlive its windows do not count), found by its program's file name and with no window's title read, before a
+    // membership as well as during one; with whether the extension covers it, as Windows names the browser that started the bridge; a
+    // running browser it does not cover is a finding, worded as the macOS agent words it; and the VPN extensions the covering browsers
+    // matched, as the Mac reports them, held to the room the report has left (a hundred findings in all).
+    private (IReadOnlyList<EvasionFinding> Findings, IReadOnlyList<(string Name, bool Covered)> Browsers) WithBrowsers(IReadOnlyList<EvasionFinding> scanned)
+    {
+        if (_extension is null || _inventory is null)
+        {
+            return (scanned, []);
+        }
+
+        IReadOnlyList<string> covering = _extension.Covering();
+        IReadOnlyList<string> running = _inventory.Programs();
+        var findings = new List<EvasionFinding>(scanned);
+        var browsers = new List<(string Name, bool Covered)>();
+        foreach ((string program, string shown) in BrowserLauncher.Known)
+        {
+            if (!running.Contains(program))
+            {
+                continue;
+            }
+
+            bool covered = covering.Contains(program);
+            browsers.Add((shown, covered));
+            if (!covered)
+            {
+                findings.Add(new EvasionFinding(3, "UNMONITORED_BROWSER", $"{shown} is running without the Toesig extension, so its tabs are not visible and sites are not restricted in it."));
+            }
+        }
+
+        foreach ((string browser, string id, string name) in _extension.Matches().Take(Math.Max(0, FindingsWire.MaximumFindings - findings.Count)))
+        {
+            findings.Add(new EvasionFinding(3, "VPN_DETECTED", $"{(name.Length > 0 ? name : id)} is installed and enabled in {browser}."));
+        }
+
+        return (findings, browsers);
+    }
+
+    /// <summary>
+    /// What a browser's extension said, carried to the server during a membership only (W35-S14-AC3, as the macOS agent's
+    /// forwardFromExtension): its activity, the address only in a room that collects titles; its tabs as the server's tabList. Each
+    /// checked against the schema before it goes. Nothing is sent outside a membership, though the relay would refuse it anyway: a
+    /// family's computer never sends a child's browsing when nobody admitted it.
+    /// </summary>
+    public void FromExtension(ExtensionInbound inbound)
+    {
+        if (_effects.Admitted is not { } admitted || _connection.Device is not { } device || device == Guid.Empty || !_connection.Connected)
+        {
+            return;
+        }
+
+        (string schema, byte[] message)? outgoing = inbound switch
+        {
+            ExtensionActivity activity => (admitted.FullTitle ? "ActivityEventFull" : "ActivityEventReduced", ExtensionWire.Activity(_tenant, device, admitted.Membership, activity, admitted.FullTitle)),
+            ExtensionTabs tabs => (admitted.FullTitle ? "TabListFull" : "TabListReduced", ExtensionWire.Tabs(_tenant, device, admitted.Membership, tabs, admitted.FullTitle)),
+            _ => null,
+        };
+        if (outgoing is not { } send)
+        {
+            return;
+        }
+
+        if (FindingsWire.Problem(send.message, send.schema) is { } wrong)
+        {
+            _log($"what the extension said does not meet the schema for this room ({wrong}), so it was not sent");
+            return;
+        }
+
+        bool dropped = false;
+        lock (_forwardGate)
+        {
+            if (inbound is ExtensionTabs)
+            {
+                _tabs = (admitted.Membership, send.message);
+            }
+            else if (_activity.Count < ActivityPerMinute)
+            {
+                _activity.Enqueue((admitted.Membership, send.message));
+            }
+            else
+            {
+                dropped = true;
+            }
+        }
+
+        // The first drop said, then one in a hundred with the count, so a flood never pushes the rest of the log out.
+        if (dropped && Interlocked.Increment(ref _activityDropped) % 100 == 1)
+        {
+            _log($"the extension's activity came faster than it may be sent, so some was dropped ({Volatile.Read(ref _activityDropped)} so far)");
+        }
+
+        Forward();
+    }
+
+    // Sends the next thing the extension said, when nothing else of its is being sent and its budget allows: activity first, then the
+    // newest tab list; what must wait is tried again when it may go. Each goes only if its membership is still the one admitted.
+    private void Forward()
+    {
+        (Guid Membership, byte[] Message) next;
+        lock (_forwardGate)
+        {
+            if (_forwarding || _disposed)
+            {
+                return;
+            }
+
+            DateTimeOffset now = _time.GetUtcNow();
+
+            // What an earlier membership left waiting is dropped before it can spend this one's budget.
+            Guid? current = _effects.Admitted?.Membership;
+            while (_activity.TryPeek(out (Guid Membership, byte[] Message) waiting) && waiting.Membership != current)
+            {
+                _ = _activity.Dequeue();
+            }
+
+            if (_tabs is { } stale && stale.Membership != current)
+            {
+                _tabs = null;
+            }
+
+            while (_activitySent.TryPeek(out DateTimeOffset sent) && now - sent >= TimeSpan.FromMinutes(1))
+            {
+                _ = _activitySent.Dequeue();
+            }
+
+            TimeSpan? wait = null;
+            if (_activity.Count > 0 && _activitySent.Count < ActivityPerMinute)
+            {
+                next = _activity.Dequeue();
+                _activitySent.Enqueue(now);
+            }
+            else if (_tabs is { } tabs && now - _tabsSent >= TabsEvery)
+            {
+                next = tabs;
+                _tabs = null;
+                _tabsSent = now;
+            }
+            else
+            {
+                if (_activity.Count > 0 && _activitySent.TryPeek(out DateTimeOffset oldest))
+                {
+                    wait = TimeSpan.FromMinutes(1) - (now - oldest);
+                }
+
+                if (_tabs is not null && (wait is null || TabsEvery - (now - _tabsSent) < wait))
+                {
+                    wait = TabsEvery - (now - _tabsSent);
+                }
+
+                // A wake-up sooner than the one already waiting is set as well, so a tab list never waits out activity's minute.
+                if (wait is { } delay && (_forwardWake is not { } waking || now + delay < waking))
+                {
+                    DateTimeOffset wake = now + delay;
+                    _forwardWake = wake;
+                    _ = Task.Delay(delay < TimeSpan.Zero ? TimeSpan.Zero : delay, _time).ContinueWith(
+                        _ =>
+                        {
+                            lock (_forwardGate)
+                            {
+                                if (_forwardWake == wake)
+                                {
+                                    _forwardWake = null;
+                                }
+                            }
+
+                            Forward();
+                        },
+                        TaskScheduler.Default);
+                }
+
+                return;
+            }
+
+            _forwarding = true;
+        }
+
+        if (_effects.Admitted?.Membership != next.Membership || !_connection.Connected)
+        {
+            Forwarded();
+            return;
+        }
+
+        _ = _connection.SendTextAsync(next.Message).ContinueWith(
+            sent =>
+            {
+                if (sent.IsFaulted || sent.IsCanceled || !sent.Result)
+                {
+                    _log("what the extension said could not be written");
+                }
+
+                Forwarded();
+            },
+            TaskScheduler.Default);
+    }
+
+    private void Forwarded()
+    {
+        lock (_forwardGate)
+        {
+            _forwarding = false;
+        }
+
+        Forward();
     }
 
     private void Admit(JsonElement body)

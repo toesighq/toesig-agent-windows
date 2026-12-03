@@ -65,7 +65,7 @@ internal static class ExtensionChannelTests
         var heard = new List<string>();
         using (var pipe = new ExtensionPipe(name, _ => { }))
         {
-            pipe.Received += frame =>
+            pipe.Received += (_, frame) =>
             {
                 lock (heard)
                 {
@@ -94,7 +94,7 @@ internal static class ExtensionChannelTests
         string name = "Toesig.Extension.Test." + Guid.NewGuid().ToString("N");
         int heard = 0;
         using var pipe = new ExtensionPipe(name, _ => { });
-        pipe.Received += frame =>
+        pipe.Received += (_, frame) =>
         {
             Interlocked.Increment(ref heard);
             if (Encoding.UTF8.GetString(frame) == "throw")
@@ -132,7 +132,7 @@ internal static class ExtensionChannelTests
         h.Expect(Eventually.Reaches(() => Count(said), 1) && said[0].Contains("could not listen", StringComparison.Ordinal), "a name already held (as another program could take it) is said, never a channel silently dead");
         squatter.Dispose();
         var heard = new List<string>();
-        pipe.Received += frame =>
+        pipe.Received += (_, frame) =>
         {
             lock (heard)
             {
@@ -149,7 +149,7 @@ internal static class ExtensionChannelTests
         string name = "Toesig.Extension.Test." + Guid.NewGuid().ToString("N");
         var heard = new List<string>();
         using var pipe = new ExtensionPipe(name, _ => { }, identify);
-        pipe.Received += frame =>
+        pipe.Received += (_, frame) =>
         {
             lock (heard)
             {
@@ -217,7 +217,7 @@ internal static class ExtensionChannelTests
 
         var heard = new List<byte[]>();
         using var pipe = new ExtensionPipe(ExtensionPipe.NameFor(PeerIdentity.Self), _ => { });
-        pipe.Received += frame =>
+        pipe.Received += (_, frame) =>
         {
             lock (heard)
             {

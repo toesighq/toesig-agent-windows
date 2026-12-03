@@ -11,6 +11,12 @@ public sealed record RunningApp(string Name, int Pid, bool IsForeground, string?
 public interface IAppInventory
 {
     IReadOnlyList<RunningApp> Running();
+
+    /// <summary>
+    /// The program file names (lower case) of the applications with a window the taskbar shows, read without any window's title: what the
+    /// scan's browser list needs, before a membership as well as during one. None where an inventory cannot say.
+    /// </summary>
+    IReadOnlyList<string> Programs() => [];
 }
 
 /// <summary>

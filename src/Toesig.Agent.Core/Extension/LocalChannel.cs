@@ -198,6 +198,7 @@ public sealed class ExtensionPipe : IDisposable
     private readonly List<Client> _clients = [];
     private Task? _running;
     private int _refused;
+    private int _connections;
     private int _disposed;
 
     /// <param name="name">The pipe's name; <see cref="NameFor"/> gives this user's.</param>
@@ -213,8 +214,17 @@ public sealed class ExtensionPipe : IDisposable
         _session = self.SessionId;
     }
 
-    /// <summary>A frame from the extension, as it came; a handler that throws ends only the connection it came on, and is said.</summary>
-    public event Action<byte[]>? Received;
+    /// <summary>
+    /// A frame from the extension, as it came, with the number of the connection it came on (one for each browser); a handler that
+    /// throws ends only that connection, and is said.
+    /// </summary>
+    public event Action<int, byte[]>? Received;
+
+    /// <summary>A connection that had been identified has ended, by its number.</summary>
+    public event Action<int>? Disconnected;
+
+    /// <summary>A client was let in: its connection's number and its process, before any of its frames is heard.</summary>
+    public event Action<int, int>? Opened;
 
     /// <summary>How many clients were refused, for the tests and the log.</summary>
     public int Refused => Volatile.Read(ref _refused);
@@ -363,6 +373,8 @@ public sealed class ExtensionPipe : IDisposable
     private async Task ServeAsync(NamedPipeServerStream pipe, CancellationToken stop)
     {
         var client = new Client(pipe);
+        int number = Interlocked.Increment(ref _connections);
+        bool identified = false;
         try
         {
             if (!Identified(pipe))
@@ -377,9 +389,11 @@ public sealed class ExtensionPipe : IDisposable
                 _clients.Add(client);
             }
 
+            identified = true;
+            Opened?.Invoke(number, PeerIdentity.ClientOf(pipe) ?? 0);
             while (await LocalFraming.ReadAsync(pipe, stop).ConfigureAwait(false) is { } frame)
             {
-                Received?.Invoke(frame);
+                Received?.Invoke(number, frame);
             }
         }
         catch (OperationCanceledException)
@@ -400,6 +414,10 @@ public sealed class ExtensionPipe : IDisposable
             }
 
             client.Close();
+            if (identified)
+            {
+                Disconnected?.Invoke(number);
+            }
         }
     }
 

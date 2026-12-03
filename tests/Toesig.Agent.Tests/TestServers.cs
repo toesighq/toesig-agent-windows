@@ -133,7 +133,8 @@ internal sealed class TestAuthority : IDisposable
     private static byte[] Serial()
     {
         byte[] serial = RandomNumberGenerator.GetBytes(8);
-        serial[0] &= 0x7F;
+        // Positive and with no redundant leading byte (a zero first byte made one in 256 runs' revocation lists refuse the serial).
+        serial[0] = (byte)((serial[0] & 0x7F) | 0x40);
         return serial;
     }
 

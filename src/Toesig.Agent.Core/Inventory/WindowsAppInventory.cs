@@ -103,6 +103,53 @@ public sealed partial class WindowsAppInventory : IAppInventory
         return apps;
     }
 
+    public IReadOnlyList<string> Programs()
+    {
+        int self = Environment.ProcessId;
+        using Process current = Process.GetCurrentProcess();
+        int session = current.SessionId;
+        var owners = new HashSet<int>();
+        _ = EnumWindows(
+            (window, state) =>
+            {
+                // No title is read: only which process owns a window the taskbar shows. A Store app's frame it has left is not a browser.
+                if (Shown(window) && Owner(window) is (int pid, false) && pid != 0 && (pid != self || _includeSelf) && _include(pid))
+                {
+                    _ = owners.Add(pid);
+                }
+
+                return true;
+            },
+            IntPtr.Zero);
+        return [.. owners.Select(pid => ProgramOf(pid, session)).OfType<string>().Distinct(StringComparer.Ordinal)];
+    }
+
+    // A process's program file name, lower case, in the student's session only; null when it has gone or is another session's.
+    private static string? ProgramOf(int pid, int session)
+    {
+        if (!ProcessIdToSessionId((uint)pid, out uint processSession) || processSession != (uint)session)
+        {
+            return null;
+        }
+
+        IntPtr handle = OpenProcess(0x1000, false, (uint)pid);
+        if (handle == IntPtr.Zero)
+        {
+            return null;
+        }
+
+        try
+        {
+            char[] path = new char[1024];
+            uint size = (uint)path.Length;
+            return QueryFullProcessImageNameW(handle, 0, path, ref size) ? Path.GetFileName(new string(path, 0, (int)size)).ToLowerInvariant() : null;
+        }
+        finally
+        {
+            _ = CloseHandle(handle);
+        }
+    }
+
     // A window the taskbar shows: visible, owned by no other window, not a tool window, not cloaked, not the desktop, not empty.
     private static bool Shown(IntPtr window)
     {

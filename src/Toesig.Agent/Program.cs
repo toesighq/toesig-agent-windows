@@ -7,6 +7,7 @@ using Toesig.Agent.Core.Configuration;
 using Toesig.Agent.Core.Connection;
 using Toesig.Agent.Core.Diagnostics;
 using Toesig.Agent.Core.Enrolment;
+using Toesig.Agent.Core.Extension;
 using Toesig.Agent.Core.Findings;
 using Toesig.Agent.Core.Inventory;
 using Toesig.Agent.Core.Membership;
@@ -115,6 +116,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
     private readonly CancellationTokenSource _themeStop = new();
     private HttpMessageInvoker? _themeHttp;
     private Task? _themeRunning;
+    private ExtensionPipe? _extensionPipe;
 
     public void Attach(RelayConnection connection)
     {
@@ -137,6 +139,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         _chatPanel = new WindowsChatPanel(_ui);
         var chat = new ChatController(_chatPanel) { SchoolName = () => theme.Read()?.DisplayName ?? "Toesig" };
         _source = new DesktopDuplicationSource(new StudyBrowsers(log: log));
+        var extensions = new ExtensionChannel();
         DesktopDuplicationSource source = _source;
         _session = new AgentSession(
             connection,
@@ -148,7 +151,9 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             chat,
             new EvasionScanner(new WindowsEvasionEnvironment()),
             new WindowsAppInventory(),
-            TimeProvider.System);
+            TimeProvider.System,
+            extensions);
+        OpenExtensionChannel(extensions, _session);
 
         // The school's branding, fetched at the start and hourly into the cache the indicator reads (W35-S6-AC3).
         _themeHttp = new HttpMessageInvoker(AgentConnections.Handler(connection.Where, log));
@@ -190,8 +195,59 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         chat.Waiting += _ => status.Announce(StudentChatCopy.UnreadAnnouncement);
     }
 
+    // The browser extension's channel (W35-S14-AC2, AC3): this user's pipe, each frame checked by the channel and what it carries passed to
+    // the session, which sends it only during a membership. The bridge is registered for this user's browsers when it is installed beside
+    // the agent (in a development build it is not, and nothing is registered); a registration that fails is said and the agent goes on,
+    // with the browsers then reported as not covered.
+    private void OpenExtensionChannel(ExtensionChannel extensions, AgentSession session)
+    {
+        string bridge = Path.Combine(AppContext.BaseDirectory, "Toesig.Bridge.exe");
+        if (File.Exists(bridge))
+        {
+            try
+            {
+                string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Toesig", "native-messaging");
+                _ = NativeMessagingRegistration.Register(Microsoft.Win32.Registry.CurrentUser, folder, bridge);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException)
+            {
+                log($"the bridge could not be registered for this user's browsers ({error.GetType().Name}); they will be reported as not covered");
+            }
+        }
+
+        _extensionPipe = new ExtensionPipe(ExtensionPipe.NameFor(PeerIdentity.Self), log);
+        // Which browser a connection is from, as Windows says: the program that started the bridge.
+        // Only a client that is the installed bridge is asked about: another program of the student's that opened the pipe covers nothing.
+        _extensionPipe.Opened += (connection, pid) => extensions.Opened(
+            connection,
+            pid != 0 && File.Exists(bridge) && string.Equals(BrowserLauncher.ImageOf(pid), bridge, StringComparison.OrdinalIgnoreCase) ? BrowserLauncher.Of(pid) : null);
+        _extensionPipe.Received += (connection, frame) =>
+        {
+            ExtensionInbound inbound = extensions.Accept(connection, frame);
+            if (inbound is ExtensionRefused refused)
+            {
+                // The first refusal said, then one in a hundred with the count, so a flood never pushes the rest of the log out.
+                if (extensions.Refused % 100 == 1)
+                {
+                    log($"a frame from the extension was refused: {refused.Reason} ({extensions.Refused} so far)");
+                }
+
+                return;
+            }
+
+            // Carried only from a connection a browser started and whose extension has said hello.
+            if (extensions.Speaks(connection))
+            {
+                session.FromExtension(inbound);
+            }
+        };
+        _extensionPipe.Disconnected += extensions.Ended;
+        _extensionPipe.Start();
+    }
+
     public void Dispose()
     {
+        _extensionPipe?.Dispose();
         _themeStop.Cancel();
         try
         {

@@ -6,9 +6,16 @@ namespace Toesig.Agent.Core.Findings;
 /// <summary>The findings' message (W35-S13), built here and checked against the schema copy before it is sent.</summary>
 public static class FindingsWire
 {
-    /// <summary>The answer to a scan the server asked for: every finding, and the browsers (none until the extension's channel, S14).</summary>
-    public static byte[] Report(Guid tenant, Guid device, string requestId, IReadOnlyList<EvasionFinding> findings)
+    /// <summary>The most findings one report carries, as the schema allows.</summary>
+    public const int MaximumFindings = 100;
+
+    /// <summary>The answer to a scan the server asked for: every finding, and no browsers.</summary>
+    public static byte[] Report(Guid tenant, Guid device, string requestId, IReadOnlyList<EvasionFinding> findings) => Report(tenant, device, requestId, findings, []);
+
+    /// <summary>The answer to a scan the server asked for: every finding, and each running browser and whether the extension covers it.</summary>
+    public static byte[] Report(Guid tenant, Guid device, string requestId, IReadOnlyList<EvasionFinding> findings, IReadOnlyList<(string Name, bool Covered)> browsers)
     {
+        ArgumentNullException.ThrowIfNull(browsers);
         ArgumentNullException.ThrowIfNull(findings);
         using var body = new MemoryStream();
         using (var writer = new Utf8JsonWriter(body))
@@ -20,7 +27,7 @@ public static class FindingsWire
             writer.WriteString("protocolVersion", ProtocolVersion.Current);
             writer.WriteString("requestId", requestId);
             writer.WriteStartArray("findings");
-            foreach (EvasionFinding finding in findings.Take(100))
+            foreach (EvasionFinding finding in findings.Take(MaximumFindings))
             {
                 writer.WriteStartObject();
                 writer.WriteNumber("layer", finding.Layer);
@@ -35,6 +42,14 @@ public static class FindingsWire
 
             writer.WriteEndArray();
             writer.WriteStartArray("browsers");
+            foreach ((string name, bool covered) in browsers.Take(30))
+            {
+                writer.WriteStartObject();
+                writer.WriteString("name", name.Length > 60 ? name[..60] : name);
+                writer.WriteBoolean("covered", covered);
+                writer.WriteEndObject();
+            }
+
             writer.WriteEndArray();
             writer.WriteEndObject();
         }

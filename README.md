@@ -99,8 +99,14 @@ so such a room gets them, where the macOS agent sends none.
 Toesig's browser extension reaches the agent through a small bridge program the browser starts for it, registered for the signed-in
 Windows user only (Chrome, Edge and Brave; Firefox waits for the extension's Firefox build) and for Toesig's extension alone. The bridge
 copies bytes between the browser and a pipe that only that Windows user can open, reading nothing it carries; the agent asks every
-process that connects who it runs as, and refuses another user's, another session's and one Windows will not identify. The agent does
-not open the pipe yet: it does so with the work that carries the extension's messages to the school.
+process that connects who it runs as, and refuses another user's, another session's and one Windows will not identify.
+
+Everything the extension sends is checked against the protocol before the agent reads it, and what it saw (a blocked request, a visit
+to an AI site, the open tabs) goes to the school only while the computer is in a room: the address and title only where the room
+collects titles, reduced to the site's domain by the agent itself where it does not, and paced so that nothing queues without end.
+When the school asks, the agent lists each browser that has a window open and whether the extension is in it. It names the browser
+by the program Windows says started the bridge, not by what the extension claims. This tells an ordinary computer's browsers apart;
+it does not prove anything against someone who controls the computer.
 
 ## What it shows
 
