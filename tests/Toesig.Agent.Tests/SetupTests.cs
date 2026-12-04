@@ -860,9 +860,13 @@ internal static class SetupTests
         try
         {
             h.Expect(Eventually.Reaches(() => ui.Run(() => told.Ready) ? 1 : 0, 1) && !ui.Run(() => told.ActionEnabled), "with no screen reader running the accept starts closed");
+            // Whatever the window posted to itself as it settled has run before the screen reader starts, as it would have long before a person
+            // could start one.
+            ui.Run(() => { });
             reader = true;
             ui.Run(() => WindowMessages.Send(told.Handle, 0x001A, 0, 0, 2000));
-            h.Expect(ui.Run(() => told.ActionEnabled) && ui.Run(() => told.Hint) == SetupCopy.AcceptAvailableAssistive && ui.Run(() => told.Action.AccessibleDescription) == SetupCopy.AcceptAvailableAssistive && ui.Run(() => told.Announced[^1]) == SetupCopy.AcceptAvailableAssistive, "a screen reader started while the notice is shown opens it, nothing scrolled, and the hint beside it and the words said say Accept is available and the notice is to be read first, never that it was");
+            (bool Open, string Hint, string? Description, string Said) seen = ui.Run(() => (told.ActionEnabled, told.Hint, told.Action.AccessibleDescription, told.Announced.Count > 0 ? told.Announced[^1] : ""));
+            h.Expect(seen.Open && seen.Hint == SetupCopy.AcceptAvailableAssistive && seen.Description == SetupCopy.AcceptAvailableAssistive && seen.Said == SetupCopy.AcceptAvailableAssistive, $"a screen reader started while the notice is shown opens it, nothing scrolled, and the hint beside it and the words said say Accept is available and the notice is to be read first, never that it was (open {seen.Open}, hint {seen.Hint}, description {seen.Description}, last said {seen.Said})");
         }
         finally
         {
