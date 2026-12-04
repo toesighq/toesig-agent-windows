@@ -19,7 +19,7 @@ namespace Toesig.Agent.Core.Video.Windows;
 /// and dropped.
 /// </remarks>
 [SupportedOSPlatform("windows")]
-public sealed unsafe class MediaFoundationH264 : IDisposable
+public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
 {
     private const int MediaFoundationVersion = 0x00020070;
     private const uint HardwareOnly = 0x4 | 0x40;

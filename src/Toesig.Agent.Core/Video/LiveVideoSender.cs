@@ -79,6 +79,15 @@ public sealed class LiveVideoSender
         }
     }
 
+    /// <summary>Ends it: nothing is sent after, whatever the encoder still hands over.</summary>
+    public void End()
+    {
+        lock (_gate)
+        {
+            _ended = true;
+        }
+    }
+
     /// <summary>One picture from the encoder, as Annex B, and when its frame was captured; from any one thread at a time.</summary>
     public void Picture(byte[] annexB, long capturedAtMs)
     {

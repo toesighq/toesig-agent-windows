@@ -22,7 +22,14 @@ public static class AgentHello
         Build(tenant, device, agentVersion, distributionTier, screenPermission, activeMembership, "unknown");
 
     /// <summary>The hello with the agent's own signature status, from its check at start (W35-S13-AC3): valid, mismatch, unsigned or unknown.</summary>
-    public static byte[] Build(Guid tenant, Guid device, string agentVersion, string distributionTier, string screenPermission, Guid? activeMembership, string signatureStatus)
+    public static byte[] Build(Guid tenant, Guid device, string agentVersion, string distributionTier, string screenPermission, Guid? activeMembership, string signatureStatus) =>
+        Build(tenant, device, agentVersion, distributionTier, screenPermission, activeMembership, signatureStatus, liveVideo: false);
+
+    /// <summary>
+    /// The hello offering live video when <paramref name="liveVideo"/> (W35-S12-AC1), as the macOS agent's does: the capability the relay
+    /// reads, and nothing at all when this computer cannot send it.
+    /// </summary>
+    public static byte[] Build(Guid tenant, Guid device, string agentVersion, string distributionTier, string screenPermission, Guid? activeMembership, string signatureStatus, bool liveVideo)
     {
         signatureStatus = signatureStatus is "valid" or "mismatch" or "unsigned" ? signatureStatus : "unknown";
         using var body = new MemoryStream();
@@ -47,6 +54,13 @@ public static class AgentHello
             writer.WriteNull("activeExamSessionId");
             writer.WriteString("screenPermission", screenPermission);
             writer.WriteString("distributionTier", distributionTier);
+            if (liveVideo)
+            {
+                writer.WriteStartArray("capabilities");
+                writer.WriteStringValue("liveVideo");
+                writer.WriteEndArray();
+            }
+
             writer.WriteEndObject();
         }
 

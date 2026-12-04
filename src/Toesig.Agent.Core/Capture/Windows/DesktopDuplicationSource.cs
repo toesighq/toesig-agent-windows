@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using Toesig.Agent.Core.Video;
 
 namespace Toesig.Agent.Core.Capture.Windows;
 
@@ -35,9 +36,11 @@ internal enum FrameAction
 /// only that copy is read back, and it is scaled here to the send width; nothing full-size is read, kept or sent. A picture is kept for
 /// its display and width and handed back only while Windows reports no change. Any failure forgets every picture and copy kept for that
 /// display, and a lost graphics card closes everything opened on it. A study room's masking is W35-S5-AC6's: until it exists, a study room
-/// is a gap, never the desktop (ADR-0020). A rotated display is refused rather than sent on its side. Not thread-safe: the capture
-/// service serialises every call with its lock (DXGI's objects may be used from any thread, one at a time), and pictures are encoded
-/// only on the capture thread, which keeps Windows Imaging Component's factory there.
+/// is a gap, never the desktop (ADR-0020). A rotated display is refused rather than sent on its side. Live video takes the main display
+/// from the same duplication (one process may hold only one of a display), at its own rate, as NV12 at a halving the card made (ADR-0089
+/// decision 1); the stills and live video each keep their own account of the frame they last took, so neither takes a change the other saw
+/// as no change. Every call holds one lock (DXGI's objects may be used from any thread, one at a time), and the stills' pictures are
+/// encoded only on the capture thread, which keeps Windows Imaging Component's factory there.
 /// </summary>
 /// <remarks>
 /// <see cref="Discard"/> lists the displays again and forgets every kept picture. It keeps a display's open duplication and the last
@@ -47,7 +50,7 @@ internal enum FrameAction
 /// duplication reads blank.
 /// </remarks>
 [SupportedOSPlatform("windows")]
-public sealed unsafe class DesktopDuplicationSource : ICaptureSource, IDisposable
+public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideoScreen, IDisposable
 {
     private const int NotCurrentlyAvailable = unchecked((int)0x887A0022);
     private const int DeviceRemoved = unchecked((int)0x887A0005);
@@ -59,6 +62,7 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, IDisposabl
     private static readonly Guid _texture2D = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
 
     private readonly StudyBrowsers _study;
+    private readonly Lock _lock = new();
     private List<Display> _displays = [];
 
     /// <param name="study">The study browsers a study room may capture (ADR-0084); Windows' own signature check unless a test gives another.</param>
@@ -199,11 +203,69 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, IDisposabl
     /// <summary>The displays now, numbered as the agent numbers them: the primary 0, then the rest by position, at most four.</summary>
     public IReadOnlyList<DisplayInfo> Displays()
     {
-        Relist();
-        return [.. _displays.Select(d => d.Info)];
+        lock (_lock)
+        {
+            Relist();
+            return [.. _displays.Select(d => d.Info)];
+        }
     }
 
     public ICaptureSurface Capture(int displayIndex, CaptureScope scope, int maximumWidth)
+    {
+        lock (_lock)
+        {
+            return CaptureHeld(displayIndex, scope, maximumWidth);
+        }
+    }
+
+    /// <summary>The size live video sends the main display at: the largest halving of it no wider than <paramref name="maximumWidth"/>, made even.</summary>
+    public (int Width, int Height)? SizeFor(int maximumWidth)
+    {
+        lock (_lock)
+        {
+            if (!_listed)
+            {
+                Relist();
+            }
+
+            if (_displays.FirstOrDefault(d => d.Info.Index == 0) is not { } main)
+            {
+                return null;
+            }
+
+            int level = Nv12.Level(main.Info.WidthPx, maximumWidth);
+            return Nv12.SizeFor(Math.Max(1, main.Info.WidthPx >> level), Math.Max(1, main.Info.HeightPx >> level));
+        }
+    }
+
+    /// <summary>Live video's picture of the main display, the primary (ADR-0089 decision 1): see <see cref="ILiveVideoScreen.Take"/>.</summary>
+    public Nv12Frame? Take(int maximumWidth)
+    {
+        lock (_lock)
+        {
+            if (!_listed)
+            {
+                Relist();
+            }
+
+            Display main = _displays.FirstOrDefault(d => d.Info.Index == 0) ?? throw new CaptureInterruptedException("no display is attached now");
+            return main.Video(Nv12.Level(main.Info.WidthPx, maximumWidth));
+        }
+    }
+
+    /// <summary>Forgets live video's account of what it last took from each display.</summary>
+    public void Restart()
+    {
+        lock (_lock)
+        {
+            foreach (Display display in _displays)
+            {
+                display.ForgetVideo();
+            }
+        }
+    }
+
+    private Surface CaptureHeld(int displayIndex, CaptureScope scope, int maximumWidth)
     {
         // A study room's windows are found before anything is captured, so with none there is no capture at all (ADR-0084).
         StudyView? view = null;
@@ -260,17 +322,26 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, IDisposabl
     }
 
     /// <summary>Lists the displays again and forgets every kept picture (see the remarks for the copy on the card).</summary>
-    public void Discard() => Relist();
+    public void Discard()
+    {
+        lock (_lock)
+        {
+            Relist();
+        }
+    }
 
     public void Dispose()
     {
-        foreach (Display display in _displays)
+        lock (_lock)
         {
-            display.Dispose();
-        }
+            foreach (Display display in _displays)
+            {
+                display.Dispose();
+            }
 
-        _displays = [];
-        _listed = false;
+            _displays = [];
+            _listed = false;
+        }
     }
 
     // Every attached output of every adapter, the primary first. A display that is the same output as before keeps what it had open;
@@ -428,6 +499,16 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, IDisposabl
         private Picture? _kept;
         private bool _copied;
 
+        // Frames copied to the card, counted, and the frame the stills' kept picture and live video's last picture were each made from,
+        // so neither takes a change the other saw as no change (ADR-0089 decision 1).
+        private long _frames;
+        private long _keptFrame = -1;
+        private long _videoFrame = -1;
+        private int _videoLevel = -1;
+        private IntPtr _videoStaging;
+        private TextureDesc _videoStagingDesc;
+        private Nv12Frame? _video;
+
         public DisplayInfo Info { get; private set; } = info;
 
         public string Identity { get; } = identity;
@@ -445,6 +526,35 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, IDisposabl
             _kept = null;
             _lastMask = null;
             LastView = null;
+            ForgetVideo();
+        }
+
+        public void ForgetVideo() => _videoFrame = -1;
+
+        /// <summary>
+        /// Live video's picture at the halving given, when the display changed since live video last took it; null when it did not. The
+        /// frame is this display's own, reused at the next call.
+        /// </summary>
+        public Nv12Frame? Video(int level)
+        {
+            if (rotation is not (0 or 1))
+            {
+                throw new ComFailedException("a rotated display is not captured yet");
+            }
+
+            try
+            {
+                return AcquireVideo(level);
+            }
+            catch (Exception problem) when (problem is CaptureInterruptedException or NoPictureYetException)
+            {
+                throw;
+            }
+            catch
+            {
+                Close();
+                throw;
+            }
         }
 
         /// <summary>
@@ -507,13 +617,15 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, IDisposabl
             try
             {
                 // A picture is never wider than the frame, so a kept one is compared with the width it could be made at.
+                // A kept picture counts only while it is of the newest frame on the card: live video may have taken a newer one meanwhile.
                 int possible = _copied ? Math.Min(width, (int)_mipsDesc.Width) : width;
-                switch (Decide(result, frame.LastPresentTime, _copied, _kept?.Width, possible))
+                switch (Decide(result, frame.LastPresentTime, _copied, _keptFrame == _frames ? _kept?.Width : null, possible))
                 {
                     case FrameAction.UseKept:
                         return new Surface(_kept!, unchanged: true);
                     case FrameAction.RereadCopy:
                         _kept = ReadBack(width);
+                        _keptFrame = _frames;
                         return new Surface(_kept, unchanged: false);
                     case FrameAction.NoPictureYet:
                         throw new NoPictureYetException();
@@ -542,6 +654,7 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, IDisposabl
                 }
 
                 _kept = ReadBack(width);
+                _keptFrame = _frames;
                 return new Surface(_kept, unchanged: false);
             }
             finally
@@ -552,6 +665,117 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, IDisposabl
                     _ = ((delegate* unmanaged[Stdcall]<IntPtr, int>)Com.Slot(_duplication, 14))(_duplication);
                 }
             }
+        }
+
+        // Live video's turn at the duplication: the same frames as the stills', with its own account of the one it last took.
+        private Nv12Frame? AcquireVideo(int level)
+        {
+            Open();
+            FrameInfo frame = default;
+            IntPtr resource = IntPtr.Zero;
+            int result = ((delegate* unmanaged[Stdcall]<IntPtr, uint, FrameInfo*, IntPtr*, int>)Com.Slot(_duplication, 8))(_duplication, 0, &frame, &resource);
+            try
+            {
+                // Decide's "kept at this width" is live video's last picture being of the newest frame, at this halving.
+                bool current = _video is not null && _videoFrame == _frames && _videoLevel == level;
+                switch (Decide(result, frame.LastPresentTime, _copied, current ? 1 : null, 1))
+                {
+                    case FrameAction.UseKept:
+                        return null;
+                    case FrameAction.RereadCopy:
+                        return ReadVideo(level);
+                    case FrameAction.NoPictureYet:
+                        throw new NoPictureYetException();
+                    case FrameAction.Interrupted:
+                        Close();
+                        throw new CaptureInterruptedException();
+                    case FrameAction.ResetDevice:
+                        Close();
+                        Com.Release(ref _context);
+                        Com.Release(ref _device);
+                        throw new ComFailedException("AcquireNextFrame", result);
+                    case FrameAction.Failed:
+                        throw new ComFailedException("AcquireNextFrame", result);
+                }
+
+                _copied = false;
+                IntPtr texture = Com.Query(resource, _texture2D);
+                try
+                {
+                    Copy(texture);
+                }
+                finally
+                {
+                    Com.Release(ref texture);
+                }
+
+                return ReadVideo(level);
+            }
+            finally
+            {
+                if (result >= 0)
+                {
+                    Com.Release(ref resource);
+                    _ = ((delegate* unmanaged[Stdcall]<IntPtr, int>)Com.Slot(_duplication, 14))(_duplication);
+                }
+            }
+        }
+
+        // The halving read back into live video's own staging texture and converted to NV12, pixel for pixel: nothing scaled here.
+        private Nv12Frame ReadVideo(int level)
+        {
+            int levels = 1;
+            while ((Math.Max(_mipsDesc.Width, _mipsDesc.Height) >> levels) > 0)
+            {
+                levels++;
+            }
+
+            level = Math.Clamp(level, 0, levels - 1);
+            uint w = Math.Max(1, _mipsDesc.Width >> level), h = Math.Max(1, _mipsDesc.Height >> level);
+            if (w < 2 || h < 2)
+            {
+                throw new ComFailedException("the display is too small for live video");
+            }
+
+            if (_videoStaging == IntPtr.Zero || _videoStagingDesc.Width != w || _videoStagingDesc.Height != h)
+            {
+                Com.Release(ref _videoStaging);
+                _videoStagingDesc = default;
+                var desc = new TextureDesc { Width = w, Height = h, MipLevels = 1, ArraySize = 1, Format = Bgra, SampleCount = 1, Usage = 3, CpuAccessFlags = 0x20000 };
+                IntPtr staging;
+                Com.Check(((delegate* unmanaged[Stdcall]<IntPtr, TextureDesc*, IntPtr, IntPtr*, int>)Com.Slot(_device, 5))(_device, &desc, IntPtr.Zero, &staging), "CreateTexture2D(live video)");
+                _videoStaging = staging;
+                _videoStagingDesc = desc;
+            }
+
+            // ID3D11DeviceContext: CopySubresourceRegion slot 46, Map slot 14, Unmap slot 15.
+            ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, uint, uint, uint, IntPtr, uint, IntPtr, void>)Com.Slot(_context, 46))(_context, _videoStaging, 0, 0, 0, 0, _mips, (uint)level, IntPtr.Zero);
+            Mapped mapped;
+            Com.Check(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, int, uint, Mapped*, int>)Com.Slot(_context, 14))(_context, _videoStaging, 0, 1, 0, &mapped), "Map(live video)");
+            try
+            {
+                if (mapped.RowPitch < w * 4)
+                {
+                    throw new ComFailedException("the read-back rows are shorter than the picture");
+                }
+
+                (int width, int height) = Nv12.SizeFor((int)w, (int)h);
+                if (_video is null || _video.Width != width || _video.Height != height)
+                {
+                    _video = new Nv12Frame(width, height);
+                }
+
+                var read = new ReadOnlySpan<byte>(mapped.Data, checked((int)((mapped.RowPitch * (h - 1)) + (w * 4))));
+                Nv12.Convert(read, (int)w, (int)h, (int)mapped.RowPitch, _video);
+            }
+            finally
+            {
+                ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, void>)Com.Slot(_context, 15))(_context, _videoStaging, 0);
+            }
+
+            _videoFrame = _frames;
+            _videoLevel = level;
+            return _video;
         }
 
         private void Open()
@@ -611,6 +835,9 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, IDisposabl
         {
             _kept = null;
             _copied = false;
+            _videoFrame = -1;
+            Com.Release(ref _videoStaging);
+            _videoStagingDesc = default;
             Com.Release(ref _duplication);
             Com.Release(ref _staging);
             Com.Release(ref _view);
@@ -672,6 +899,7 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, IDisposabl
             ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, uint, uint, uint, IntPtr, uint, IntPtr, void>)Com.Slot(_context, 46))(_context, _mips, 0, 0, 0, 0, texture, 0, IntPtr.Zero);
             ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, void>)Com.Slot(_context, 54))(_context, _view);
             _copied = true;
+            _frames++;
         }
 
         // The smallest halving still at least the width, read back, then scaled here to the width (ADR-0082 decision 3).

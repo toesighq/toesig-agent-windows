@@ -85,8 +85,11 @@ public sealed class AgentSession : IFrameSink, IDisposable
     /// <param name="extension">The browser extension's channel (W35-S14-AC3): which browsers it covers, and what it matched; none when not given.</param>
     /// <param name="policy">The room's policy (W35-S14-AC1): the extension's web rules and the blocked applications; none when not given, and POLICY_APPLY then fails.</param>
     /// <param name="exam">Exam mode (W35-S11): the camera, the microphone and their notice; none when not given, and exams are not answered.</param>
-    /// <param name="liveVideo">Live video's encoder (W35-S12); none when not given, and live video is not answered.</param>
-    public AgentSession(RelayConnection connection, Guid tenant, IIndicatorSurface indicator, Func<IFrameSink, CaptureService> capture, Action<string> log, ThemeCache? theme = null, ChatController? chat = null, EvasionScanner? scanner = null, IAppInventory? inventory = null, TimeProvider? time = null, ExtensionChannel? extension = null, PolicyController? policy = null, ExamController? exam = null, Video.ILiveVideoEncoder? liveVideo = null)
+    /// <param name="liveVideo">
+    /// Live video's encoder (W35-S12), made with the session as the sink its frames go to; none when not given, and live video is not
+    /// answered.
+    /// </param>
+    public AgentSession(RelayConnection connection, Guid tenant, IIndicatorSurface indicator, Func<IFrameSink, CaptureService> capture, Action<string> log, ThemeCache? theme = null, ChatController? chat = null, EvasionScanner? scanner = null, IAppInventory? inventory = null, TimeProvider? time = null, ExtensionChannel? extension = null, PolicyController? policy = null, ExamController? exam = null, Func<IFrameSink, Video.ILiveVideoEncoder>? liveVideo = null)
     {
         _exam = exam;
         if (exam is not null)
@@ -107,7 +110,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
         _capture = capture(this);
         _chat = chat;
         _effects = new MembershipEffects(indicator, _capture, admission => Content(theme, admission), chat is null ? null : chat.Clear, policy);
-        _video = liveVideo is null ? null : new Video.LiveVideoController(liveVideo, time ?? TimeProvider.System, LiveVideoFailed, (membership, on) => _effects.ShowLiveVideo(membership, on));
+        _video = liveVideo is null ? null : new Video.LiveVideoController(liveVideo(this), time ?? TimeProvider.System, LiveVideoFailed, (membership, on) => _effects.ShowLiveVideo(membership, on));
         if (policy is not null)
         {
             policy.Closed += ReportClosed;
@@ -248,9 +251,17 @@ public sealed class AgentSession : IFrameSink, IDisposable
             case "LiveVideoStartDirective":
                 if (_video is not null && Id(message.Body, "membershipId") is { } watched && Text(message.Body, "spanId") is { } span)
                 {
+                    // A study room captures its study windows only (ADR-0020), and live video is the whole display: refused here too, whatever
+                    // a server asks, so this computer never widens what a study room takes.
+                    if (_effects.Admitted is { Scope: CaptureScope.StudyWindows } admitted && admitted.Membership == watched)
+                    {
+                        LiveVideoFailed(span, StudyRoomRefusal);
+                        break;
+                    }
+
                     _video.Start(
                         new Video.LiveVideoSpan(watched, span, Number(message.Body, "maxWidth"), Number(message.Body, "maxFps"), Number(message.Body, "maxBitsPerSecond")),
-                        _effects.Held is { IsActive: true } held && !(_releasing is Guid releasing && releasing == held.Id) ? held.Id : null);
+                        _effects.Held is { IsActive: true } held && !(_releasing is Guid releasing && releasing == held.Id) ? held : null);
                 }
 
                 break;
@@ -704,6 +715,9 @@ public sealed class AgentSession : IFrameSink, IDisposable
         _ = _video?.StopAll();
         _exam?.ConnectionLost();
     }
+
+    /// <summary>What the relay is told when live video is asked of a study room.</summary>
+    public const string StudyRoomRefusal = "live video is not taken in a study room, which captures its study windows only";
 
     private static int Number(JsonElement body, string name) =>
         body.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int number) ? number : 0;

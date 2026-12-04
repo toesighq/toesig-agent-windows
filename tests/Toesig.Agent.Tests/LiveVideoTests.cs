@@ -32,13 +32,19 @@ internal static class LiveVideoTests
         var failures = new List<(string Span, string Detail)>();
         using var video = new LiveVideoController(encoder, clock, (span, detail) => failures.Add((span, detail)), (_, _) => null);
 
+        var held = new HeldMembership(_membership);
         video.Start(new LiveVideoSpan(_membership, "span-1", 1920, 10, 2_000_000), null);
         h.Expect(!encoder.IsOn && failures.SingleOrDefault() is ("span-1", var why) && why.Contains("no such membership", StringComparison.Ordinal), "with no membership held, nothing is encoded, and the relay is told why");
-        video.Start(new LiveVideoSpan(_membership, "span-1", 1920, 10, 2_000_000), Guid.NewGuid());
+        video.Start(new LiveVideoSpan(_membership, "span-1", 1920, 10, 2_000_000), new HeldMembership(Guid.NewGuid()));
         h.Expect(!encoder.IsOn && failures.Count == 2, "nor under another membership than the one it names");
+        var released = new HeldMembership(_membership);
+        released.Release();
+        video.Start(new LiveVideoSpan(_membership, "span-1", 1920, 10, 2_000_000), released);
+        h.Expect(!encoder.IsOn && failures.Count == 3, "nor under the membership it names once that is released");
 
-        video.Start(new LiveVideoSpan(_membership, "span-2", 7680, 60, 8_000_000), _membership);
+        video.Start(new LiveVideoSpan(_membership, "span-2", 7680, 60, 8_000_000), held);
         h.Expect(encoder.IsOn && encoder.Asked == (LiveVideoController.WidestPixels, LiveVideoController.MostFramesPerSecond, LiveVideoController.MostBitsPerSecond), "under the membership held it starts, at most 3,840 pixels wide, 15 frames and 2,000,000 bits a second whatever the relay asked");
+        h.Expect(ReferenceEquals(encoder.Membership, held), "and its frames are made under that membership, so none is made once it is released");
         video.Keyframe("span-2");
         video.Keyframe("span-other");
         h.Expect(encoder.Keyframes == 1, "a keyframe asked for the span running is sent; one for another span is not");
@@ -47,34 +53,50 @@ internal static class LiveVideoTests
         video.Stop("span-2");
         h.Expect(!encoder.IsOn && video.Running is null, "the proctor's stop stops it");
 
-        video.Start(new LiveVideoSpan(_membership, "span-3", 1920, 10, 2_000_000), _membership);
+        video.Start(new LiveVideoSpan(_membership, "span-3", 1920, 10, 2_000_000), held);
         clock.Advance(LiveVideoController.Limit - TimeSpan.FromSeconds(1));
         h.Expect(encoder.IsOn, "it runs until its limit");
         clock.Advance(TimeSpan.FromSeconds(1));
         h.Expect(Eventually.Reaches(() => encoder.IsOn ? 0 : 1, 1) && video.Running is null, "and at ten and a half minutes it stops itself");
         h.Expect(Eventually.Reaches(() => failures.Count(f => f == ("span-3", LiveVideoController.PastLimit)), 1), "and says so to the relay, as the Mac does");
 
-        video.Start(new LiveVideoSpan(_membership, "span-4", 1920, 10, 2_000_000), _membership);
+        video.Start(new LiveVideoSpan(_membership, "span-4", 1920, 10, 2_000_000), held);
         h.Expect(video.StopAll() is null && !encoder.IsOn, "a release, or a lost connection, stops it at once");
         clock.Advance(LiveVideoController.Limit * 2);
         h.Expect(!encoder.IsOn && encoder.Opens == 3, "and nothing starts it again: it is never resumed");
-        video.Start(new LiveVideoSpan(_membership, "span-4", 1920, 10, 2_000_000), _membership);
+        video.Start(new LiveVideoSpan(_membership, "span-4", 1920, 10, 2_000_000), held);
         h.Expect(!encoder.IsOn && failures[^1] is ("span-4", var ended) && ended.Contains("never resumed", StringComparison.Ordinal), "not even by the relay sending the same span's start again");
 
         encoder.Refuses = true;
-        video.Start(new LiveVideoSpan(_membership, "span-5", 1920, 10, 2_000_000), _membership);
+        video.Start(new LiveVideoSpan(_membership, "span-5", 1920, 10, 2_000_000), held);
         h.Expect(failures[^1] is ("span-5", var refused) && refused.Contains("refuses", StringComparison.Ordinal) && video.Running is null, "an encoder that will not start: the relay is told, with why");
 
         var lines = 0;
-        var none = new LiveVideoController(new NoLiveVideoEncoder(), clock, (span, detail) => failures.Add((span, detail)), (_, _) =>
+        var none = new LiveVideoController(new MadeUpEncoder { UnavailableBecause = "this computer has no hardware H.264 encoder" }, clock, (span, detail) => failures.Add((span, detail)), (_, _) =>
         {
             lines++;
             return null;
         });
-        none.Start(new LiveVideoSpan(_membership, "span-6", 1920, 10, 2_000_000), _membership);
-        h.Expect(failures[^1] is ("span-6", var notBuilt) && notBuilt.Contains("not built", StringComparison.Ordinal), "this Windows build, with no encoder yet, says so to the relay");
+        none.Start(new LiveVideoSpan(_membership, "span-6", 1920, 10, 2_000_000), held);
+        h.Expect(failures[^1] == ("span-6", "this computer has no hardware H.264 encoder"), "a computer with no encoder that starts says so to the relay, in the words its check at the start found");
         h.Expect(lines == 0, "without changing the indicator: no line flashes on for a span that cannot start");
         none.Dispose();
+
+        var broken = new MadeUpEncoder();
+        var brokenLines = new List<bool>();
+        using (var failing = new LiveVideoController(broken, clock, (span, detail) => failures.Add((span, detail)), (_, on) =>
+        {
+            brokenLines.Add(on);
+            return null;
+        }))
+        {
+            failing.Start(new LiveVideoSpan(_membership, "span-7", 1920, 10, 2_000_000), held);
+            broken.Fail("the screen could not be captured (ComFailedException)");
+            h.Expect(Eventually.Reaches(() => failures.Count(f => f.Span == "span-7"), 1) && failures[^1] == ("span-7", "the screen could not be captured (ComFailedException)"), "an encoder that stops working mid-span is said to the relay in its own words, as the Mac's source failure is");
+            h.Expect(!broken.IsOn && failing.Running is null && brokenLines.SequenceEqual([true, false]), "and it is stopped, and the line comes off only after");
+            broken.Fail("again");
+            h.Expect(failures.Count(f => f.Span == "span-7") == 1, "a failure for a span no longer running changes nothing and is not said");
+        }
 
         var said = new List<string>();
         string? refuseLine = null;
@@ -85,18 +107,18 @@ internal static class LiveVideoTests
             return on ? refuseLine : null;
         }))
         {
-            lined.Start(new LiveVideoSpan(_membership, "span-8", 1920, 10, 2_000_000), _membership);
+            lined.Start(new LiveVideoSpan(_membership, "span-8", 1920, 10, 2_000_000), held);
             h.Expect(said.SequenceEqual(["line on", "open"]), "the indicator's line goes on before the encoder starts");
             lined.Stop("span-8");
             h.Expect(said.SequenceEqual(["line on", "open", "close", "line off"]), "and comes off only after it has stopped");
             said.Clear();
             refuseLine = "the indicator on the screen does not name this room";
-            lined.Start(new LiveVideoSpan(_membership, "span-9", 1920, 10, 2_000_000), _membership);
+            lined.Start(new LiveVideoSpan(_membership, "span-9", 1920, 10, 2_000_000), held);
             h.Expect(said.SequenceEqual(["line on", "line off"]) && !lineEncoder.IsOn && failures[^1] is ("span-9", var noLine) && noLine.Contains("indicator", StringComparison.Ordinal), "an indicator that cannot say so: nothing is encoded, whatever it did is taken back, and the relay is told why");
             said.Clear();
             refuseLine = null;
             lineEncoder.Refuses = true;
-            lined.Start(new LiveVideoSpan(_membership, "span-10", 1920, 10, 2_000_000), _membership);
+            lined.Start(new LiveVideoSpan(_membership, "span-10", 1920, 10, 2_000_000), held);
             h.Expect(said.SequenceEqual(["line on", "line off"]), "an encoder that will not start takes the line back off");
         }
 
@@ -112,20 +134,20 @@ internal static class LiveVideoTests
         }))
         {
             faulty.OpenThrows = true;
-            shaky.Start(new LiveVideoSpan(_membership, "span-11", 1920, 10, 2_000_000), _membership);
+            shaky.Start(new LiveVideoSpan(_membership, "span-11", 1920, 10, 2_000_000), held);
             h.Expect(failures[^1] is ("span-11", var threw) && threw == "the encoder failed to start: InvalidOperationException" && faults[^1] == "line off" && shaky.Running is null, "an encoder that throws as it starts: said by its kind, never its message, and the line comes back off");
             faulty.OpenThrows = false;
             lineThrows = true;
-            shaky.Start(new LiveVideoSpan(_membership, "span-12", 1920, 10, 2_000_000), _membership);
+            shaky.Start(new LiveVideoSpan(_membership, "span-12", 1920, 10, 2_000_000), held);
             h.Expect(!faulty.IsOn && failures[^1] is ("span-12", var noLine) && noLine == "the indicator could not be changed: InvalidOperationException", "an indicator that throws: nothing encoded, said by its kind");
             lineThrows = false;
-            shaky.Start(new LiveVideoSpan(_membership, "span-13", 1920, 10, 2_000_000), _membership);
+            shaky.Start(new LiveVideoSpan(_membership, "span-13", 1920, 10, 2_000_000), held);
             faulty.CloseThrows = true;
             faults.Clear();
             h.Expect(shaky.StopAll() is { } stuck && stuck.Contains("did not stop", StringComparison.Ordinal) && !faults.Contains("line off"), "an encoder that throws and stays on as it stops: said not stopped, and the line stays on");
             faulty.CloseThrows = false;
             h.Expect(shaky.StopAll() is null && !faulty.IsOn && faults[^1] == "line off" && shaky.Running is null, "and a stop that works later stops it, and only then takes the line off");
-            shaky.Start(new LiveVideoSpan(_membership, "span-14", 1920, 10, 2_000_000), _membership);
+            shaky.Start(new LiveVideoSpan(_membership, "span-14", 1920, 10, 2_000_000), held);
             faulty.CloseThrows = true;
             int before = failures.Count;
             clock.Advance(LiveVideoController.Limit);
@@ -137,7 +159,7 @@ internal static class LiveVideoTests
             clock.Advance(LiveVideoController.RetryStop);
             h.Expect(Eventually.Reaches(() => failures.Count - before, 2) && failures[^1] == ("span-14", LiveVideoController.PastLimit) && !faulty.IsOn && shaky.Running is null && faults[^1] == "line off", "tried again shortly, it stops, the relay is told it ended, and only then the line comes off");
 
-            shaky.Start(new LiveVideoSpan(_membership, "span-15", 1920, 10, 2_000_000), _membership);
+            shaky.Start(new LiveVideoSpan(_membership, "span-15", 1920, 10, 2_000_000), held);
             faulty.IsOnThrows = true;
             faults.Clear();
             h.Expect(shaky.StopAll() is { } unsure && unsure.Contains("did not stop", StringComparison.Ordinal) && !faults.Contains("line off"), "an encoder that cannot say whether it stopped is taken as still on: the line stays");
@@ -145,7 +167,9 @@ internal static class LiveVideoTests
         }
 
         string hello = System.Text.Encoding.UTF8.GetString(AgentHello.Build(Guid.NewGuid(), Guid.NewGuid(), "0.1.0", "DEVELOPER", "granted", null));
-        h.Expect(!hello.Contains("capabilities", StringComparison.Ordinal) && !hello.Contains("liveVideo", StringComparison.Ordinal), "the hello offers no live video, as this build's encoder does not work yet (W35-S12-AC1)");
+        h.Expect(!hello.Contains("capabilities", StringComparison.Ordinal) && !hello.Contains("liveVideo", StringComparison.Ordinal), "a hello from a computer whose encoder did not start offers no live video (W35-S12-AC1)");
+        byte[] offering = AgentHello.Build(Guid.NewGuid(), Guid.NewGuid(), "0.1.0", "DEVELOPER", "granted", null, "unknown", liveVideo: true);
+        h.Expect(System.Text.Encoding.UTF8.GetString(offering).Contains("\"capabilities\":[\"liveVideo\"]", StringComparison.Ordinal) && AgentHello.Problem(offering) is null, "and one whose encoder started offers it, as the Mac's does, in a hello that meets the schema copy");
         h.Expect(ExamWire.Problem(LiveVideoController.Failed(Guid.NewGuid(), Guid.NewGuid(), "aabbccdd-0011-4223-8445-566778899aab", new string('x', 300)), "LiveVideoFailed") is null, "and what it tells the relay meets the schema copy, its detail held to its length");
 #if TOESIG_DEVELOPMENT
         string folder = Path.Combine(Path.GetTempPath(), "toesig-video-" + Guid.NewGuid().ToString("N"));
@@ -179,7 +203,7 @@ internal static class LiveVideoTests
         var indicator = new LineIndicator();
         var encoder = new MadeUpEncoder();
         DisplayInfo[] displays = [new(0, "display", 1920, 1080, true)];
-        using var session = new AgentSession(connection, where.Tenant, indicator, sink => new CaptureService(new NoSource(), () => displays, sink, where.Tenant, () => connection.Device ?? Guid.Empty, TimeProvider.System, TimeSpan.FromHours(1)), _ => { }, liveVideo: encoder);
+        using var session = new AgentSession(connection, where.Tenant, indicator, sink => new CaptureService(new NoSource(), () => displays, sink, where.Tenant, () => connection.Device ?? Guid.Empty, TimeProvider.System, TimeSpan.FromHours(1)), _ => { }, liveVideo: _ => encoder);
         using var stop = new CancellationTokenSource();
         Task<RelayResult> running = connection.RunAsync(stop.Token);
         h.Expect(Until(relay, "admitAck") is not null, "admitted, with the indicator shown and capture started");
@@ -228,6 +252,16 @@ internal static class LiveVideoTests
         relay.Send(Start(_second, Third));
         string? notResumed = Until(relay, "liveVideoFailed");
         h.Expect(notResumed is not null && notResumed.Contains("never resumed", StringComparison.Ordinal) && encoder.Opens == opens && !encoder.IsOn, "and the span the lost connection ended is never resumed, even when the relay starts it again");
+
+        relay.Send($$"""{"type":"release","membershipId":"{{_second:D}}","releasedAt":"2026-12-03T05:40:00.000Z","reason":"proctor","effects":["CAPTURE_STOP","INDICATOR_CLEAR"]}""");
+        h.Expect(Until(relay, "releaseAck") is not null, "released from that room");
+        Guid study = Guid.Parse("eeff0011-2233-4445-8667-78899aabbccd");
+        relay.Send(Admit(study).Replace("FULL_DESKTOP", "STUDY_WINDOWS", StringComparison.Ordinal));
+        string? studyAdmitted = Until(relay, "admitAck");
+        h.Expect(studyAdmitted is not null && Field(studyAdmitted, "membershipId") == study.ToString("D"), "and admitted to a study room, which captures its study windows only");
+        relay.Send(Start(study, "ddeeff00-0011-4223-8445-566778899aab"));
+        string? studyRefused = Until(relay, "liveVideoFailed");
+        h.Expect(studyRefused is not null && Field(studyRefused, "detail") == AgentSession.StudyRoomRefusal && encoder.Opens == opens && !encoder.IsOn, "live video asked of a study room is refused on this computer, whatever the server asks: the whole display is never taken there (ADR-0020)");
         again.Cancel();
         h.Expect(running.Wait(TimeSpan.FromSeconds(10)), "and the connection ends when the agent stops");
     }
@@ -316,9 +350,15 @@ internal static class LiveVideoTests
 
         public bool IsOnThrows { get; set; }
 
-        public string? Unavailable => null;
+        public string? UnavailableBecause { get; init; }
 
-        public string? Open(int maxWidth, int maxFps, int maxBitsPerSecond)
+        public string? Unavailable => UnavailableBecause;
+
+        public HeldMembership? Membership { get; private set; }
+
+        private Action<string>? _failed;
+
+        public string? Open(HeldMembership membership, int maxWidth, int maxFps, int maxBitsPerSecond, Action<string> failed)
         {
             if (Refuses)
             {
@@ -333,8 +373,17 @@ internal static class LiveVideoTests
             Opens++;
             Said?.Add("open");
             Asked = (maxWidth, maxFps, maxBitsPerSecond);
+            Membership = membership;
+            _failed = failed;
             IsOn = true;
             return null;
+        }
+
+        // As the encoder's own threads say it: from the thread pool.
+        public void Fail(string detail)
+        {
+            Action<string>? failed = _failed;
+            _ = ThreadPool.QueueUserWorkItem(_ => failed?.Invoke(detail));
         }
 
         public void Close()

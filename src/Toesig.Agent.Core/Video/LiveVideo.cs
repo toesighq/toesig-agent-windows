@@ -1,9 +1,10 @@
 using System.Text.Json;
+using Toesig.Agent.Core.Capture;
 using Toesig.Agent.Core.Connection;
 
 namespace Toesig.Agent.Core.Video;
 
-/// <summary>The hardware encoder that sends the main display as H.264 (W35-S12-AC1); on Windows, the live half not built yet.</summary>
+/// <summary>The hardware encoder that sends the main display as H.264 (W35-S12-AC1, ADR-0089): WindowsLiveVideo, or a stand-in in the tests.</summary>
 public interface ILiveVideoEncoder
 {
     bool IsOn { get; }
@@ -11,8 +12,11 @@ public interface ILiveVideoEncoder
     /// <summary>Why this computer cannot encode live video at all, asked before the indicator is changed; null when it can try.</summary>
     string? Unavailable { get; }
 
-    /// <summary>Starts encoding the main display within the limits given: null when it runs, else why not.</summary>
-    string? Open(int maxWidth, int maxFps, int maxBitsPerSecond);
+    /// <summary>
+    /// Starts encoding the main display within the limits given, its frames under <paramref name="membership"/> (none once it is
+    /// released): null when it runs, else why not. <paramref name="failed"/> is told, once, from any thread, if it stops working.
+    /// </summary>
+    string? Open(HeldMembership membership, int maxWidth, int maxFps, int maxBitsPerSecond, Action<string> failed);
 
     /// <summary>Stops it; safe from any thread and when it is already stopped.</summary>
     void Close();
@@ -31,7 +35,8 @@ public sealed record LiveVideoSpan(Guid Membership, string Span, int MaxWidth, i
 /// and a half minutes, which it says to the relay as the Mac does. A start it cannot make is said to the relay as liveVideoFailed with
 /// why; nothing is recorded on the computer. Its state is guarded, so a release or a lost connection stops it at once from any thread,
 /// and nothing the encoder or the indicator throws escapes a stop. The indicator says so while it runs: its line is put on before the
-/// encoder starts (a span it cannot be put on for never starts) and taken off only once the encoder has stopped.
+/// encoder starts (a span it cannot be put on for never starts) and taken off only once the encoder has stopped. An encoder that stops
+/// working mid-span is stopped and said to the relay as liveVideoFailed, as the Mac's source failure is.
 /// </summary>
 public sealed class LiveVideoController(ILiveVideoEncoder encoder, TimeProvider time, Action<string, string> failed, Func<Guid, bool, string?> indicate) : IDisposable
 {
@@ -72,19 +77,19 @@ public sealed class LiveVideoController(ILiveVideoEncoder encoder, TimeProvider 
     }
 
     /// <summary>A span the relay started, under <paramref name="held"/>, the membership this computer holds now (none when not given).</summary>
-    public void Start(LiveVideoSpan span, Guid? held)
+    public void Start(LiveVideoSpan span, HeldMembership? held)
     {
         ArgumentNullException.ThrowIfNull(span);
         string? why;
         lock (_gate)
         {
-            why = held != span.Membership ? "this computer holds no such membership"
+            why = held is not { IsActive: true } || held.Id != span.Membership ? "this computer holds no such membership"
                 : _ended.Contains(span.Span) ? "this span was ended by a release or a lost connection and is never resumed"
                 : encoder.Unavailable;
             if (why is null)
             {
                 why = StopHolding();
-                why ??= Open(span);
+                why ??= Open(span, held!);
             }
         }
 
@@ -144,7 +149,7 @@ public sealed class LiveVideoController(ILiveVideoEncoder encoder, TimeProvider 
 
     public void Dispose() => _ = StopAll();
 
-    private string? Open(LiveVideoSpan span)
+    private string? Open(LiveVideoSpan span, HeldMembership held)
     {
         int width = Math.Clamp(span.MaxWidth, 1, WidestPixels), fps = Math.Clamp(span.MaxFps, 1, MostFramesPerSecond);
         string? why = Indicate(span.Membership, true);
@@ -156,7 +161,7 @@ public sealed class LiveVideoController(ILiveVideoEncoder encoder, TimeProvider 
 
         try
         {
-            why = encoder.Open(width, fps, Math.Clamp(span.MaxBitsPerSecond, 1, MostBitsPerSecond));
+            why = encoder.Open(held, width, fps, Math.Clamp(span.MaxBitsPerSecond, 1, MostBitsPerSecond), detail => SourceFailed(span, detail));
         }
 #pragma warning disable CA1031 // An encoder that throws is one that did not start: said to the relay by its kind, never its message.
         catch (Exception problem)
@@ -181,6 +186,23 @@ public sealed class LiveVideoController(ILiveVideoEncoder encoder, TimeProvider 
         }
 
         return why;
+    }
+
+    // The encoder stopped working, on whatever thread it was: the span is stopped, if it is still the one running, and the relay told why
+    // in the encoder's words, as the Mac tells it.
+    private void SourceFailed(LiveVideoSpan span, string detail)
+    {
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_running, span))
+            {
+                return;
+            }
+
+            _ = StopHolding();
+        }
+
+        Quietly(() => failed(span.Span, detail));
     }
 
     /// <summary>How soon a span that would not stop at its limit is tried again.</summary>
@@ -306,24 +328,4 @@ public sealed class LiveVideoController(ILiveVideoEncoder encoder, TimeProvider 
     // Held to its length without parting a surrogate pair, which the writer would refuse.
     private static string Cut(string text, int length) =>
         text.Length <= length ? text : text[..(char.IsHighSurrogate(text[length - 1]) ? length - 1 : length)];
-}
-
-/// <summary>What this Windows agent build has for live video: no encoder yet (the live half of W35-S12), which says so when asked to start.</summary>
-public sealed class NoLiveVideoEncoder : ILiveVideoEncoder
-{
-    public const string NotBuilt = "live video's hardware encoder is not built into this Windows agent yet";
-
-    public bool IsOn => false;
-
-    public string? Unavailable => NotBuilt;
-
-    public string? Open(int maxWidth, int maxFps, int maxBitsPerSecond) => NotBuilt;
-
-    public void Close()
-    {
-    }
-
-    public void Keyframe()
-    {
-    }
 }

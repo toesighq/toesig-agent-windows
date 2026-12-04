@@ -26,6 +26,81 @@ internal static class LiveVideoSendingTests
         Sending(h);
         Ceiling(h);
         Pumping(h);
+        Composed(h);
+    }
+
+    private static void Composed(Harness h)
+    {
+        h.Section("live video on this computer: the screen's frames encoded at the span's rate, sent under its membership, nothing after a close (W35-S12-AC1, AC2)");
+
+        var clock = new TestClock();
+        var screen = new MadeUpScreen();
+        var sink = new MadeUpSink();
+        var opened = new List<(MadeUpEncoding Encoding, Action<byte[], long> Pictures, Action<string> Failed, int Fps, int Ceiling)>();
+        LiveVideoEncoders open = (width, height, fps, ceiling, pictures, failed) =>
+        {
+            var encoding = new MadeUpEncoding(width, height);
+            opened.Add((encoding, pictures, failed, fps, ceiling));
+            return (encoding, null);
+        };
+        Guid? device = null;
+        var held = new HeldMembership(Guid.NewGuid());
+        var failures = new List<string>();
+        var video = new ScreenLiveVideo(screen, open, sink, _tenant, () => device, clock, null);
+        h.Expect(video.Open(held, 3840, 15, 2_000_000, failures.Add) == "this computer is not enrolled" && opened.Count == 0 && !video.IsOn, "a computer not yet enrolled starts nothing");
+        device = _device;
+        var off = new ScreenLiveVideo(screen, open, sink, _tenant, () => device, clock, "this computer has no hardware H.264 encoder");
+        h.Expect(off.Unavailable == "this computer has no hardware H.264 encoder" && off.Open(held, 3840, 15, 2_000_000, failures.Add) == off.Unavailable && opened.Count == 0, "one whose check at the start found no encoder says so, and opens none");
+
+        h.Expect(video.Open(held, 3840, 15, 2_000_000, failures.Add) is null && video.IsOn && opened.Count == 1 && opened[0].Fps == 15 && opened[0].Ceiling == 2_000_000, "it starts an encoder at the span's frame rate and ceiling");
+        screen.Give(new Nv12Frame(640, 360));
+        clock.Advance(TimeSpan.Zero);
+        h.Expect(opened[0].Encoding.Frames.Count == 1, "its first turn takes the screen's frame to the encoder at once");
+        TimeSpan period = TimeSpan.FromTicks(TimeSpan.TicksPerSecond / 15);
+        screen.Give(new Nv12Frame(640, 360));
+        clock.Advance(period - TimeSpan.FromTicks(1));
+        h.Expect(opened[0].Encoding.Frames.Count == 1, "the next waits a fifteenth of a second");
+        clock.Advance(TimeSpan.FromTicks(1));
+        h.Expect(opened[0].Encoding.Frames.Count == 2, "and comes then: never faster than the span's frame rate");
+
+        List<(bool Keyframe, byte[] Bytes)> pictures = Pictures();
+        opened[0].Pictures(pictures[0].Bytes, 0);
+        opened[0].Pictures(pictures[1].Bytes, 0);
+        h.Expect(sink.Frames.Count == 2 && sink.Frames.All(f => f[73] == ProtocolSchema.Embedded.StreamKinds["video"] && f.AsSpan(52, 16).SequenceEqual(held.Id.ToByteArray(bigEndian: true))), "the encoder's pictures are sent as live video under the membership the span was started for");
+        h.Expect(BinaryPrimitives.ReadInt64BigEndian(sink.Frames[0].AsSpan(12)) == clock.GetUtcNow().ToUnixTimeMilliseconds(), "each stamped with the moment it was made");
+
+        video.Keyframe();
+        screen.Give(new Nv12Frame(640, 360));
+        clock.Advance(period);
+        h.Expect(opened[0].Encoding.Frames[^1].Keyframe, "a keyframe the relay asks for is the next frame's");
+
+        video.Close();
+        h.Expect(!video.IsOn && opened[0].Encoding.Disposed, "closed, its encoder is closed");
+        opened[0].Pictures(pictures[2].Bytes, 0);
+        h.Expect(sink.Frames.Count == 2, "and a picture the encoder still hands over after the close is never sent");
+        int encoded = opened[0].Encoding.Frames.Count;
+        screen.Give(new Nv12Frame(640, 360));
+        clock.Advance(TimeSpan.FromSeconds(2));
+        h.Expect(opened[0].Encoding.Frames.Count == encoded && opened.Count == 1, "nor is the screen taken again");
+
+        h.Expect(video.Open(held, 3840, 15, 2_000_000, failures.Add) is null && opened.Count == 2, "started again, it has a new encoder");
+        h.Expect(video.Open(held, 3840, 15, 2_000_000, failures.Add) is null && opened.Count == 3 && opened[1].Encoding.Disposed, "and a start while one runs closes the one before");
+        opened[2].Failed("the encoder failed (0x80004005)");
+        opened[2].Failed("and again");
+        h.Expect(failures.SequenceEqual(["the encoder failed (0x80004005)"]), "a failure is said once, however often it is reported");
+        video.Close();
+        h.Expect(video.Open(held, 3840, 15, 2_000_000, failures.Add) is null, "started again after a failure");
+        for (int i = 0; i < LiveVideoPump.MostFailures; i++)
+        {
+            screen.Fail();
+            clock.Advance(i == 0 ? TimeSpan.Zero : period);
+        }
+
+        h.Expect(failures.Count == 2 && failures[1].Contains("could not be captured", StringComparison.Ordinal), "and a screen that cannot be taken three times running is said as its failure");
+        held.Release();
+        opened[^1].Pictures(pictures[0].Bytes, 0);
+        h.Expect(sink.Frames.Count == 2, "once the membership is released, no frame is made under it");
+        video.Close();
     }
 
     private static void Sending(Harness h)
@@ -242,6 +317,23 @@ internal static class LiveVideoSendingTests
     }
 
     private static byte[] Stream(params byte[][] units) => [.. units.SelectMany(unit => new byte[] { 0, 0, 0, 1 }.Concat(unit))];
+
+    private sealed class MadeUpSink : IFrameSink
+    {
+        public List<byte[]> Frames { get; } = [];
+
+        public Task<bool> SendFrameAsync(byte[] frame)
+        {
+            Frames.Add(frame);
+            return Task.FromResult(true);
+        }
+
+        public Task<bool> SendMessageAsync(byte[] message) => Task.FromResult(true);
+
+        public void Report(string line)
+        {
+        }
+    }
 
     private sealed class MadeUpScreen : ILiveVideoScreen
     {

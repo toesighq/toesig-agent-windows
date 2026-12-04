@@ -193,6 +193,12 @@ public sealed class RelayConnection
     /// <summary>The agent's own signature status from its check at start (W35-S13-AC3), said in every hello; unknown when not set.</summary>
     public string SignatureStatus { get; set; } = "unknown";
 
+    /// <summary>
+    /// Whether the hello offers live video: only once an encoder has started on this computer (W35-S12-AC1, ADR-0089 decision 7), so a
+    /// proctor is never offered the toggle for a computer that cannot send it.
+    /// </summary>
+    public bool LiveVideo { get; set; }
+
     /// <summary>Whether capture is interrupted (W35-S5-AC8), asked at each beat: the beat then says <c>locked</c> instead of <c>active</c>.</summary>
     public Func<bool>? Locked { get; set; }
 
@@ -524,7 +530,7 @@ public sealed class RelayConnection
                 break;
             case AcceptedMessage { Schema: "ServerHello" } greeting:
                 // The screen permission as the agent's hook reports it (ADR-0082 decision 7), unknown without one, and the membership held.
-                byte[] hello = AgentHello.Build(_where.Tenant, device, _agentVersion, Tier, Permission(), Held(), SignatureStatus);
+                byte[] hello = AgentHello.Build(_where.Tenant, device, _agentVersion, Tier, Permission(), Held(), SignatureStatus, LiveVideo);
                 if (AgentHello.Problem(hello) is { } problem)
                 {
                     Say($"the agent's own hello does not meet the schema ({problem}), so it was not sent");

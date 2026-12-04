@@ -17,6 +17,8 @@ using Toesig.Agent.Core.Setup;
 using Toesig.Agent.Core.Surfaces;
 using Toesig.Agent.Core.Theme;
 using Toesig.Agent.Core.Transport;
+using Toesig.Agent.Core.Video;
+using Toesig.Agent.Core.Video.Windows;
 using Toesig.Agent.Surfaces;
 
 // The agent (ADR-0072): one per user session, held by its session-local lock. Another agent already holding it, or something that is
@@ -156,6 +158,10 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
     public ManualResetEventSlim UpdateReady { get; } = new();
     private PolicyController? _policy;
 
+    // Windows' hardware H.264 encoder at the size and limits live video asks for (ADR-0089 decision 3).
+    private static (ILiveVideoEncoding? Encoder, string? Why) OpenEncoder(int width, int height, int fps, int ceiling, Action<byte[], long> pictures, Action<string> failed) =>
+        (MediaFoundationH264.Open(width, height, fps, ceiling, pictures, failed, out string? why), why);
+
     public void Attach(RelayConnection connection)
     {
         _ui = new InterfaceThread();
@@ -187,6 +193,12 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         _policy = new PolicyController(frame => pipe.SendAsync(frame, extensions.Speaks), new WindowsAppCloser(), TimeProvider.System, log, theme.Read);
         PolicyController policy = _policy;
         DesktopDuplicationSource source = _source;
+
+        // Live video (W35-S12, ADR-0089): offered in the hello only once a hardware H.264 encoder has started on this computer, asked
+        // now at a small size with no picture given to it; its frames come from the stills' own duplication of the main display.
+        string? noVideo = MediaFoundationH264.Check();
+        log(noVideo is null ? "live video: a hardware H.264 encoder starts on this computer" : $"live video is not offered: {noVideo}");
+        connection.LiveVideo = noVideo is null;
         _session = new AgentSession(
             connection,
             connection.Tenant,
@@ -201,7 +213,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             extensions,
             policy,
             Exam(theme),
-            new Toesig.Agent.Core.Video.NoLiveVideoEncoder());
+            sink => new ScreenLiveVideo(source, OpenEncoder, sink, connection.Tenant, () => connection.Device, TimeProvider.System, noVideo));
         OpenExtensionChannel(extensions, _session, policy);
         StartUpdates(connection, _session);
 
