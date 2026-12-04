@@ -5,23 +5,292 @@ using System.Text.Json.Nodes;
 using Toesig.Agent.Core.Capture;
 using Toesig.Agent.Core.Membership;
 using Toesig.Agent.Core.Protocol;
+using Toesig.Agent.Core.Video;
 
 namespace Toesig.Agent.Tests;
 
 /// <summary>
 /// @ac(W35-S12-AC1) What live video sends, as the relay checks it (ADR-0070, as the macOS agent's): its payload rules read from the schema
-/// copy's frame description, which the protocol package exports from the constants of the relay's own check, and each picture in the
-/// envelope as live video, under its larger limit. No display is captured here.
+/// copy's frame description, which the protocol package exports from the constants of the relay's own check; each picture in the envelope
+/// as live video, under its larger limit; an encoder's pictures packed as the relay reads them, the parameter sets only in a keyframe's
+/// description; and the agent's own copy of the relay's check refusing each break the relay refuses, for the reason it refuses it (ADR-0089
+/// decision 5). The pictures are a hardware encoder's, made from drawn frames (Fixtures/LiveVideo); no display is captured here.
 /// </summary>
 internal static class LiveVideoEncodingTests
 {
     private static readonly Guid _tenant = Guid.Parse("6f1c2d3e-4a5b-4c6d-8e7f-001122334455");
     private static readonly Guid _device = Guid.Parse("0a1b2c3d-4e5f-4a6b-9c7d-8e9fa0b1c2d3");
 
+    private static readonly string _fixtures = Path.Combine(Repository.Root(), "tests", "Toesig.Agent.Tests", "Fixtures", "LiveVideo");
+
     public static void Run(Harness h)
     {
         Rules(h);
         Envelope(h);
+        Packed(h);
+        Packer(h);
+        Check(h);
+    }
+
+    private static void Packed(Harness h)
+    {
+        h.Section("a hardware encoder's pictures are packed as the relay reads them (W35-S12-AC1)");
+
+        VideoRules rules = ProtocolSchema.Embedded.Video;
+        List<(bool Keyframe, byte[] Bytes)> pictures = Pictures("encoder-640x360.txt");
+        var packer = new VideoPacker(rules);
+        List<PackedPicture> packed = [.. pictures.Select(p => packer.Pack(p.Bytes))];
+        h.Expect(pictures.Count == 8 && packed.All(p => p.Payload is not null && p.Problem is null), "all eight are packed, none refused");
+        h.Expect(packed.Select(p => p.IsKeyframe).SequenceEqual(pictures.Select(p => p.Keyframe)), "each is a keyframe exactly when the encoder made it one: the first, and the sixth it was asked for");
+        h.Expect(packed.All(p => VideoPayloadCheck.Problem(p.Payload, p.IsKeyframe, rules) is null), "and every payload passes the agent's copy of the relay's check");
+        h.Expect(packed.All(p => (p.Payload![1] == 1) == p.IsKeyframe), "a keyframe carries its description and no other picture does, as the Mac sends them");
+        h.Expect(packed.All(p => UnitTypes(p.Payload!).All(t => t is not (7 or 8))), "the parameter sets travel only in the description, never among the units");
+        h.Expect(packed.Zip(pictures).All(pair => UnitTypes(pair.First.Payload!).SequenceEqual(AnnexB.Units(pair.Second.Bytes).Select(u => pair.Second.Bytes[u.Offset] & 0x1F).Where(t => t is not (7 or 8)))), "every other unit is kept, in the encoder's order");
+        byte[] first = packed[0].Payload!;
+        h.Expect(first[4] == 1 && first[5] == 100 && first[7] == 51 && first[8] == 0xFF && first[9] == 0xE1, "the description is avcC: version 1, High profile at level 5.1, four-byte lengths, one sequence parameter set");
+
+        string payloads = Path.Combine(_fixtures, "payloads-640x360.txt");
+        string written = string.Join('\n', packed.Select(p => $"{(p.IsKeyframe ? 1 : 0)} {Convert.ToHexStringLower(p.Payload!)}")) + "\n";
+        if (Environment.GetEnvironmentVariable("TOESIG_WRITE_VIDEO_PAYLOADS") == "1")
+        {
+            File.WriteAllText(payloads, PayloadsHeader + written);
+            h.Expect(false, "the payloads were written to the fixture: run again without TOESIG_WRITE_VIDEO_PAYLOADS");
+        }
+        else
+        {
+            h.Equal(string.Concat(File.ReadAllLines(payloads).Where(line => !line.StartsWith('#')).Select(line => line + "\n")), written, "and the payloads are those in the fixture the private repository holds to the relay's own check, byte for byte");
+        }
+    }
+
+    private const string PayloadsHeader = """
+        # The payloads the Windows agent packs from encoder-640x360.txt (W35-S12, ADR-0089), one a line: 1 for a keyframe or 0, then the bytes in
+        # hex. The agent's tests hold its packer to these bytes, and the private repository's checks hold them to the relay's own parser.
+
+        """;
+
+    private static void Packer(Harness h)
+    {
+        h.Section("the packer leaves out what the relay refuses and refuses what it cannot describe (W35-S12-AC1)");
+
+        VideoRules rules = ProtocolSchema.Embedded.Video;
+        byte[] key = Pictures("encoder-640x360.txt")[0].Bytes;
+        byte[] sps = Unit(key, 7), pps = Unit(key, 8), idr = Unit(key, 5), aud = Unit(key, 9);
+        byte[] delta = Unit(Pictures("encoder-640x360.txt")[1].Bytes, 1);
+        byte[] expected = new VideoPacker(rules).Pack(Stream(aud, sps, pps, idr)).Payload!;
+
+        h.Expect(new VideoPacker(rules).Pack(Stream3(aud, sps, pps, idr)).Payload?.AsSpan().SequenceEqual(expected) == true, "three-byte start codes read as four-byte ones do");
+        h.Expect(new VideoPacker(rules).Pack([.. Stream(aud, sps, pps, idr), 0, 0, 0]).Payload?.AsSpan().SequenceEqual(expected) == true, "and zero bytes after the last unit are padding, not part of it");
+        byte[] filler = [0x0C, 0xFF, 0xFF, 0x80], endOfSequence = [0x0A];
+        h.Expect(new VideoPacker(rules).Pack(Stream(aud, sps, pps, filler, idr, endOfSequence)).Payload?.AsSpan().SequenceEqual(expected) == true, "filler data and an end of sequence are left out: the relay allows neither, and neither is needed to decode");
+        byte[] sei = Sei(rules.MaxSeiBytes), seiTooLong = Sei(rules.MaxSeiBytes + 1);
+        PackedPicture withSei = new VideoPacker(rules).Pack(Stream(aud, sps, pps, sei, idr));
+        h.Expect(withSei.Payload is not null && UnitTypes(withSei.Payload).Contains(6), "a supplemental message within the copy's limit is kept");
+        h.Expect(new VideoPacker(rules).Pack(Stream(aud, sps, pps, seiTooLong, idr)).Payload?.AsSpan().SequenceEqual(expected) == true, "and one a byte longer is left out, rather than the picture refused");
+
+        var packer = new VideoPacker(rules);
+        _ = packer.Pack(Stream(aud, sps, pps, idr));
+        PackedPicture later = packer.Pack(Stream(aud, idr));
+        h.Expect(later.Payload?.AsSpan().SequenceEqual(expected) == true, "a keyframe the encoder gives without parameter sets is described with the last ones it gave");
+        h.Expect(packer.Pack(Stream(aud, sps, pps, delta)) is { Payload: not null, IsKeyframe: false } same && same.Payload[1] == 0, "the same parameter sets again on a picture that is not a keyframe change nothing");
+        byte[] otherPps = [.. pps];
+        otherPps[^1] ^= 0x01;
+        h.Expect(packer.Pack(Stream(aud, otherPps, delta)) is { Payload: null, NeedsKeyframe: true }, "new parameter sets between keyframes: not sent, and a keyframe is needed, since a decoder could not follow them");
+        h.Expect(new VideoPacker(rules).Pack(Stream(aud, idr)) is { Payload: null, Problem: { } none } && none.Contains("no parameter sets", StringComparison.Ordinal), "a first keyframe with no parameter sets at all is refused: there is nothing to describe it with");
+        h.Expect(new VideoPacker(rules).Pack(Stream(sps, pps)) is { Payload: null }, "parameter sets alone are no picture");
+        h.Expect(new VideoPacker(rules).Pack([]) is { Payload: null } && new VideoPacker(rules).Pack([1, 2, 3, 4]) is { Payload: null }, "nor is nothing, or bytes with no start code");
+        byte[] forbidden = [.. idr];
+        forbidden[0] |= 0x80;
+        h.Expect(new VideoPacker(rules).Pack(Stream(sps, pps, forbidden)) is { Payload: null }, "a unit with its forbidden bit set refuses the picture");
+
+        byte[] level52 = [.. sps];
+        level52[3] = 52;
+        h.Expect(new VideoPacker(rules).Pack(Stream(level52, pps, idr)) is { Payload: null, Problem: { } high } && high.Contains("would refuse", StringComparison.Ordinal) && high.Contains("level 52", StringComparison.Ordinal), "a keyframe the relay would refuse (level 5.2) is not given back: the span ends as a failure rather than send it");
+        h.Expect(Packs(rules, Built(100, 51, 543, 67)) && !Packs(rules, Built(100, 51, 544, 16)) && !Packs(rules, Built(100, 51, 16, 544)), "a picture 543 macroblocks wide is described; one a macroblock wider or taller than level 5.1 allows is refused");
+        h.Expect(Packs(rules, Built(100, 51, 256, 144)) && !Packs(rules, Built(100, 51, 256, 145)), "36,864 macroblocks in all is described; 36,880 is refused");
+        h.Expect(Packs(rules, Built(66, 30, 40, 23)) && Packs(rules, Built(77, 40, 120, 68)) && !Packs(rules, Built(88, 40, 120, 68)), "Baseline and Main are described as High is; a profile the copy does not list is refused");
+        byte[]? baseline = new VideoPacker(rules).Pack(Stream(Built(66, 30, 40, 23), pps, idr)).Payload;
+        h.Expect(baseline is not null && BinaryPrimitives.ReadUInt16BigEndian(baseline.AsSpan(2)) == 6 + 2 + Built(66, 30, 40, 23).Length + 1 + 2 + pps.Length, "and only a high profile's description carries the extension");
+    }
+
+    private static void Check(Harness h)
+    {
+        h.Section("the agent's copy of the relay's check refuses each break the relay refuses, for its reason (W35-S12-AC1)");
+
+        VideoRules rules = ProtocolSchema.Embedded.Video;
+        List<(bool Keyframe, byte[] Bytes)> pictures = Pictures("encoder-640x360.txt");
+        var packer = new VideoPacker(rules);
+        byte[] key = packer.Pack(pictures[0].Bytes).Payload!, delta = packer.Pack(pictures[1].Bytes).Payload!;
+        int length = BinaryPrimitives.ReadUInt16BigEndian(key.AsSpan(2));
+        h.Expect(VideoPayloadCheck.Problem(key, true, rules) is null && VideoPayloadCheck.Problem(delta, false, rules) is null, "a keyframe and a picture after it, as packed, pass");
+
+        (string Break, byte[] Payload, bool Keyframe, string Reason)[] breaks =
+        [
+            ("too short", key[..3], true, "shorter than its own header"),
+            ("another version", With(key, 0, (byte)(rules.PayloadVersion + 1)), true, "payload version"),
+            ("an unknown flag", With(delta, 1, 2), false, "unknown flags"),
+            ("a length with no description", With(With(delta, 2, 0), 3, 9), false, "a description length with no description"),
+            ("a description too long", With(With(key, 2, (byte)((rules.MaxDescriptionBytes + 1) >> 8)), 3, (byte)((rules.MaxDescriptionBytes + 1) & 0xFF)), true, "a description of"),
+            ("a keyframe with no description", [.. new byte[] { (byte)rules.PayloadVersion, 0, 0, 0 }, .. key[(4 + length)..]], true, "a keyframe without its description"),
+            ("a description past the payload", With(key, 2, 0x01).AsSpan(0, 4 + 200).ToArray(), true, "the description runs past the payload"),
+            ("not avcC", With(key, 4, 2), true, "not an avcC description"),
+            ("a profile not listed", With(key, 5, 88), true, "H.264 profile 88"),
+            ("a level above the copy's", With(key, 7, (byte)(rules.MaxLevelIdc + 1)), true, $"H.264 level {rules.MaxLevelIdc + 1}"),
+            ("two-byte lengths", With(key, 8, 0xFD), true, "four-byte lengths"),
+            ("two sequence parameter sets", With(key, 9, 0xE2), true, "not exactly one sequence parameter set"),
+            ("no picture parameter set", With(key, PictureSetCount(key), 0), true, "not one to four picture parameter sets"),
+            ("something after the sets", Inserted(key, 4 + length, [0xFC, 0xF8, 0xF8, 0x01], 4), true, "not the avcC's extension"),
+            ("a record that disagrees with its set", With(key, 7, (byte)(rules.MaxLevelIdc - 1)), true, "disagrees with its description"),
+            ("no picture at all", key[..(4 + length)], true, "no picture"),
+            ("a unit length past the end", With(delta, 4, 0x7F), false, "runs past the payload"),
+            ("an empty unit", [.. delta[..4], 0, 0, 0, 0, .. delta[4..]], false, "an empty unit"),
+            ("a unit's forbidden bit", With(delta, 8, (byte)(delta[8] | 0x80)), false, "forbidden bit"),
+            ("a parameter set among the units", With(delta, 8, (byte)((delta[8] & 0xE0) | 7)), false, "unit type 7"),
+            ("a supplemental message too long", [.. delta[..4], .. Length(rules.MaxSeiBytes + 1), .. Sei(rules.MaxSeiBytes + 1), .. delta[4..]], false, "a supplemental message of"),
+            ("an IDR picture not marked as a keyframe", key, false, "not marked as a keyframe"),
+            ("a keyframe with no IDR picture", [.. key[..(4 + length)], .. delta[4..]], true, "a keyframe with no IDR picture"),
+        ];
+        string[] missed = [.. breaks.Where(b => VideoPayloadCheck.Problem(b.Payload, b.Keyframe, rules) is not { } why || !why.Contains(b.Reason, StringComparison.Ordinal)).Select(b => $"{b.Break} ({VideoPayloadCheck.Problem(b.Payload, b.Keyframe, rules) ?? "passed"})")];
+        h.Expect(missed.Length == 0, missed.Length == 0 ? $"each of {breaks.Length} breaks is refused, each for its own reason" : "not refused for its reason: " + string.Join("; ", missed));
+        h.Expect(VideoPayloadCheck.Problem([.. delta[..4], .. Length(rules.MaxSeiBytes), .. Sei(rules.MaxSeiBytes), .. delta[4..]], false, rules) is null, "while a supplemental message of exactly the copy's limit passes");
+    }
+
+    // The pictures in a fixture file: each line's keyframe flag and bytes, comment lines left out.
+    private static List<(bool Keyframe, byte[] Bytes)> Pictures(string name) =>
+        [.. File.ReadAllLines(Path.Combine(_fixtures, name)).Where(line => line.Length > 0 && !line.StartsWith('#')).Select(line => (line[0] == '1', Convert.FromHexString(line[2..])))];
+
+    private static List<int> UnitTypes(byte[] payload)
+    {
+        int at = 4 + BinaryPrimitives.ReadUInt16BigEndian(payload.AsSpan(2));
+        var types = new List<int>();
+        while (at + 4 <= payload.Length)
+        {
+            int length = (int)BinaryPrimitives.ReadUInt32BigEndian(payload.AsSpan(at));
+            types.Add(payload[at + 4] & 0x1F);
+            at += 4 + length;
+        }
+
+        return types;
+    }
+
+    private static byte[] Unit(byte[] annexB, int type)
+    {
+        (int offset, int length) = AnnexB.Units(annexB).First(u => (annexB[u.Offset] & 0x1F) == type);
+        return annexB.AsSpan(offset, length).ToArray();
+    }
+
+    private static byte[] Stream(params byte[][] units) => [.. units.SelectMany(unit => new byte[] { 0, 0, 0, 1 }.Concat(unit))];
+
+    private static byte[] Stream3(params byte[][] units) => [.. units.SelectMany(unit => new byte[] { 0, 0, 1 }.Concat(unit))];
+
+    // A supplemental message of exactly this many bytes, its header included.
+    private static byte[] Sei(int length) => [0x06, .. Enumerable.Repeat((byte)0x55, length - 2), 0x80];
+
+    private static byte[] Length(int length)
+    {
+        byte[] bytes = new byte[4];
+        BinaryPrimitives.WriteUInt32BigEndian(bytes, (uint)length);
+        return bytes;
+    }
+
+    private static byte[] With(byte[] bytes, int at, byte value)
+    {
+        byte[] copy = [.. bytes];
+        copy[at] = value;
+        return copy;
+    }
+
+    // The bytes with more inserted at a place, the description's length grown by as many.
+    private static byte[] Inserted(byte[] payload, int at, byte[] more, int grow)
+    {
+        byte[] copy = [.. payload[..at], .. more, .. payload[at..]];
+        BinaryPrimitives.WriteUInt16BigEndian(copy.AsSpan(2), (ushort)(BinaryPrimitives.ReadUInt16BigEndian(payload.AsSpan(2)) + grow));
+        return copy;
+    }
+
+    // Where a keyframe's description says how many picture parameter sets follow: after its one sequence parameter set.
+    private static int PictureSetCount(byte[] payload) => 4 + 6 + 2 + BinaryPrimitives.ReadUInt16BigEndian(payload.AsSpan(4 + 6));
+
+    private static bool Packs(VideoRules rules, byte[] sps)
+    {
+        byte[] key = Pictures("encoder-640x360.txt")[0].Bytes;
+        return new VideoPacker(rules).Pack(Stream(sps, Unit(key, 8), Unit(key, 5))).Payload is not null;
+    }
+
+    // A sequence parameter set written bit by bit: the profile and level given, a picture of so many macroblocks, nothing else set.
+    private static byte[] Built(int profile, int level, int widthMacroblocks, int heightMacroblocks)
+    {
+        var bits = new List<int>();
+        void Put(int value, int count)
+        {
+            for (int i = count - 1; i >= 0; i--)
+            {
+                bits.Add((value >> i) & 1);
+            }
+        }
+
+        void Exp(int value)
+        {
+            int code = value + 1, size = 0;
+            while ((code >> size) > 1)
+            {
+                size++;
+            }
+
+            Put(0, size);
+            Put(code, size + 1);
+        }
+
+        Put(profile, 8);
+        Put(0, 8);
+        Put(level, 8);
+        Exp(0);
+        if (profile == 100)
+        {
+            Exp(1);
+            Exp(0);
+            Exp(0);
+            Put(0, 1);
+            Put(0, 1);
+        }
+
+        Exp(0);
+        Exp(2);
+        Exp(1);
+        Put(0, 1);
+        Exp(widthMacroblocks - 1);
+        Exp(heightMacroblocks - 1);
+        Put(1, 1);
+        Put(1, 1);
+        Put(0, 1);
+        Put(0, 1);
+        Put(1, 1);
+        while (bits.Count % 8 != 0)
+        {
+            bits.Add(0);
+        }
+
+        var raw = new List<byte> { 0x67 };
+        for (int i = 0; i < bits.Count; i += 8)
+        {
+            raw.Add((byte)bits.Skip(i).Take(8).Aggregate(0, (value, bit) => (value << 1) | bit));
+        }
+
+        // Emulation prevention: a 03 after two zeros wherever the next byte is 3 or less.
+        var unit = new List<byte>();
+        int zeros = 0;
+        foreach (byte value in raw)
+        {
+            if (zeros >= 2 && value <= 3)
+            {
+                unit.Add(3);
+                zeros = 0;
+            }
+
+            unit.Add(value);
+            zeros = value == 0 ? zeros + 1 : 0;
+        }
+
+        return [.. unit];
     }
 
     private static void Rules(Harness h)
