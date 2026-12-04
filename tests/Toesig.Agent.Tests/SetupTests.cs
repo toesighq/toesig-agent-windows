@@ -1047,6 +1047,14 @@ internal static class SetupTests
             h.Expect(Eventually.Reaches(() => ui.Run(() => styled.Ready) ? 1 : 0, 1), "a notice with section headings is shown");
             (string Face, Color Colour) heading = ui.Run(() => Styled(styled.NoticeDocument, 0)), body = ui.Run(() => Styled(styled.NoticeDocument, HeadingFirst.Length + 2));
             h.Expect(heading.Face == "JetBrains Mono" && heading.Colour.ToArgb() == ToesigPalette.Muted.ToArgb() && body.Face == "Plus Jakarta Sans" && body.Colour.ToArgb() == ToesigPalette.Ink.ToArgb(), $"its headings are set as the Mac sets them, in the mono face and muted, and its paragraphs in the sans and ink (the heading {heading}, a paragraph {body})");
+
+            // Windows Forms makes the box's face again for a display at another scale itself, which sets every line in it alike: the window sets
+            // its headings in the mono face again, in the faces it has made again.
+            int own = ui.Run(() => styled.DeviceDpi);
+            ui.Run(() => ScaleChanged(styled, own * 5 / 4));
+            (string Face, Color Colour) moved = ui.Run(() => Styled(styled.NoticeDocument, 0));
+            ui.Run(() => ScaleChanged(styled, own));
+            h.Expect(moved.Face == "JetBrains Mono", $"and moved to a display at another scale, its headings are still in the mono face ({moved.Face})");
             h.Expect(SetupWindow.IsHeading("WHAT IT COSTS YOU") && !SetupWindow.IsHeading("Toesig captures this computer's screen.") && !SetupWindow.IsHeading("2026") && !SetupWindow.IsHeading(new string('A', 81)), "a heading judged as the Mac judges one: a line of capitals, never a sentence, a line with no letters or a capital paragraph too long for a heading");
         }
         finally
