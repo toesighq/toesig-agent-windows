@@ -46,7 +46,7 @@ public static class FrameEnvelope
     {
         ArgumentNullException.ThrowIfNull(identity);
         if (!identity.Membership.IsActive || payload.IsEmpty || payload.Length > MaximumPayloadBytesFor(kind) || displayIndex is < 0 or >= MaximumDisplays || capturedAtMs < 0
-            || !ProtocolSchema.Embedded.StreamKinds.TryGetValue(kind == FrameKind.Video ? "video" : "screen", out byte stream))
+            || !ProtocolSchema.Embedded.StreamKinds.TryGetValue(kind switch { FrameKind.Video => "video", FrameKind.Camera => "camera", _ => "screen" }, out byte stream))
         {
             return null;
         }
@@ -80,11 +80,12 @@ public static class FrameEnvelope
     }
 }
 
-/// <summary>The streams this agent sends: the screen's stills and live video (W35-S12). The camera and the microphone are Exam Mode's.</summary>
+/// <summary>The streams this agent sends: the screen's stills, live video (W35-S12) and Exam Mode's camera (W35-S11). The microphone's is not built.</summary>
 public enum FrameKind
 {
     Screen,
     Video,
+    Camera,
 }
 
 /// <summary>Who a frame belongs to: the tenant, the device and the membership that authorises it, which must still be held.</summary>

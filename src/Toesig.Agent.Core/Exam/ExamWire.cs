@@ -84,14 +84,14 @@ public static class ExamWire
 }
 
 /// <summary>
-/// What this agent build does not have for exam mode on Windows: the camera, the microphone and the question asking the student what they
-/// allow (the notice is WindowsExamNotice, ADR-0091). Each says so when it is asked to open or ask, so every effect that needs one is
-/// reported failed with its reason, never acknowledged, and the grant is reported as the computer's: unavailable. Standing in as a notice
-/// too, as the tests use it, it shows nothing and says so.
+/// What this agent build does not have for exam mode on Windows: the microphone and the question asking the student what they allow (the
+/// notice is WindowsExamNotice, ADR-0091, and the camera ExamCamera, ADR-0092). Each says so when it is asked to open or ask, so every
+/// effect that needs one is reported failed with its reason, never acknowledged, and the grant is reported as the computer's: unavailable.
+/// Standing in as a notice or a camera too, as the tests use it, it shows and opens nothing and says so.
 /// </summary>
 public sealed class NotYetBuilt : IExamNotice, IExamDevice, IExamAsk
 {
-    private const string Why = "exam mode's camera and microphone are not built into this Windows agent yet";
+    private const string Why = "exam mode's microphone and the question asking the student are not built into this Windows agent yet";
 
     public bool IsShowing => false;
 

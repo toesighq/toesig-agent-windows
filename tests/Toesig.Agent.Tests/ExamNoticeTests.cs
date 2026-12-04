@@ -71,7 +71,7 @@ internal static class ExamNoticeTests
         using var relay = new TestRelay(authority, TestRelay.Greeting("10", "300"), answer: text => LiveVideoTests.Field(text, "type") == "hello" ? admit : null);
         var connection = new RelayConnection(where, store, "0.1.0", null, relay.Connect, null) { ScreenPermission = () => "granted" };
         using var ui = new InterfaceThread();
-        (ExamController exam, WindowsExamNotice made) = WindowsExamMode.Make(ui, () => _ridge, () => (PrivacyState.Allowed, PrivacyState.Allowed));
+        (ExamController exam, WindowsExamNotice made, _) = WindowsExamMode.Make(ui, () => _ridge, () => (PrivacyState.Allowed, PrivacyState.Allowed));
         using WindowsExamNotice notice = made;
         DisplayInfo[] displays = [new(0, "display", 1920, 1080, true)];
         using var session = new AgentSession(connection, where.Tenant, new LiveVideoTests.LineIndicator(), sink => new CaptureService(new LiveVideoTests.NoSource(), () => displays, sink, where.Tenant, () => connection.Device ?? Guid.Empty, TimeProvider.System, TimeSpan.FromHours(1)), _ => { }, exam: exam);
@@ -123,7 +123,7 @@ internal static class ExamNoticeTests
 
         // The controller and the notice made where the agent makes them, on this computer's own screen, scale and settings.
         using var ui = new InterfaceThread();
-        (ExamController exam, WindowsExamNotice made) = WindowsExamMode.Make(ui, () => _ridge, () => (PrivacyState.Allowed, PrivacyState.Allowed));
+        (ExamController exam, WindowsExamNotice made, _) = WindowsExamMode.Make(ui, () => _ridge, () => (PrivacyState.Allowed, PrivacyState.Allowed));
         using WindowsExamNotice notice = made;
         Guid session = Guid.NewGuid(), membership = Guid.NewGuid();
         ExamStarted? started = exam.StartAsync(new ExamStart(session, membership, [ExamController.CameraIndicatorShow, ExamController.CameraStart], false), id => id == membership).GetAwaiter().GetResult();
@@ -304,7 +304,7 @@ internal static class ExamNoticeTests
         // Windows of another kind, as a full-screen program's would be, each placed and asked about in one turn of the interface thread, so
         // the watchdog cannot put the notice back above them in between. Each is let be smaller than Windows' smallest window by default, so
         // it covers only what it is meant to.
-        string? Under(params Rectangle[] covers) => ui.Run(() =>
+        (string? Why, NoticeSight Sight) Seen(params Rectangle[] covers) => ui.Run(() =>
         {
             List<Form> forms = [.. covers.Select(bounds => new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, TopMost = true, ShowInTaskbar = false, MinimumSize = new Size(1, 1), Bounds = bounds })];
             try
@@ -315,7 +315,7 @@ internal static class ExamNoticeTests
                     _ = SetWindowPos(form.Handle, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
                 }
 
-                return forms.Find(form => form.Bounds != covers[forms.IndexOf(form)]) is { } misplaced ? $"a covering window misplaced at {misplaced.Bounds}" : notice.Why();
+                return forms.Find(form => form.Bounds != covers[forms.IndexOf(form)]) is { } misplaced ? ($"a covering window misplaced at {misplaced.Bounds}", NoticeSight.Gone) : (notice.Why(), notice.Sight());
             }
             finally
             {
@@ -327,8 +327,10 @@ internal static class ExamNoticeTests
             }
         });
 
-        string? middle = Under(new Rectangle(placed.Left + (placed.Width / 2) - 40, placed.Top - 10, 80, placed.Height + 20));
+        string? Under(params Rectangle[] covers) => Seen(covers).Why;
+        (string? middle, NoticeSight middleSight) = Seen(new Rectangle(placed.Left + (placed.Width / 2) - 40, placed.Top - 10, 80, placed.Height + 20));
         h.Equal(middle, "covered by another window over its words", "a window over its middle covers it");
+        h.Equal(middleSight, NoticeSight.Unseen, "and the camera is told the notice is drawn but not seen, so it holds its pictures back rather than stopping (ADR-0092 decision 4)");
         int third = words.Width / 3;
         string? sides = Under(new Rectangle(words.Left - 5, placed.Top - 10, third + 5, placed.Height + 20), new Rectangle(words.Right - third, placed.Top - 10, third + 5, placed.Height + 20));
         h.Equal(sides, "covered by another window over its words", "two windows over the two ends of its words, the middle left clear, cover it: any of its words hidden is enough");
@@ -337,7 +339,9 @@ internal static class ExamNoticeTests
         h.Equal(overDot, "covered by another window over its dot", "a window over its dot alone covers it");
         string? beside = Under(new Rectangle(placed.Left, placed.Top - 60, placed.Width, 50));
         h.Equal(beside, null, "a window just above it, touching none of it, does not");
-        h.Expect(Eventually.Reaches(() => notice.IsShowing ? 1 : 0, 1, TimeSpan.FromSeconds(3)), "and with those windows gone, it is seen again");
+        h.Expect(Eventually.Reaches(() => notice.IsShowing ? 1 : 0, 1, TimeSpan.FromSeconds(3)) && notice.Sight() == NoticeSight.Seen, "and with those windows gone, it is seen again, and the camera is told so");
+        _ = notice.Clear();
+        h.Equal(notice.Sight(), NoticeSight.Gone, "cleared, the camera is told it is gone");
         h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
     }
 

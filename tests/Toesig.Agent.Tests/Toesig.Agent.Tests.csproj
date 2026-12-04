@@ -5,6 +5,8 @@
     <!-- Windows' own target, so the tests can reach the surfaces Windows Forms draws (ADR-0083). -->
     <TargetFramework>net10.0-windows</TargetFramework>
     <IsPackable>false</IsPackable>
+    <!-- For the exam camera's test video, written through Media Foundation's sink writer as the agent's own code calls Windows. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

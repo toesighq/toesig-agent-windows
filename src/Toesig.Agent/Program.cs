@@ -148,6 +148,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
     private WindowsStatusIcon? _status;
     private WindowsChatPanel? _chatPanel;
     private WindowsExamNotice? _examNotice;
+    private Toesig.Agent.Core.Exam.ExamCamera? _examCamera;
     private readonly CancellationTokenSource _themeStop = new();
     private HttpMessageInvoker? _themeHttp;
     private Task? _themeRunning;
@@ -222,7 +223,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             TimeProvider.System,
             extensions,
             policy,
-            Exam(theme),
+            Exam(theme, connection, log),
             sink => new ScreenLiveVideo(source, OpenEncoder(log), sink, connection.Tenant, () => connection.Device, TimeProvider.System, noVideo, log));
         OpenExtensionChannel(extensions, _session, policy);
         StartUpdates(connection, _session);
@@ -276,14 +277,19 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         };
     }
 
-    // Exam mode (W35-S11): Windows' own privacy settings read, and the exam notice drawn as the Mac's (ADR-0091). The camera, the microphone
-    // and the question asking the student what they allow are not built yet: each says so, so the grant is reported as the computer's
-    // (unavailable), every effect that needs a device is reported failed with its reason, and the notice says the exam is running with both
-    // off. Made where the tests make it, so they drive this wiring.
-    private Toesig.Agent.Core.Exam.ExamController Exam(ThemeCache theme)
+    // Exam mode (W35-S11): Windows' own privacy settings read, the exam notice drawn as the Mac's (ADR-0091) and the camera this computer
+    // lists first (ADR-0092), its frames sent through the session under the membership it holds. The microphone and the question asking the
+    // student what they allow are not built yet: each says so, and the grant is reported as the computer's (unavailable). The camera opens
+    // only for a granted exam, so it does not open while the agent can report no grant: the server sets an exam as already granted only
+    // when it holds one, and this agent cannot yet give one. Made where the tests make it, so they drive this wiring.
+    private Toesig.Agent.Core.Exam.ExamController Exam(ThemeCache theme, RelayConnection connection, Action<string> log)
     {
         Toesig.Agent.Core.Exam.PrivacySettings privacy = Toesig.Agent.Core.Exam.PrivacySettings.ForThisUser();
-        (Toesig.Agent.Core.Exam.ExamController controller, _examNotice) = WindowsExamMode.Make(_ui!, theme.Read, () => (privacy.Camera(), privacy.Microphone()));
+        (Toesig.Agent.Core.Exam.ExamController controller, _examNotice, _examCamera) = WindowsExamMode.Make(
+            _ui!,
+            theme.Read,
+            () => (privacy.Camera(), privacy.Microphone()),
+            WindowsExamMode.SessionCamera(Toesig.Agent.Core.Exam.Windows.MediaFoundationCamera.ForThisComputer(), () => _session, connection, TimeProvider.System, log));
         return controller;
     }
 
@@ -432,6 +438,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         _status?.Dispose();
         _chatPanel?.Dispose();
         _session?.Dispose();
+        _examCamera?.Dispose();
         _examNotice?.Dispose();
         _source?.Dispose();
         _indicator?.Dispose();

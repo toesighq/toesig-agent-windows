@@ -63,6 +63,9 @@ public static class StudentExamCopy
         _ => allowance,
     };
 
+    /// <summary>Whether <paramref name="allowance"/> says the camera is on.</summary>
+    public static bool HasCamera(ExamAllowance allowance) => allowance is ExamAllowance.CameraAndMic or ExamAllowance.CameraOnly;
+
     /// <summary>D117's sentences, one for each allowance.</summary>
     public static string Sentence(ExamAllowance allowance) => allowance switch
     {

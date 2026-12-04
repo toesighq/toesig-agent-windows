@@ -65,7 +65,8 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
     private readonly HashSet<string> _stoppedSpans = new(StringComparer.Ordinal);
     private ExamStart? _active;
     private ExamGrant? _grant;
-    private ExamAllowance _allowance = ExamAllowance.Neither;
+    // What the notice says the exam allows, read by the camera's own gate without the controller's lock (ADR-0092 decision 4).
+    private volatile ExamAllowance _allowance = ExamAllowance.Neither;
     private Guid? _asking;
     private readonly HashSet<Guid> _cancelled = [];
 
@@ -111,6 +112,9 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
         }
     }
 
+    /// <summary>Whether the notice says the camera is on: the camera opens, and stays open, only while it does (ADR-0092 decision 4).</summary>
+    public bool SaysCameraOn => StudentExamCopy.HasCamera(_allowance);
+
     /// <summary>
     /// Starts the exam the relay named: nothing unless <paramref name="stillHeld"/> says its membership is held, asked before the student is
     /// asked and again after they answer; then the grant decided and each effect applied in order. Null when it is not this computer's to
@@ -130,6 +134,14 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
         lock (_gate)
         {
             bool sameExam = _active?.ExamSession == start.ExamSession && _grant is not null;
+            if (!sameExam && _active is not null && (camera.IsOn || microphone.IsOn))
+            {
+                // A new exam replaces the last, whose end never came: what the last opened is closed first, so nothing it opened goes on
+                // under the new exam's notice (the security review of the camera).
+                microphone.Close();
+                camera.Close();
+            }
+
             _active = start;
             grant = sameExam ? _grant : null;
             askNow = grant is null && !start.GrantAlreadyGiven;
@@ -191,7 +203,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
 
             _grant = grant;
             _allowance = StudentExamCopy.Allowance(grant);
-            return new ExamStarted(grant, !resumed, Apply(start.Effects, grant, () => stillHeld(start.Membership)));
+            return new ExamStarted(grant, !resumed, Apply(start.Effects, grant, () => stillHeld(start.Membership), ending: false));
         }
     }
 
@@ -209,7 +221,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                 return new EffectOutcome([.. effects.Where(_known.Contains)], [.. effects.Where(effect => !_known.Contains(effect)).Select(effect => new FailedEffect(effect, Unknown(effect)))]);
             }
 
-            EffectOutcome outcome = Apply(effects, _grant ?? new ExamGrant(GrantState.NotRequested, GrantState.NotRequested), () => true);
+            EffectOutcome outcome = Apply(effects, _grant ?? new ExamGrant(GrantState.NotRequested, GrantState.NotRequested), () => true, ending: true);
             if (!camera.IsOn)
             {
                 microphone.Close();
@@ -349,7 +361,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
     }
 
     // Called holding the gate.
-    private EffectOutcome Apply(IReadOnlyList<string> effects, ExamGrant grant, Func<bool> stillHeld)
+    private EffectOutcome Apply(IReadOnlyList<string> effects, ExamGrant grant, Func<bool> stillHeld, bool ending)
     {
         var applied = new List<string>();
         var failed = new List<FailedEffect>();
@@ -361,7 +373,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                 problem = effect switch
                 {
                     CameraIndicatorShow => notice.Show(StudentExamCopy.Notice(school(), _allowance)),
-                    CameraStart => stillHeld() ? StartCamera(grant) : "the membership was released, so the camera was not opened",
+                    CameraStart => ending ? "an exam's end never opens the camera" : stillHeld() ? StartCamera(grant) : "the membership was released, so the camera was not opened",
                     CameraStop => Stopped(camera),
                     MicStop => Stopped(microphone),
                     CameraIndicatorClear => camera.IsOn ? "the camera is still on, so its notice stays" : Cleared(),
@@ -400,7 +412,9 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
             return null;
         }
 
-        // The notice says the camera is on before it is, and the camera never opens without it on the screen.
+        // The notice says the camera is on before it is, and the camera never opens without it on the screen: drawn from the grant again,
+        // never from an allowance a failed or stopped camera left saying it is off (the security review of the camera).
+        _allowance = StudentExamCopy.Allowance(grant);
         string? notShown = notice.Show(StudentExamCopy.Notice(school(), _allowance));
         if (notShown is not null || !notice.IsShowing)
         {
@@ -415,6 +429,24 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// The camera stopped itself (ADR-0092 decision 4: the notice left the screen, the membership ended or the camera failed): while an
+    /// exam is running, the notice is drawn again saying the camera is off, so it never says the camera is on when it is not.
+    /// </summary>
+    public void CameraStopped(string why)
+    {
+        lock (_gate)
+        {
+            if (_active is null || camera.IsOn || !StudentExamCopy.HasCamera(_allowance))
+            {
+                return;
+            }
+
+            _allowance = StudentExamCopy.WithoutCamera(_allowance);
+            _ = notice.Show(StudentExamCopy.Notice(school(), _allowance));
+        }
     }
 
     private static string? Stopped(IExamDevice device)

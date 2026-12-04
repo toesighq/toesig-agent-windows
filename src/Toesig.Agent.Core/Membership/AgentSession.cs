@@ -148,6 +148,12 @@ public sealed class AgentSession : IFrameSink, IDisposable
     /// <summary>Whether a membership is active now, asked of the live state: what the updater asks before anything it changes (ADR-0085 decision 5).</summary>
     public bool InMembership => _effects.Held is { IsActive: true };
 
+    /// <summary>
+    /// The membership this computer holds now, or none: one a release has begun to end is not held, so nothing made under it starts or
+    /// goes on once the release has marked it (W35-S11, the exam camera's frames).
+    /// </summary>
+    public HeldMembership? Held => _effects.Held is { IsActive: true } held && !(_releasing is Guid releasing && releasing == held.Id) ? held : null;
+
     /// <summary>The capture service, which the beat asks whether capture is interrupted.</summary>
     public CaptureService Capture => _capture;
 
@@ -263,7 +269,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
 
                     _video.Start(
                         new Video.LiveVideoSpan(watched, span, Number(message.Body, "maxWidth"), Number(message.Body, "maxFps"), Number(message.Body, "maxBitsPerSecond")),
-                        _effects.Held is { IsActive: true } held && !(_releasing is Guid releasing && releasing == held.Id) ? held : null);
+                        Held);
                 }
 
                 break;

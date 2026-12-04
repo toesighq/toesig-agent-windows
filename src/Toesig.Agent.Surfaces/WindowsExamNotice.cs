@@ -54,6 +54,23 @@ public sealed class WindowsExamNotice(InterfaceThread ui, Func<ThemeTokens?> the
         }
     }
 
+    /// <summary>
+    /// What the notice allows the camera now, asked of the interface in one turn: taken away (never shown, cleared or its window gone), drawn
+    /// but not seen (covered, the screen locked, a full-screen game in front), or seen. An interface that does not answer gives drawn but
+    /// not seen, so no picture goes while it cannot be asked.
+    /// </summary>
+    public NoticeSight Sight()
+    {
+        try
+        {
+            return _ui.Run(() => _form is { Meant: true, IsDisposed: false } form ? (form.Unseen() is null ? NoticeSight.Seen : NoticeSight.Unseen) : NoticeSight.Gone);
+        }
+        catch (Exception problem) when (problem is TimeoutException or ObjectDisposedException or InvalidOperationException)
+        {
+            return NoticeSight.Unseen;
+        }
+    }
+
     /// <summary>How many times something took the notice from the screen and the watchdog put it back.</summary>
     public int Restorations
     {
