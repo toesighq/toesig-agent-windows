@@ -96,10 +96,10 @@ internal static class BannerTests
         var named = new IndicatorContent(school, "#1a4d8f", "#ffffff", false, null, null, null);
         using (var narrow = new WindowsIndicator(ui, new IndicatorSettings(() => false, () => 100), () => new Rectangle(0, 0, 600, 500)))
         {
-            narrow.Show(named);
+            string refused = Shown(narrow, named);
             BannerDrawing drawn = narrow.Drawing();
             BannerLineDrawn? sentence = drawn.Lines.FirstOrDefault(l => l.Text.EndsWith("is supervising this computer", StringComparison.Ordinal));
-            h.Expect(sentence is not null && sentence.Text == named.Lines.Single(l => l.StartsWith(school, StringComparison.Ordinal)) && sentence.Bounds.Height > Px(18, drawn.Dpi) && drawn.Client.Width <= 600 && drawn.Lines.All(l => new Rectangle(Point.Empty, drawn.Client).Contains(l.Bounds)), $"a 120-character school name wraps on a narrow display and the sentence is whole, never cut ({sentence?.Bounds} in {drawn.Client})");
+            h.Expect(sentence is not null && sentence.Text == named.Lines.Single(l => l.StartsWith(school, StringComparison.Ordinal)) && sentence.Bounds.Height > Px(18, drawn.Dpi) && drawn.Client.Width <= 600 && drawn.Lines.All(l => new Rectangle(Point.Empty, drawn.Client).Contains(l.Bounds)) && refused.Length == 0, $"a 120-character school name wraps on a narrow display and the sentence is whole, never cut ({sentence?.Bounds} in {drawn.Client}{refused})");
         }
 
         // Every field at its protocol bound at Windows' largest text size on a short display: smaller, then smaller text, never a line cut
@@ -107,18 +107,18 @@ internal static class BannerTests
         var vast = new IndicatorContent(new string('S', 120), "#1a4d8f", "#ffffff", false, null, string.Join(" ", Enumerable.Repeat("Room", 40)), string.Join(" ", Enumerable.Repeat("Watcher", 37)), LiveVideo: true);
         using (var shortDisplay = new WindowsIndicator(ui, new IndicatorSettings(() => false, () => 225), () => new Rectangle(0, 0, 911, 300)))
         {
-            shortDisplay.Show(vast);
+            string refused = Shown(shortDisplay, vast);
             BannerDrawing drawn = shortDisplay.Drawing();
             var client = new Rectangle(Point.Empty, drawn.Client);
-            h.Expect(drawn.Size == IndicatorSize.Compact && drawn.Unseen is null && drawn.Client.Height <= 150 && drawn.Lines.All(l => client.Contains(l.Bounds)) && shortDisplay.IsShowing, $"every field at its bound at 225% text on a display 300 pixels high: drawn smaller rather than over half the display, every line whole inside it, and still seen ({drawn.Size}, {drawn.Client})");
+            h.Expect(drawn.Size == IndicatorSize.Compact && drawn.Unseen is null && drawn.Client.Height <= 150 && drawn.Lines.All(l => client.Contains(l.Bounds)) && shortDisplay.IsShowing && refused.Length == 0, $"every field at its bound at 225% text on a display 300 pixels high: drawn smaller rather than over half the display, every line whole inside it, and still seen ({drawn.Size}, {drawn.Client}{refused})");
         }
 
         using (var shorter = new WindowsIndicator(ui, new IndicatorSettings(() => false, () => 225), () => new Rectangle(0, 0, 911, 200)))
         {
-            shorter.Show(vast);
+            string refused = Shown(shorter, vast);
             BannerDrawing drawn = shorter.Drawing();
             var client = new Rectangle(Point.Empty, drawn.Client);
-            h.Expect(drawn.Size == IndicatorSize.Compact && drawn.Lines.All(l => l.Points < 9.75f * 2.25f - 0.05f) && drawn.Unseen is null && drawn.Lines.All(l => client.Contains(l.Bounds)), $"and on one 200 pixels high, where not even the smaller banner fits at 225%, its words in a smaller text until it does, every line whole ({string.Join(", ", drawn.Lines.Select(l => l.Points))} points)");
+            h.Expect(drawn.Size == IndicatorSize.Compact && drawn.Lines.All(l => l.Points < 9.75f * 2.25f - 0.05f) && drawn.Unseen is null && drawn.Lines.All(l => client.Contains(l.Bounds)) && refused.Length == 0, $"and on one 200 pixels high, where not even the smaller banner fits at 225%, its words in a smaller text until it does, every line whole ({string.Join(", ", drawn.Lines.Select(l => l.Points))} points{refused})");
         }
 
         using (var tiny = new WindowsIndicator(ui, new IndicatorSettings(() => false, () => 100), () => new Rectangle(0, 0, 150, 60)))
@@ -238,6 +238,20 @@ internal static class BannerTests
         }
 
         return right < 0 ? null : Rectangle.FromLTRB(left, top, right + 1, bottom + 1);
+    }
+
+    // The banner shown, or why it refused to be, as words for a failing check's message rather than a suite cut short.
+    private static string Shown(WindowsIndicator indicator, IndicatorContent content)
+    {
+        try
+        {
+            indicator.Show(content);
+            return "";
+        }
+        catch (IndicatorException refusal)
+        {
+            return $"; refused: {refusal.Message}";
+        }
     }
 
     private static int Px(int logical, int dpi) => (int)Math.Round(logical * dpi / 96.0, MidpointRounding.AwayFromZero);
