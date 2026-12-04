@@ -513,11 +513,11 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
         private TakenAccount _videoTook;
 
         // The pointer, which Desktop Duplication leaves out of its frames: where it is and its shape, as Windows last told either of the two
-        // (it tells each change once, to whichever asks first), counted so live video draws it again when it moves on a still screen. The
-        // stills do not draw it (ADR-0082 decision 6); live video does, as the Mac's does (ADR-0089 as amended).
-        private (int X, int Y, bool Visible) _pointer;
-        private PointerShape? _pointerShape;
-        private long _pointerChanges;
+        // (it tells each change once, to whichever asks first), counted so live video draws it again when it moves on a still screen, and
+        // forgotten with the duplication that told it. The stills do not draw it (ADR-0082 decision 6); live video does, as the Mac's does
+        // (ADR-0089 as amended).
+        private readonly PointerTracker _pointer = new();
+        private PointerTracker.ShapeReader? _readShape;
         private long _videoPointer = -1;
         private IntPtr _videoStaging;
         private TextureDesc _videoStagingDesc;
@@ -706,7 +706,7 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
 
                 // Decide's "kept at this width" is live video's last picture being of the newest frame, at this halving, with the pointer
                 // where it was drawn: a pointer that moved on a screen that did not is a new picture too.
-                bool current = _video is not null && _videoTook.Current(_frames, level) && _videoPointer == _pointerChanges;
+                bool current = _video is not null && _videoTook.Current(_frames, level) && _videoPointer == _pointer.Changes;
                 switch (Decide(result, frame.LastPresentTime, _copied, current ? 1 : null, 1))
                 {
                     case FrameAction.UseKept:
@@ -802,54 +802,34 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
                 ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, void>)Com.Slot(_context, 15))(_context, _videoStaging, 0);
             }
 
-            if (_pointer.Visible && _pointerShape is { } shape)
+            if (_pointer.Position.Visible && _pointer.Shape is { } shape)
             {
-                PointerDrawing.Draw(_video, shape, _pointer.X, _pointer.Y, level);
+                PointerDrawing.Draw(_video, shape, _pointer.Position.X, _pointer.Position.Y, level);
             }
 
             _videoTook.Took(_frames, level);
-            _videoPointer = _pointerChanges;
+            _videoPointer = _pointer.Changes;
             return _video;
         }
 
-        // What a frame says of the pointer, taken by whichever of the two acquired it: where it is, and its shape when it changed, asked of
-        // Windows (IDXGIOutputDuplication::GetFramePointerShape, slot 11) before the frame is released, since it is told only once.
-        private void TakePointer(in FrameInfo frame)
+        // What a frame says of the pointer, taken by whichever of the two acquired it: where its shape's top-left corner is, and its shape
+        // when it changed, asked of Windows before the frame is released, since it is told only once.
+        private void TakePointer(in FrameInfo frame) =>
+            _pointer.Take(frame.LastMouseUpdateTime, frame.PointerX, frame.PointerY, frame.PointerVisible != 0, frame.PointerShapeBufferSize, _readShape ??= ReadShape);
+
+        // IDXGIOutputDuplication::GetFramePointerShape, slot 11, into a buffer the tracker owns; asked only for the frame just acquired.
+        private bool ReadShape(byte[] buffer, out int type, out int width, out int height, out int pitch)
         {
-            if (frame.LastMouseUpdateTime == 0)
-            {
-                return;
-            }
-
-            (int X, int Y, bool Visible) now = (frame.PointerX, frame.PointerY, frame.PointerVisible != 0);
-            if (now != _pointer)
-            {
-                _pointer = now;
-                _pointerChanges++;
-            }
-
-            // A shape no larger than the largest pointer Windows draws, both masks of a monochrome one at 256 by 256 at four bytes a pixel.
-            if (frame.PointerShapeBufferSize is 0 or > 256 * 256 * 4 * 2)
-            {
-                return;
-            }
-
-            byte[] bytes = new byte[frame.PointerShapeBufferSize];
-            PointerShapeInfo info;
+            PointerShapeInfo info = default;
             uint needed;
             int got;
-            fixed (byte* at = bytes)
+            fixed (byte* at = buffer)
             {
-                got = ((delegate* unmanaged[Stdcall]<IntPtr, uint, byte*, uint*, PointerShapeInfo*, int>)Com.Slot(_duplication, 11))(_duplication, (uint)bytes.Length, at, &needed, &info);
+                got = ((delegate* unmanaged[Stdcall]<IntPtr, uint, byte*, uint*, PointerShapeInfo*, int>)Com.Slot(_duplication, 11))(_duplication, (uint)buffer.Length, at, &needed, &info);
             }
 
-            if (got >= 0 && info.Type is 1 or 2 or 4)
-            {
-                var kind = (PointerKind)info.Type;
-                int height = kind == PointerKind.Monochrome ? (int)(info.Height / 2) : (int)info.Height;
-                _pointerShape = new PointerShape(kind, (int)info.Width, height, (int)info.Pitch, info.HotX, info.HotY, bytes);
-                _pointerChanges++;
-            }
+            (type, width, height, pitch) = ((int)info.Type, (int)info.Width, (int)info.Height, (int)info.Pitch);
+            return got >= 0;
         }
 
         private void Open()
@@ -910,6 +890,10 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
             _kept = null;
             _copied = false;
             _videoTook.Forget();
+
+            // A new duplication tells the pointer again with its first frame, as Microsoft's own sample relies on: until it does, none is drawn,
+            // never the last one at its old place (the reviews of the pointer).
+            _pointer.Clear();
             Com.Release(ref _videoStaging);
             _videoStagingDesc = default;
             Com.Release(ref _duplication);

@@ -32,11 +32,12 @@ internal static class LiveVideoEncodingTests
         Check(h);
         Converted(h);
         Pointed(h);
+        Tracked(h);
     }
 
     private static void Pointed(Harness h)
     {
-        h.Section("the pointer drawn into live video's picture, as Windows draws it, at the picture's halving and never past its edges (W35-S12-AC1)");
+        h.Section("the pointer drawn into live video's picture with its shape's corner where Windows says the pointer is, as Windows draws it but for an XOR, drawn as the brightness inverted, at the picture's halving and never past its edges (W35-S12-AC1)");
 
         static Nv12Frame Black(int width, int height)
         {
@@ -48,52 +49,145 @@ internal static class LiveVideoEncodingTests
 
         static byte Y(Nv12Frame frame, int x, int y) => frame.Bytes[(y * frame.Width) + x];
 
-        // A colour pointer: a 4 by 4 square, opaque red, its hot spot at its corner.
+        // The colour pair covering (x, y): its blue difference and its red.
+        static (byte Cb, byte Cr) C(Nv12Frame frame, int x, int y)
+        {
+            int at = (frame.Width * frame.Height) + ((y / 2) * frame.Width) + ((x / 2) * 2);
+            return (frame.Bytes[at], frame.Bytes[at + 1]);
+        }
+
+        // A colour pointer: a 4 by 4 square, opaque red.
         byte[] red = [.. Enumerable.Range(0, 16).SelectMany(_ => new byte[] { 0, 0, 255, 255 })];
-        var square = new PointerShape(PointerKind.Colour, 4, 4, 16, 0, 0, red);
+        var square = new PointerShape(PointerKind.Colour, 4, 4, 16, red);
         Nv12Frame frame = Black(32, 32);
         PointerDrawing.Draw(frame, square, 10, 10, 0);
-        h.Expect(Y(frame, 10, 10) == 63 && Y(frame, 13, 13) == 63 && Y(frame, 9, 10) == 16 && Y(frame, 14, 13) == 16, "a colour pointer is drawn where its hot spot is, in BT.709's video range (red's brightness 63), and nowhere else");
-        h.Expect(frame.Bytes[(32 * 32) + (5 * 32) + 10 + 1] > 128 + 50 && frame.Bytes[(32 * 32) + (5 * 32) + 10] < 128, "and the colour beneath it moves toward its own: red's Cr up, its Cb down");
+        h.Expect(Y(frame, 10, 10) == 63 && Y(frame, 13, 13) == 63 && Y(frame, 9, 10) == 16 && Y(frame, 14, 13) == 16 && Y(frame, 10, 9) == 16, "a colour pointer is drawn with its shape's top-left corner where Windows says the pointer is, never moved by its hot spot (DXGI gives the corner), in BT.709's video range (red's brightness 63), and nowhere else");
+        h.Equal(C(frame, 10, 10), ((byte)102, (byte)240), "and a colour pair it covers wholly takes its colour exactly as the picture's conversion would: red's 102 and 240");
+
+        Nv12Frame part = Black(32, 32);
+        PointerDrawing.Draw(part, new PointerShape(PointerKind.Colour, 1, 2, 4, red[..8]), 10, 10, 0);
+        h.Equal(C(part, 10, 10), ((byte)115, (byte)184), "a pair it covers by half moves half way to its colour, the pair blended once for the pixels of it the pointer covers");
 
         byte[] half = [.. Enumerable.Range(0, 16).SelectMany(_ => new byte[] { 255, 255, 255, 128 })];
         Nv12Frame blended = Black(32, 32);
-        PointerDrawing.Draw(blended, new PointerShape(PointerKind.Colour, 4, 4, 16, 0, 0, half), 4, 4, 0);
-        h.Expect(Y(blended, 4, 4) is > 110 and < 140, $"a pointer half see-through is blended half with the screen ({Y(blended, 4, 4)})");
-
-        var hot = new PointerShape(PointerKind.Colour, 4, 4, 16, 2, 2, red);
-        Nv12Frame offset = Black(32, 32);
-        PointerDrawing.Draw(offset, hot, 10, 10, 0);
-        h.Expect(Y(offset, 8, 8) == 63 && Y(offset, 7, 8) == 16, "its hot spot is the point the pointer is at: a hot spot two in puts its corner two up and left");
+        PointerDrawing.Draw(blended, new PointerShape(PointerKind.Colour, 4, 4, 16, half), 4, 4, 0);
+        h.Equal(Y(blended, 4, 4), (byte)126, "a pointer half see-through is blended half with the screen");
 
         Nv12Frame halved = Black(32, 32);
         PointerDrawing.Draw(halved, square, 20, 20, 1);
         h.Expect(Y(halved, 10, 10) == 63 && Y(halved, 11, 11) == 63 && Y(halved, 12, 12) == 16, "on a picture made at a halving of the display, it is drawn at that halving, in place and in size");
+        Nv12Frame leftOfEdge = Black(32, 32);
+        PointerDrawing.Draw(leftOfEdge, square, -1, -1, 1);
+        h.Expect(Y(leftOfEdge, 0, 0) == 63 && Y(leftOfEdge, 1, 1) == 16, "and one partly past the top and left edges is halved towards minus infinity, so it is not pushed a picture pixel in");
+        var odd = new PointerShape(PointerKind.Colour, 3, 3, 12, red[..36]);
+        Nv12Frame oddHalved = Black(32, 32);
+        PointerDrawing.Draw(oddHalved, odd, 20, 20, 1);
+        h.Expect(Y(oddHalved, 11, 11) == 63 && Y(oddHalved, 12, 12) == 16, "a shape of an odd size keeps its last column and row at a halving");
 
         Nv12Frame edge = Black(32, 32);
         PointerDrawing.Draw(edge, square, -2, -2, 0);
         PointerDrawing.Draw(edge, square, 30, 31, 0);
         PointerDrawing.Draw(edge, square, 400, 400, 0);
-        h.Expect(Y(edge, 0, 0) == 63 && Y(edge, 1, 1) == 63 && Y(edge, 31, 31) == 63 && Y(edge, 2, 2) == 16, "a pointer at the picture's edge is drawn as far as the edge and no further, and one past it not at all");
+        bool threw = false;
+        try
+        {
+            // Places so far out that the size of what the pointer touches would wrap, were it worked out before refusing them.
+            PointerDrawing.Draw(edge, square, int.MaxValue, int.MinValue, 0);
+            PointerDrawing.Draw(edge, square, int.MaxValue, 1, 0);
+            PointerDrawing.Draw(edge, square, 1, int.MaxValue, 0);
+        }
+        catch (ArgumentException)
+        {
+            threw = true;
+        }
+
+        h.Expect(!threw && Y(edge, 0, 0) == 63 && Y(edge, 1, 1) == 63 && Y(edge, 31, 31) == 63 && Y(edge, 2, 2) == 16, "a pointer at the picture's edge is drawn as far as the edge and no further, and one past it, however far, not at all");
 
         // A monochrome pointer of one row, four pixels: AND 0 XOR 0 black, AND 0 XOR 1 white, AND 1 XOR 0 the screen, AND 1 XOR 1 inverted.
         byte[] masks = [0b0011_0000, 0b0101_0000];
         Nv12Frame grey = Black(8, 2);
         Array.Fill(grey.Bytes, (byte)100, 0, 16);
-        PointerDrawing.Draw(grey, new PointerShape(PointerKind.Monochrome, 4, 1, 1, 0, 0, masks), 0, 0, 0);
-        h.Expect(Y(grey, 0, 0) == 16 && Y(grey, 1, 0) == 235 && Y(grey, 2, 0) == 100 && Y(grey, 3, 0) == 151, "a monochrome pointer as Windows draws one: black, white, the screen and the screen inverted");
+        PointerDrawing.Draw(grey, new PointerShape(PointerKind.Monochrome, 4, 1, 1, masks), 0, 0, 0);
+        h.Expect(Y(grey, 0, 0) == 16 && Y(grey, 1, 0) == 235 && Y(grey, 2, 0) == 100 && Y(grey, 3, 0) == 151, "a monochrome pointer as Windows draws one: black, white, the screen and the screen's brightness inverted");
 
         byte[] masked = [10, 20, 30, 0, 255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 0];
         Nv12Frame mask = Black(8, 2);
         Array.Fill(mask.Bytes, (byte)100, 0, 16);
-        PointerDrawing.Draw(mask, new PointerShape(PointerKind.MaskedColour, 4, 1, 16, 0, 0, masked), 0, 0, 0);
-        h.Expect(Y(mask, 0, 0) != 100 && Y(mask, 1, 0) == 151 && Y(mask, 2, 0) == 100 && Y(mask, 3, 0) == 16, "a masked one: its colour where its mask is 0, the screen inverted where it is XORed with a colour, untouched where XORed with black");
+        PointerDrawing.Draw(mask, new PointerShape(PointerKind.MaskedColour, 4, 1, 16, masked), 0, 0, 0);
+        h.Expect(Y(mask, 0, 0) == 34 && Y(mask, 1, 0) == 151 && Y(mask, 2, 0) == 100 && Y(mask, 3, 0) == 16, "a masked one: its colour where its mask is 0 (this one's brightness 34), the screen's brightness inverted where it is XORed with a colour, untouched where XORed with black");
 
+        PointerShape[] refused = [square with { Bytes = red[..20] }, square with { Width = 300 }, square with { Pitch = 12 }, new PointerShape(PointerKind.Monochrome, 4, 1, 1, [0b0011_0000])];
+        h.Expect(refused.All(shape => !shape.Whole), "a shape whose bytes do not hold what it says (too few, rows shorter than its width, a monochrome shape without its second mask), or larger than any pointer, is refused");
         Nv12Frame untouched = Black(32, 32);
         byte[] before = [.. untouched.Bytes];
-        PointerDrawing.Draw(untouched, square with { Bytes = red[..20] }, 10, 10, 0);
-        PointerDrawing.Draw(untouched, square with { Width = 300 }, 10, 10, 0);
-        h.Expect(untouched.Bytes.AsSpan().SequenceEqual(before), "a shape whose bytes do not hold what it says, or larger than any pointer, is not drawn");
+        foreach (PointerShape shape in refused)
+        {
+            PointerDrawing.Draw(untouched, shape, 10, 10, 0);
+        }
+
+        h.Expect(untouched.Bytes.AsSpan().SequenceEqual(before), "and is not drawn");
+        h.Expect(!new PointerShape(PointerKind.Colour, 4, 1, 5000, new byte[5000]).Whole, "nor one whose rows are longer than any pointer's");
+        h.Expect(!new PointerShape(PointerKind.Colour, 1, 2, 1 << 30, new byte[8]).Whole && !new PointerShape(PointerKind.Monochrome, 1, 2, 1 << 29, new byte[8]).Whole, "nor one whose rows are so long that its size would overflow the arithmetic that checks it (the security review of the pointer)");
+    }
+
+    private static void Tracked(Harness h)
+    {
+        h.Section("the pointer as Windows tells it, once, to whichever acquires the frame: counted as it changes, a hidden one one value, a shape that cannot be used drawing none, and forgotten with the duplication (W35-S12-AC1)");
+
+        byte[] red = [.. Enumerable.Range(0, 16).SelectMany(_ => new byte[] { 0, 0, 255, 255 })];
+        var asked = new List<byte[]>();
+        (bool Ok, int Type, int Width, int Height, int Pitch) answer = (true, 2, 4, 4, 16);
+        var pointer = new PointerTracker();
+        bool overwrote = false;
+        bool Read(byte[] buffer, out int type, out int width, out int height, out int pitch)
+        {
+            asked.Add(buffer);
+            overwrote |= ReferenceEquals(buffer, pointer.Shape?.Bytes);
+            red.CopyTo(buffer, 0);
+            (type, width, height, pitch) = (answer.Type, answer.Width, answer.Height, answer.Pitch);
+            return answer.Ok;
+        }
+
+        pointer.Take(0, 5, 6, true, 64, Read);
+        h.Expect(pointer.Changes == 0 && pointer.Position == default && pointer.Shape is null && asked.Count == 0, "a frame that does not say the mouse was updated changes nothing, and no shape is asked for");
+        pointer.Take(1, 5, 6, true, 0, Read);
+        h.Expect(pointer.Position == (5, 6, true) && pointer.Changes == 1, "a frame that moved it: where its shape's corner now is, counted");
+        pointer.Take(1, 5, 6, true, 0, Read);
+        h.Equal(pointer.Changes, 1L, "the same place again is not a change");
+        pointer.Take(1, 9, 9, false, 0, Read);
+        pointer.Take(1, 40, 40, false, 0, Read);
+        h.Expect(pointer.Position == (0, 0, false) && pointer.Changes == 2, "hidden, it is one value wherever Windows says it is, so moves while it is hidden make no new picture");
+
+        pointer.Take(1, 5, 6, true, 64, Read);
+        h.Expect(pointer.Shape is { Kind: PointerKind.Colour, Width: 4, Height: 4, Pitch: 16, Whole: true } && pointer.Changes == 4, "a frame with a new shape: the shape read before the frame is released, counted");
+        answer = (true, 1, 4, 2, 1);
+        pointer.Take(1, 5, 6, true, 8, Read);
+        h.Expect(pointer.Shape is { Kind: PointerKind.Monochrome, Height: 1 }, "a monochrome shape's height is its own, half of both masks' as Windows gives it");
+
+        answer = (true, 2, 4, 4, 16);
+        pointer.Take(1, 5, 6, true, 64, Read);
+        pointer.Take(1, 5, 6, true, 64, Read);
+        h.Expect(asked.Count == 4 && ReferenceEquals(asked[2], asked[0]) && ReferenceEquals(asked[3], asked[1]) && !overwrote, "a pointer that keeps changing reuses its buffers: after its first two shapes nothing is allocated, and the shape being drawn is never the buffer read into (the security review of the pointer)");
+
+        long changes = pointer.Changes;
+        pointer.Take(1, 5, 6, true, PointerTracker.MostShapeBytes + 1, Read);
+        h.Expect(pointer.Shape is null && pointer.Changes == changes + 1 && asked.Count == 4, "a shape larger than any pointer is not read, and draws no pointer rather than the last one (the reviews of the pointer)");
+        pointer.Take(1, 5, 6, true, 64, Read);
+        answer = (false, 2, 4, 4, 16);
+        pointer.Take(1, 5, 6, true, 64, Read);
+        h.Expect(pointer.Shape is null, "nor does one Windows could not give");
+        answer = (true, 3, 4, 4, 16);
+        pointer.Take(1, 5, 6, true, 64, Read);
+        bool unknown = pointer.Shape is null;
+        answer = (true, 2, 300, 4, 1200);
+        pointer.Take(1, 5, 6, true, 64, Read);
+        h.Expect(unknown && pointer.Shape is null, "nor one of a kind Windows does not define, or larger than any pointer");
+
+        answer = (true, 2, 4, 4, 16);
+        pointer.Take(1, 5, 6, true, 64, Read);
+        changes = pointer.Changes;
+        pointer.Clear();
+        h.Expect(pointer.Shape is null && pointer.Position == default && pointer.Changes == changes + 1, "forgotten with the duplication that told it, so a new one's first frame tells it again and no pointer is drawn at its old place meanwhile");
     }
 
     private static void Converted(Harness h)

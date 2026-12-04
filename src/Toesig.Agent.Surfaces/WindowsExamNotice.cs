@@ -433,7 +433,7 @@ public sealed class WindowsExamNotice(InterfaceThread ui, Func<ThemeTokens?> the
                     }
 
                     // Its visible frame, as Windows' compositor draws it, not its invisible resizing border; where that cannot be asked, its
-                    // whole rectangle, which errs toward covering.
+                    // whole rectangle, which errs towards covering.
                     if (NativeMethods.DwmGetWindowAttribute(above, 9, out NativeMethods.Rect rect, Marshal.SizeOf<NativeMethods.Rect>()) == 0
                         || NativeMethods.GetWindowRect(above, out rect))
                     {
