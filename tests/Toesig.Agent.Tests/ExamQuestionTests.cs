@@ -131,9 +131,9 @@ internal static class ExamQuestionTests
         foreach ((string what, Action<IntPtr> answer) in new (string, Action<IntPtr>)[]
         {
             ("\"Not now\" pressed", _ => question.Press(ExamQuestionCopy.RefuseButton)),
-            ("Escape", window => WindowMessages.Post(window, KeyDown, 0x1B, 0)),
-            ("Enter, with \"Not now\" holding the keyboard", window => WindowMessages.Post(Focused(ui, window), KeyDown, 0x0D, 0)),
-            ("its close box", window => WindowMessages.Post(window, 0x0112, 0xF060, 0)),
+            ("Escape", window => Posted(ui, window, KeyDown, 0x1B)),
+            ("Enter, with \"Not now\" holding the keyboard", window => Posted(ui, Focused(ui, window), KeyDown, 0x0D)),
+            ("its close box", window => Posted(ui, window, 0x0112, 0xF060)),
         })
         {
             Task<ExamGrant?> asked = question.AskAsync(_asked, CancellationToken.None);
@@ -144,7 +144,7 @@ internal static class ExamQuestionTests
 
         Task<ExamGrant?> closed = question.AskAsync(_asked, CancellationToken.None);
         _ = Drawn(question);
-        _ = WindowMessages.Post(question.Handle, WindowMessages.Close, 0, 0);
+        Posted(ui, question.Handle, WindowMessages.Close, 0);
         h.Expect(closed.Wait(TimeSpan.FromSeconds(5)) && closed.Result is null, "closed by another program rather than by the student: taken down, nobody's answer, never a refusal in the student's name");
 
         Task<ExamGrant?> ending = question.AskAsync(_asked, CancellationToken.None);
@@ -155,7 +155,7 @@ internal static class ExamQuestionTests
         bool stayed = true;
         foreach (int key in new[] { 0x27, 0x28, 0x25, 0x26, 0x23, 0x24 })
         {
-            _ = WindowMessages.Post(Focused(ui, question.Handle), KeyDown, key, 0);
+            Posted(ui, Focused(ui, question.Handle), KeyDown, key);
             stayed &= question.Drawing() is { Focused: ExamQuestionCopy.RefuseButton };
         }
 
@@ -298,11 +298,11 @@ internal static class ExamQuestionTests
         _ = Drawn(question);
         question.Press(ExamQuestionCopy.AllowButton);
         question.Press(ExamQuestionCopy.RefuseButton);
-        _ = WindowMessages.Post(question.Handle, KeyDown, 0x1B, 0);
-        _ = WindowMessages.Post(question.Handle, 0x0112, 0xF060, 0);
+        Posted(ui, question.Handle, KeyDown, 0x1B);
+        Posted(ui, question.Handle, 0x0112, 0xF060);
         h.Expect(question.Drawing() is not null && !asked.IsCompleted, "in its first second, a press on either button, Escape and its close box are not taken");
         Thread.Sleep(WindowsExamQuestion.Settling + TimeSpan.FromMilliseconds(300));
-        _ = WindowMessages.Post(Focused(ui, question.Handle), KeyDown, 0x09, 0);
+        Posted(ui, Focused(ui, question.Handle), KeyDown, 0x09);
         bool tabbed = question.Drawing() is { Focused: ExamQuestionCopy.AllowButton };
         question.ComeBack();
         question.Press(ExamQuestionCopy.AllowButton);
@@ -324,11 +324,11 @@ internal static class ExamQuestionTests
         QuestionDrawing? drawn = Drawn(large);
         h.Expect(Alive(ui, large.Handle), "at 225% text, every part of it drawn in a face still alive");
         h.Expect(drawn is not null && drawn.Area.Contains(drawn.Bounds) && drawn.Scrolls && Laid(drawn, scrolled: true), $"at 225% text on a display 480 high: the window inside the work area, its words scrolling, its buttons whole ({drawn?.Bounds} in {small})");
-        _ = WindowMessages.Post(Focused(ui, large.Handle), KeyDown, 0x28, 0);
+        Posted(ui, Focused(ui, large.Handle), KeyDown, 0x28);
         int down = large.Drawing()?.Scrolled ?? -1;
-        _ = WindowMessages.Post(Focused(ui, large.Handle), KeyDown, 0x23, 0);
+        Posted(ui, Focused(ui, large.Handle), KeyDown, 0x23);
         int end = large.Drawing()?.Scrolled ?? -1;
-        _ = WindowMessages.Post(Focused(ui, large.Handle), KeyDown, 0x24, 0);
+        Posted(ui, Focused(ui, large.Handle), KeyDown, 0x24);
         QuestionDrawing? home = large.Drawing();
         h.Expect(down > 0 && end > down && home is { Scrolled: 0, Focused: ExamQuestionCopy.RefuseButton }, $"the words scrolled from the keyboard: Down a line, End to the last, Home to the top, \"Not now\" keeping the keyboard throughout ({down}, {end}, {home?.Scrolled})");
         large.Dispose();
@@ -620,6 +620,15 @@ internal static class ExamQuestionTests
                 yield return below;
             }
         }
+    }
+
+    // A message posted as Windows or another program would post it, and handled before anything is read back: work run on the interface
+    // thread can overtake a posted message (Windows Forms runs every call queued while it is running one before it returns to the window's
+    // messages), so the window's messages are let through first.
+    private static void Posted(InterfaceThread ui, IntPtr window, uint message, nint wParam)
+    {
+        _ = WindowMessages.Post(window, message, wParam, 0);
+        ui.Run(Application.DoEvents);
     }
 
     // The window of the control that has the keyboard in the question.
