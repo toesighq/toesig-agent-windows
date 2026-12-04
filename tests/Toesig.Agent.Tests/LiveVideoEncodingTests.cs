@@ -30,6 +30,104 @@ internal static class LiveVideoEncodingTests
         Packed(h);
         Packer(h);
         Check(h);
+        Converted(h);
+    }
+
+    private static void Converted(Harness h)
+    {
+        h.Section("the screen's pixels become NV12 in BT.709's video range, pixel for pixel, the vector paths giving the plain path's bytes (W35-S12-AC1)");
+
+        // BT.709's video-range values for each colour, which BT.601's would miss: red's brightness would be 81, not 63.
+        (string Name, byte R, byte G, byte B, int Y, int Cb, int Cr)[] colours =
+        [
+            ("black", 0, 0, 0, 16, 128, 128), ("white", 255, 255, 255, 235, 128, 128), ("red", 255, 0, 0, 63, 102, 240),
+            ("green", 0, 255, 0, 173, 42, 26), ("blue", 0, 0, 255, 32, 240, 118), ("mid grey", 128, 128, 128, 126, 128, 128),
+        ];
+        string[] off = [.. colours.Where(c =>
+        {
+            Nv12Frame frame = Converted(Solid(4, 2, c.R, c.G, c.B), 4, 2, 16, 4, 2, Nv12Path.Plain);
+            return Math.Abs(frame.Bytes[0] - c.Y) > 1 || Math.Abs(frame.Bytes[8] - c.Cb) > 1 || Math.Abs(frame.Bytes[9] - c.Cr) > 1;
+        }).Select(c => c.Name)];
+        h.Expect(off.Length == 0, off.Length == 0 ? "black, white, red, green, blue and grey are each within a level of BT.709's video-range values" : "off: " + string.Join(", ", off));
+        Nv12Frame grey = Converted(Solid(2, 2, 77, 77, 77), 2, 2, 8, 2, 2, Nv12Path.Plain);
+        h.Expect(grey.Bytes[4] == 128 && grey.Bytes[5] == 128, "a grey has no colour at all: both of its colour values are 128");
+
+        byte[] corner = Solid(4, 4, 0, 0, 0);
+        foreach ((int x, int y) in new[] { (0, 0), (1, 0), (0, 1), (1, 1) })
+        {
+            corner.AsSpan((((y * 4) + x) * 4), 3).Fill(255);
+        }
+
+        Nv12Frame laid = Converted(corner, 4, 4, 16, 4, 4, Nv12Path.Plain);
+        h.Expect(laid.Bytes.AsSpan(0, 16).SequenceEqual(new byte[] { 235, 235, 16, 16, 235, 235, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16 }), "the brightness plane comes first, row by row, the picture's width each");
+        h.Expect(laid.Bytes.Length == 24 && laid.Bytes.AsSpan(16).SequenceEqual(new byte[] { 128, 128, 128, 128, 128, 128, 128, 128 }), "then each two-by-two block's colour pair, blue's then red's, half the size each way");
+        byte[] mixed = Solid(2, 2, 0, 0, 0);
+        mixed.AsSpan(0, 3).Fill(255);
+        Nv12Frame quarter = Converted(mixed, 2, 2, 8, 2, 2, Nv12Path.Plain);
+        h.Expect(quarter.Bytes[4] == 128 && quarter.Bytes[5] == 128 && quarter.Bytes[0] == 235 && quarter.Bytes[1] == 16, "a block's colour pair is computed from all four of its pixels");
+
+        byte[] odd = Solid(5, 3, 0, 0, 0);
+        for (int y = 0; y < 3; y++)
+        {
+            odd.AsSpan(((y * 5) + 4) * 4, 3).Fill(255);
+        }
+
+        odd.AsSpan(2 * 5 * 4, 5 * 4).Fill(255);
+        Nv12Frame cropped = Converted(odd, 5, 3, 20, 4, 2, Nv12Path.Plain);
+        h.Expect(cropped.Bytes.AsSpan(0, 8).ToArray().All(v => v == 16), "an odd source's last column and row are left out, never squeezed in");
+        h.Expect(Nv12.SizeFor(1365, 767) == (1364, 766) && Nv12.SizeFor(1920, 1080) == (1920, 1080), "and the size sent is the source's, each made even");
+
+        var random = new Random(35);
+        Nv12Path[] paths = Nv12.Fastest == Nv12Path.Sse41 ? [Nv12Path.Portable, Nv12Path.Sse41] : [Nv12Path.Portable];
+        string[] differ = [];
+        foreach (int width in new[] { 2, 6, 8, 10, 14, 16, 18, 22, 30, 64, 70 })
+        {
+            int stride = (width * 4) + 12, height = 6;
+            byte[] pixels = new byte[stride * height];
+            random.NextBytes(pixels);
+            byte[] plain = Converted(pixels, width, height, stride, width, height, Nv12Path.Plain).Bytes;
+            differ = [.. differ, .. paths.Where(path => !Converted(pixels, width, height, stride, width, height, path).Bytes.AsSpan().SequenceEqual(plain)).Select(path => $"{path} at {width}")];
+        }
+
+        h.Expect(differ.Length == 0, differ.Length == 0 ? $"random pictures of eleven widths, with padded rows, give the plain way's bytes by every other way this processor can run ({string.Join(" and ", paths)})" : "differ: " + string.Join(", ", differ));
+        h.Expect(Nv12.Fastest != Nv12Path.Plain, $"and the agent uses the quickest of them, here {Nv12.Fastest}");
+
+        bool Refuses(Action convert)
+        {
+            try
+            {
+                convert();
+                return false;
+            }
+            catch (ArgumentException)
+            {
+                return true;
+            }
+        }
+
+        byte[] small = new byte[8 * 4 * 4];
+        h.Expect(Refuses(() => Nv12.Convert(small, 4, 4, 16, new Nv12Frame(8, 4))) && Refuses(() => Nv12.Convert(small, 8, 4, 32, new Nv12Frame(4, 4))), "a source smaller than the picture, or more than a pixel larger, is refused: nothing is scaled here");
+        h.Expect(Refuses(() => Nv12.Convert(small, 8, 4, 16, new Nv12Frame(8, 4))) && Refuses(() => Nv12.Convert(small.AsSpan(0, 64), 8, 4, 32, new Nv12Frame(8, 4))), "and so is a stride shorter than a row, or too few bytes for the rows");
+        h.Expect(Refuses(() => _ = new Nv12Frame(3, 4)) && Refuses(() => _ = new Nv12Frame(4, 0)), "an NV12 picture of an odd or empty size is never made");
+        h.Expect(Nv12.Level(1920, 3840) == 0 && Nv12.Level(3840, 3840) == 0 && Nv12.Level(5120, 3840) == 1 && Nv12.Level(7680, 3840) == 1 && Nv12.Level(1920, 1280) == 1, "a display is sent at its own size up to 3,840 pixels, and wider ones at the largest halving that fits");
+    }
+
+    private static Nv12Frame Converted(byte[] bgra, int width, int height, int stride, int toWidth, int toHeight, Nv12Path path)
+    {
+        var frame = new Nv12Frame(toWidth, toHeight);
+        Nv12.Convert(bgra, width, height, stride, frame, path);
+        return frame;
+    }
+
+    private static byte[] Solid(int width, int height, byte r, byte g, byte b)
+    {
+        byte[] pixels = new byte[width * height * 4];
+        for (int i = 0; i < pixels.Length; i += 4)
+        {
+            (pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]) = (b, g, r, 255);
+        }
+
+        return pixels;
     }
 
     private static void Packed(Harness h)
