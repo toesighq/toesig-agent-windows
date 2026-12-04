@@ -222,10 +222,6 @@ public sealed class SetupWindow : Form
         Display(SetupStep.Welcome);
         Arrange();
         _action.Enabled = false;
-        if (IsHandleCreated)
-        {
-            ScaleToDisplay();
-        }
     }
 
     /// <summary>Whether the window has asked the school where setup is and is ready for the parent, for the tests.</summary>
@@ -429,17 +425,18 @@ public sealed class SetupWindow : Form
         await AfterAsync(problem).ConfigureAwait(true);
     }
 
-    protected override void OnHandleCreated(EventArgs e)
+    // Made on a display at another scale from the one the computer started at: laid out again at this one's before it is seen, once Windows
+    // has made the window and everything in it. Not as the window alone is made: Windows Forms then makes each part, rescaling its face from
+    // the computer's scale to the display's as it does, over the faces set here, which scaled them twice.
+    protected override void OnCreateControl()
     {
-        base.OnHandleCreated(e);
+        base.OnCreateControl();
         ScaleToDisplay();
     }
 
-    // Made on a display at another scale from the one the computer started at: laid out again at this one's before it is seen. Windows can
-    // make the window while it is still being built, so this waits for the last of its parts and is asked again when they are all there.
     private void ScaleToDisplay()
     {
-        if (_action is null || DeviceDpi == _scaledFor)
+        if (DeviceDpi == _scaledFor)
         {
             return;
         }
@@ -1089,6 +1086,20 @@ public sealed class SetupWindow : Form
     {
         float grow = Math.Clamp(_percent / 100f, 1f, 1.5f);
         return Within(new Size(Px((int)(SetupLayout.MinimumSize.Width * grow)), Px((int)(SetupLayout.MinimumSize.Height * grow))));
+    }
+
+    /// <summary>The client size the window opens at on its display, and the smallest it may be made there, for the tests.</summary>
+    internal (Size Opening, Size Smallest) SizesShown => (OpeningClient(), MinimumClient());
+
+    /// <summary>
+    /// The window laid out at <paramref name="client"/>, for the tests. Windows Forms never makes a window larger than the display of the
+    /// computer running them, nor its smallest size larger than that display's working area (CI's display is 1,024 by 768), whatever display
+    /// the window was given; this lays a window given a larger display out at the size it has there, where Windows makes it that size.
+    /// </summary>
+    internal void LayOutAt(Size client)
+    {
+        Size frame = SizeFromClientSize(Size.Empty);
+        UpdateBounds(Left, Top, client.Width + frame.Width, client.Height + frame.Height, client.Width, client.Height);
     }
 
     // A client size whose window, frame included, fits the working area of the display it is on, or opens on.

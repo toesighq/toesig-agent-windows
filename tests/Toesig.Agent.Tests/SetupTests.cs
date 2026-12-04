@@ -556,11 +556,15 @@ internal static class SetupTests
         {
             ui.Run(() =>
             {
-                Size opening = window.ClientSize;
+                // At the sizes the window has on the display it was given, which Windows Forms would cap at the display of the computer running
+                // the tests: opened, then at its smallest.
+                (Size opening, Size smallest) = window.SizesShown;
+                window.LayOutAt(opening);
                 found.AddRange(LayoutFaults(window).Select(fault => $"{where}, {step}: {fault} [{window.Measures}]"));
-                if (window.Width > working.Width || window.Height > working.Height || window.MinimumSize.Width > working.Width || window.MinimumSize.Height > working.Height)
+                Size frame = window.Size - window.ClientSize;
+                if (opening.Width + frame.Width > working.Width || opening.Height + frame.Height > working.Height || smallest.Width > opening.Width || smallest.Height > opening.Height)
                 {
-                    found.Add($"{where}, {step}: the window ({window.Size}, at its smallest {window.MinimumSize}) is larger than the display's working area");
+                    found.Add($"{where}, {step}: the window opens at {opening} and is at its smallest {smallest}, frame and all larger than the display's working area or than it opens at");
                 }
 
 
@@ -587,9 +591,9 @@ internal static class SetupTests
                     }
                 }
                 arrangement.Add(step + ": " + Arranged(window));
-                window.Size = window.MinimumSize;
+                window.LayOutAt(smallest);
                 found.AddRange(LayoutFaults(window).Select(fault => $"{where}, {step}, smallest: {fault} [{window.Measures}]"));
-                window.ClientSize = opening;
+                window.LayOutAt(opening);
             });
             steps += 2;
         }
@@ -643,6 +647,14 @@ internal static class SetupTests
         foreach ((Control control, Rectangle bounds, bool inColumn) in placed)
         {
             string name = Named(control);
+
+            // Every part at its window's scale: a part Windows made before its window (as the column was, by asking for its sideways bar to
+            // be off) takes the scale of the computer's first display, and lays itself out at that one ever after.
+            if (control.DeviceDpi != window.DeviceDpi)
+            {
+                found.Add($"{name} is at {control.DeviceDpi} dots per inch where its window is at {window.DeviceDpi}");
+            }
+
             if (bounds.Width <= 0 || bounds.Height <= 0)
             {
                 found.Add($"{name} has no size");
@@ -759,6 +771,7 @@ internal static class SetupTests
             _ = TextRenderer.MeasureText("x", face);
         }
     }
+
 
     private static void Waiting(Harness h)
     {
@@ -1137,6 +1150,18 @@ internal static class SetupTests
         ui.Run(() => ScaleChanged((Form)Control.FromHandle(panel.Handle)!, panelOwn * 3 / 2));
         h.Expect(Math.Abs(panel.FacesShown()["body"].SizeInPoints - (body * 1.5f)) < 0.05f && panel.QuietFits().All(fit => fit.Width >= fit.Needed), "and the chat panel, told the same, makes its faces again at that scale and fits its buttons to them");
         ui.Run(() => ScaleChanged((Form)Control.FromHandle(panel.Handle)!, panelOwn));
+
+        // And a chat panel made on a computer whose own scale is half again its display's: drawn at its display's once Windows makes it, its
+        // faces scaled once, as setup's window's are.
+        using var elsewhere = new WindowsChatPanel(ui, _ => true, () => null, () => faces, new IndicatorSettings(() => false, () => 100));
+        _ = AtDpi(display * 3 / 2, () =>
+        {
+            elsewhere.Present([new ChatEntry("m1", ChatAuthor.Teacher, "Ms Dube", "Please start on question 4.", false, true)], null, away: false);
+            return 0;
+        });
+        // The face its scope line shows, not the panel's own record of its faces, so a face Windows Forms rescaled over it is what is read.
+        float there = elsewhere.FacesShown()["scope"].SizeInPoints, here = panel.FacesShown()["scope"].SizeInPoints;
+        h.Expect(Math.Abs(there - (here * display / (display * 3 / 2))) < 0.05f, $"and a chat panel made on such a computer is drawn at its display's scale once Windows makes it, the faces its words show scaled once ({there} points, where one made at the display's own scale shows {here})");
         h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
     }
 

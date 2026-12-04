@@ -641,13 +641,21 @@ internal sealed class Column : Panel
 {
     public Column()
     {
+        AutoScroll = true;
+        TabStop = false;
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+    }
+
+    // Sideways scrolling switched off once Windows has made the column with its window: asked for before, Windows makes the column there and
+    // then, on its own at the scale of the computer's first display, with everything later put in it, before the window exists.
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
         AutoScroll = false;
         HorizontalScroll.Enabled = false;
         HorizontalScroll.Visible = false;
         HorizontalScroll.Maximum = 0;
         AutoScroll = true;
-        TabStop = false;
-        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
     }
 }
 

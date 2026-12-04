@@ -767,12 +767,13 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
             return [.. reached];
         }
 
-        protected override void OnHandleCreated(EventArgs e)
+        protected override void OnCreateControl()
         {
-            base.OnHandleCreated(e);
+            base.OnCreateControl();
             if (DeviceDpi != _scaledFor)
             {
-                // Made on a display at another scale from the one the computer started at: laid out again at this one's.
+                // Made on a display at another scale from the one the computer started at: laid out again at this one's, once Windows has
+                // made the panel and everything in it, since Windows Forms rescales each part's face as it makes that part (setup's window).
                 Rescale();
                 Size = Opening();
             }
