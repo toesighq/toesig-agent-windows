@@ -92,6 +92,13 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
         public uint TotalMetadataBufferSize, PointerShapeBufferSize;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PointerShapeInfo
+    {
+        public uint Type, Width, Height, Pitch;
+        public int HotX, HotY;
+    }
+
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct OutputDesc
     {
@@ -504,6 +511,14 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
         private long _frames;
         private TakenAccount _stillsTook;
         private TakenAccount _videoTook;
+
+        // The pointer, which Desktop Duplication leaves out of its frames: where it is and its shape, as Windows last told either of the two
+        // (it tells each change once, to whichever asks first), counted so live video draws it again when it moves on a still screen. The
+        // stills do not draw it (ADR-0082 decision 6); live video does, as the Mac's does (ADR-0089 as amended).
+        private (int X, int Y, bool Visible) _pointer;
+        private PointerShape? _pointerShape;
+        private long _pointerChanges;
+        private long _videoPointer = -1;
         private IntPtr _videoStaging;
         private TextureDesc _videoStagingDesc;
         private Nv12Frame? _video;
@@ -528,7 +543,11 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
             ForgetVideo();
         }
 
-        public void ForgetVideo() => _videoTook.Forget();
+        public void ForgetVideo()
+        {
+            _videoTook.Forget();
+            _videoPointer = -1;
+        }
 
         /// <summary>
         /// Live video's picture at the halving given, when the display changed since live video last took it; null when it did not. The
@@ -615,6 +634,11 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
             int result = ((delegate* unmanaged[Stdcall]<IntPtr, uint, FrameInfo*, IntPtr*, int>)Com.Slot(_duplication, 8))(_duplication, 0, &frame, &resource);
             try
             {
+                if (result >= 0)
+                {
+                    TakePointer(frame);
+                }
+
                 // A picture is never wider than the frame, so a kept one is compared with the width it could be made at.
                 // A kept picture counts only while it is of the newest frame on the card: live video may have taken a newer one meanwhile.
                 int possible = _copied ? Math.Min(width, (int)_mipsDesc.Width) : width;
@@ -675,8 +699,14 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
             int result = ((delegate* unmanaged[Stdcall]<IntPtr, uint, FrameInfo*, IntPtr*, int>)Com.Slot(_duplication, 8))(_duplication, 0, &frame, &resource);
             try
             {
-                // Decide's "kept at this width" is live video's last picture being of the newest frame, at this halving.
-                bool current = _video is not null && _videoTook.Current(_frames, level);
+                if (result >= 0)
+                {
+                    TakePointer(frame);
+                }
+
+                // Decide's "kept at this width" is live video's last picture being of the newest frame, at this halving, with the pointer
+                // where it was drawn: a pointer that moved on a screen that did not is a new picture too.
+                bool current = _video is not null && _videoTook.Current(_frames, level) && _videoPointer == _pointerChanges;
                 switch (Decide(result, frame.LastPresentTime, _copied, current ? 1 : null, 1))
                 {
                     case FrameAction.UseKept:
@@ -772,8 +802,54 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
                 ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, void>)Com.Slot(_context, 15))(_context, _videoStaging, 0);
             }
 
+            if (_pointer.Visible && _pointerShape is { } shape)
+            {
+                PointerDrawing.Draw(_video, shape, _pointer.X, _pointer.Y, level);
+            }
+
             _videoTook.Took(_frames, level);
+            _videoPointer = _pointerChanges;
             return _video;
+        }
+
+        // What a frame says of the pointer, taken by whichever of the two acquired it: where it is, and its shape when it changed, asked of
+        // Windows (IDXGIOutputDuplication::GetFramePointerShape, slot 11) before the frame is released, since it is told only once.
+        private void TakePointer(in FrameInfo frame)
+        {
+            if (frame.LastMouseUpdateTime == 0)
+            {
+                return;
+            }
+
+            (int X, int Y, bool Visible) now = (frame.PointerX, frame.PointerY, frame.PointerVisible != 0);
+            if (now != _pointer)
+            {
+                _pointer = now;
+                _pointerChanges++;
+            }
+
+            // A shape no larger than the largest pointer Windows draws, both masks of a monochrome one at 256 by 256 at four bytes a pixel.
+            if (frame.PointerShapeBufferSize is 0 or > 256 * 256 * 4 * 2)
+            {
+                return;
+            }
+
+            byte[] bytes = new byte[frame.PointerShapeBufferSize];
+            PointerShapeInfo info;
+            uint needed;
+            int got;
+            fixed (byte* at = bytes)
+            {
+                got = ((delegate* unmanaged[Stdcall]<IntPtr, uint, byte*, uint*, PointerShapeInfo*, int>)Com.Slot(_duplication, 11))(_duplication, (uint)bytes.Length, at, &needed, &info);
+            }
+
+            if (got >= 0 && info.Type is 1 or 2 or 4)
+            {
+                var kind = (PointerKind)info.Type;
+                int height = kind == PointerKind.Monochrome ? (int)(info.Height / 2) : (int)info.Height;
+                _pointerShape = new PointerShape(kind, (int)info.Width, height, (int)info.Pitch, info.HotX, info.HotY, bytes);
+                _pointerChanges++;
+            }
         }
 
         private void Open()

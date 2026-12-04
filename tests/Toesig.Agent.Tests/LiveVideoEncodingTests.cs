@@ -31,6 +31,69 @@ internal static class LiveVideoEncodingTests
         Packer(h);
         Check(h);
         Converted(h);
+        Pointed(h);
+    }
+
+    private static void Pointed(Harness h)
+    {
+        h.Section("the pointer drawn into live video's picture, as Windows draws it, at the picture's halving and never past its edges (W35-S12-AC1)");
+
+        static Nv12Frame Black(int width, int height)
+        {
+            var frame = new Nv12Frame(width, height);
+            Array.Fill(frame.Bytes, (byte)16, 0, width * height);
+            Array.Fill(frame.Bytes, (byte)128, width * height, width * height / 2);
+            return frame;
+        }
+
+        static byte Y(Nv12Frame frame, int x, int y) => frame.Bytes[(y * frame.Width) + x];
+
+        // A colour pointer: a 4 by 4 square, opaque red, its hot spot at its corner.
+        byte[] red = [.. Enumerable.Range(0, 16).SelectMany(_ => new byte[] { 0, 0, 255, 255 })];
+        var square = new PointerShape(PointerKind.Colour, 4, 4, 16, 0, 0, red);
+        Nv12Frame frame = Black(32, 32);
+        PointerDrawing.Draw(frame, square, 10, 10, 0);
+        h.Expect(Y(frame, 10, 10) == 63 && Y(frame, 13, 13) == 63 && Y(frame, 9, 10) == 16 && Y(frame, 14, 13) == 16, "a colour pointer is drawn where its hot spot is, in BT.709's video range (red's brightness 63), and nowhere else");
+        h.Expect(frame.Bytes[(32 * 32) + (5 * 32) + 10 + 1] > 128 + 50 && frame.Bytes[(32 * 32) + (5 * 32) + 10] < 128, "and the colour beneath it moves toward its own: red's Cr up, its Cb down");
+
+        byte[] half = [.. Enumerable.Range(0, 16).SelectMany(_ => new byte[] { 255, 255, 255, 128 })];
+        Nv12Frame blended = Black(32, 32);
+        PointerDrawing.Draw(blended, new PointerShape(PointerKind.Colour, 4, 4, 16, 0, 0, half), 4, 4, 0);
+        h.Expect(Y(blended, 4, 4) is > 110 and < 140, $"a pointer half see-through is blended half with the screen ({Y(blended, 4, 4)})");
+
+        var hot = new PointerShape(PointerKind.Colour, 4, 4, 16, 2, 2, red);
+        Nv12Frame offset = Black(32, 32);
+        PointerDrawing.Draw(offset, hot, 10, 10, 0);
+        h.Expect(Y(offset, 8, 8) == 63 && Y(offset, 7, 8) == 16, "its hot spot is the point the pointer is at: a hot spot two in puts its corner two up and left");
+
+        Nv12Frame halved = Black(32, 32);
+        PointerDrawing.Draw(halved, square, 20, 20, 1);
+        h.Expect(Y(halved, 10, 10) == 63 && Y(halved, 11, 11) == 63 && Y(halved, 12, 12) == 16, "on a picture made at a halving of the display, it is drawn at that halving, in place and in size");
+
+        Nv12Frame edge = Black(32, 32);
+        PointerDrawing.Draw(edge, square, -2, -2, 0);
+        PointerDrawing.Draw(edge, square, 30, 31, 0);
+        PointerDrawing.Draw(edge, square, 400, 400, 0);
+        h.Expect(Y(edge, 0, 0) == 63 && Y(edge, 1, 1) == 63 && Y(edge, 31, 31) == 63 && Y(edge, 2, 2) == 16, "a pointer at the picture's edge is drawn as far as the edge and no further, and one past it not at all");
+
+        // A monochrome pointer of one row, four pixels: AND 0 XOR 0 black, AND 0 XOR 1 white, AND 1 XOR 0 the screen, AND 1 XOR 1 inverted.
+        byte[] masks = [0b0011_0000, 0b0101_0000];
+        Nv12Frame grey = Black(8, 2);
+        Array.Fill(grey.Bytes, (byte)100, 0, 16);
+        PointerDrawing.Draw(grey, new PointerShape(PointerKind.Monochrome, 4, 1, 1, 0, 0, masks), 0, 0, 0);
+        h.Expect(Y(grey, 0, 0) == 16 && Y(grey, 1, 0) == 235 && Y(grey, 2, 0) == 100 && Y(grey, 3, 0) == 151, "a monochrome pointer as Windows draws one: black, white, the screen and the screen inverted");
+
+        byte[] masked = [10, 20, 30, 0, 255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 0];
+        Nv12Frame mask = Black(8, 2);
+        Array.Fill(mask.Bytes, (byte)100, 0, 16);
+        PointerDrawing.Draw(mask, new PointerShape(PointerKind.MaskedColour, 4, 1, 16, 0, 0, masked), 0, 0, 0);
+        h.Expect(Y(mask, 0, 0) != 100 && Y(mask, 1, 0) == 151 && Y(mask, 2, 0) == 100 && Y(mask, 3, 0) == 16, "a masked one: its colour where its mask is 0, the screen inverted where it is XORed with a colour, untouched where XORed with black");
+
+        Nv12Frame untouched = Black(32, 32);
+        byte[] before = [.. untouched.Bytes];
+        PointerDrawing.Draw(untouched, square with { Bytes = red[..20] }, 10, 10, 0);
+        PointerDrawing.Draw(untouched, square with { Width = 300 }, 10, 10, 0);
+        h.Expect(untouched.Bytes.AsSpan().SequenceEqual(before), "a shape whose bytes do not hold what it says, or larger than any pointer, is not drawn");
     }
 
     private static void Converted(Harness h)
