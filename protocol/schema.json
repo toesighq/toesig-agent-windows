@@ -3624,6 +3624,41 @@
   "$frame": {
     "protocolVersion": "1.16",
     "headerBytes": 76,
-    "maxPayloadBytes": 262144
+    "maxPayloadBytes": 262144,
+    "streamKinds": {
+      "screen": 0,
+      "camera": 1,
+      "audio": 2,
+      "video": 3
+    },
+    "maxVideoPayloadBytes": 1048576,
+    "video": {
+      "payloadVersion": 1,
+      "maxDescriptionBytes": 512,
+      "unitTypes": [
+        1,
+        5,
+        6,
+        9
+      ],
+      "profiles": [
+        66,
+        77,
+        100
+      ],
+      "avccExtensionProfiles": [
+        100,
+        110,
+        122,
+        144
+      ],
+      "maxLevelIdc": 51,
+      "maxFrameMacroblocks": 36864,
+      "maxSideMacroblocks": 543,
+      "maxSeiBytes": 1024,
+      "maxWidthPx": 3840,
+      "maxFps": 15,
+      "maxBitsPerSecond": 2000000
+    }
   }
 }
