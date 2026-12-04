@@ -11,7 +11,7 @@ using Toesig.Agent.Core.Surfaces;
 namespace Toesig.Agent.Tests;
 
 /// <summary>
-/// @ac(W35-S7-AC1) @ac(W35-S5-AC2) @ac(W35-S5-AC5) @ac(W35-S5-AC7) The session on a real connection to a relay inside the test: an
+/// @ac(W35-S7-AC1) @ac(W35-S5-AC2) @ac(W35-S5-AC5) @ac(W35-S5-AC7) @ac(W35-S4-AC4) @ac(W35-S7-AC2) The session on a real connection to a relay inside the test: an
 /// admission over the wire shows the indicator, starts capture and is acknowledged; the topology and frames in their envelope reach the
 /// relay as binary messages naming the membership; a release over the wire stops capture, clears the indicator and is acknowledged, and no
 /// frame follows its acknowledgement; and the hello reports the screen permission it is given. With an indicator and a capture source that
@@ -38,6 +38,7 @@ internal static class AgentSessionTests
         try
         {
             OverTheWire(h, folder);
+            Owed(h, folder);
         }
         finally
         {
@@ -128,6 +129,84 @@ internal static class AgentSessionTests
 
         stop.Cancel();
         h.Expect(running.Wait(TimeSpan.FromSeconds(10)), "and the connection ends when the agent stops");
+    }
+
+    // A release owed across a reconnect, sent first after the hello as the server sends one (W2-S4-AC3), is applied before anything else and
+    // the agent never admits itself again; an agent that stopped before it could apply one starts again holding nothing, and confirms it all
+    // the same, so the server can close the span (W35-S4-AC4, W35-S7-AC2).
+    private static void Owed(Harness h, string folder)
+    {
+        h.Section("a release owed across a reconnect, the first thing after the hello, applied before anything else and the agent never admitting itself again; and one an agent stopped before applying, confirmed when it starts again holding nothing (W35-S4-AC4, W35-S7-AC2, ADR-0015)");
+
+        using var authority = new TestAuthority();
+        LaunchConfiguration where = LaunchConfiguration.Create("https://" + TestAuthority.Host, "wss://" + TestAuthority.Host + "/ws", _tenant.ToString("D"), [TestAuthority.PinOf(authority.Server)], authority.WriteRoot(folder)).Configuration
+            ?? throw new InvalidOperationException("the test's configuration is refused");
+        var store = new CredentialStore(Path.Combine(folder, "owed-credential"));
+        store.Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
+        DisplayInfo[] displays = [new(0, "display", 1920, 1080, true)];
+
+        // The relay admits on the first hello and drops the connection once the admission is acknowledged; on the next hello the release the
+        // proctor gave while the computer was away is the first thing it sends, with no admission before it.
+        int hellos = 0, acks = 0;
+        using (var relay = new TestRelay(
+            authority,
+            TestRelay.Greeting("10", "300"),
+            answer: text => Kind(text) == "hello" ? (Interlocked.Increment(ref hellos) == 1 ? Admit() : Release()) : null,
+            closeAfter: text => Kind(text) == "admitAck" && Interlocked.Increment(ref acks) == 1))
+        {
+            var connection = new RelayConnection(where, store, "0.1.0", null, relay.Connect, null) { ScreenPermission = () => "granted" };
+            var indicator = new RecordingIndicator();
+            var source = new QuietSource();
+            using var session = new AgentSession(connection, where.Tenant, indicator, sink => new CaptureService(source, () => displays, sink, where.Tenant, () => connection.Device ?? Guid.Empty, TimeProvider.System, TimeSpan.FromHours(1)), _ => { });
+            using var stop = new CancellationTokenSource();
+            Task<RelayResult> running = connection.RunAsync(stop.Token);
+            h.Expect(Until(relay, "admitAck") is not null && session.Capture.IsCapturing && running.Wait(TimeSpan.FromSeconds(10)), "admitted and capturing on the first connection, which the relay then drops");
+            running = connection.RunAsync(stop.Token);
+            string? again = Until(relay, "hello");
+            var heard = new List<string>();
+            string? released = null;
+            for (int i = 0; i < 20 && released is null; i++)
+            {
+                if (relay.Next() is not { } text)
+                {
+                    break;
+                }
+
+                heard.Add(text);
+                released = Kind(text) == "releaseAck" ? text : null;
+            }
+
+            h.Expect(again is not null && Field(again, "activeMembershipId") == _membership.ToString("D"), "the hello on the new connection names the membership the computer still holds");
+            h.Expect(released is not null && Field(released, "membershipId") == _membership.ToString("D") && Applied(released).SequenceEqual(["CAPTURE_STOP", "INDICATOR_CLEAR"]) && Failed(released) == 0, "the owed release, the first thing the relay sends after the hello, is applied and acknowledged with nothing failed");
+            h.Expect(!heard.Exists(text => Kind(text) == "admitAck") && indicator.Shown is null && !session.Capture.IsCapturing, "the student never admitted again: no admission acknowledged on the new connection, the indicator gone and capture stopped");
+            while (relay.NextFrame(TimeSpan.Zero) is not null)
+            {
+                // Frames written before the acknowledgement.
+            }
+
+            int captures = source.Captures;
+            h.Expect(relay.NextFrame(TimeSpan.FromMilliseconds(400)) is null && source.Captures == captures, "and after it nothing is captured and no frame comes");
+            stop.Cancel();
+            _ = running.Wait(TimeSpan.FromSeconds(10));
+        }
+
+        // An agent stopped before it could apply the release starts again holding nothing: the release is still the first thing it hears.
+        using (var relay = new TestRelay(authority, TestRelay.Greeting("10", "300"), answer: text => Kind(text) == "hello" ? Release() : null))
+        {
+            var connection = new RelayConnection(where, store, "0.1.0", null, relay.Connect, null) { ScreenPermission = () => "granted" };
+            var indicator = new RecordingIndicator();
+            var source = new QuietSource();
+            using var session = new AgentSession(connection, where.Tenant, indicator, sink => new CaptureService(source, () => displays, sink, where.Tenant, () => connection.Device ?? Guid.Empty, TimeProvider.System, TimeSpan.FromHours(1)), _ => { });
+            using var stop = new CancellationTokenSource();
+            Task<RelayResult> running = connection.RunAsync(stop.Token);
+            string? hello = Until(relay, "hello");
+            string? confirmed = Until(relay, "releaseAck");
+            h.Expect(hello is not null && Field(hello, "activeMembershipId") is null, "an agent started again holding nothing names no membership in its hello");
+            h.Expect(confirmed is not null && Field(confirmed, "membershipId") == _membership.ToString("D") && Applied(confirmed).SequenceEqual(["CAPTURE_STOP", "INDICATOR_CLEAR"]) && Failed(confirmed) == 0, "and the release owed from before it stopped is confirmed all the same, with nothing failed, so the server can close the span");
+            h.Expect(source.Captures == 0 && indicator.Shown is null && !session.Capture.IsCapturing, "nothing captured and nothing shown for it");
+            stop.Cancel();
+            _ = running.Wait(TimeSpan.FromSeconds(10));
+        }
     }
 
     private static string Admit() =>
