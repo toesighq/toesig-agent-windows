@@ -20,7 +20,7 @@ using Toesig.Agent.Surfaces;
 namespace Toesig.Agent.Tests;
 
 /// <summary>
-/// @ac(W35-S8-AC1) @ac(W35-S8-AC2) @ac(W35-S8-AC3) @ac(W35-S8-AC4) Setup (ADR-0012, ADR-0022, ADR-0072, as the macOS agent's SetupFlow):
+/// @ac(W35-S8-AC1) @ac(W35-S8-AC2) @ac(W35-S8-AC3) @ac(W35-S8-AC4) @ac(W35-S3-AC4) Setup (ADR-0012, ADR-0022, ADR-0072, as the macOS agent's SetupFlow):
 /// the code, the disclosure straight after it, the browsers, the indicator, and the startup entry written last, only once the credential is
 /// read again and the server says again the disclosure is accepted; reopened, it asks the credential and the server where it is, storing
 /// nothing; the disclosure is the server's current one, accepted only once read to its end, with the version shown; Firefox named as a
@@ -200,6 +200,9 @@ internal static class SetupTests
         h.Expect(SetupCopy.Firefox.Contains("cannot be added to Firefox", StringComparison.Ordinal) && SetupCopy.Firefox.Contains("cannot see its tabs", StringComparison.Ordinal) && SetupCopy.Firefox.Contains("teacher is told", StringComparison.Ordinal), "and says plainly that Toesig cannot see Firefox, and that the teacher is told");
         h.Expect(SetupCopy.NotAdded([new("Microsoft Edge", true, true), new("Google Chrome", true, false), new("Firefox", false, false)]) is { } missed && missed.Contains("not added to Google Chrome", StringComparison.Ordinal) && !missed.Contains("Firefox", StringComparison.Ordinal), "a supported browser not reached is named as such, apart from the one that cannot be");
         h.Expect(SetupCopy.NotAdded([new("Microsoft Edge", true, true)]) is null, "and nothing is said when every one was");
+        string Refusal(string reason) => SetupCopy.ForEnrolment(new EnrolmentResult(EnrolmentOutcome.Refused, reason));
+        string hasComputer = Refusal("student_has_computer"), enrolled = Refusal("machine_already_enrolled"), other = Refusal("something_new");
+        h.Expect(hasComputer != enrolled && hasComputer != other && enrolled != other && !hasComputer.Contains('_', StringComparison.Ordinal) && !enrolled.Contains('_', StringComparison.Ordinal), "a student who already has a computer and a computer already enrolled each reach the parent as a plain sentence of its own, never the server's code (W35-S3-AC4)");
         string[] refusals = [.. EnrolmentClient.ToldApart.Select(reason => SetupCopy.ForEnrolment(new EnrolmentResult(EnrolmentOutcome.Refused, reason)))];
         h.Expect(refusals.Distinct().Count() == EnrolmentClient.ToldApart.Count && !refusals.Contains(SetupCopy.ForEnrolment(new EnrolmentResult(EnrolmentOutcome.Refused, "something_new"))), "each refusal the server tells apart reaches the parent as a sentence of its own");
         string[] all = [SetupCopy.WelcomeBody, SetupCopy.DisclosureBody, SetupCopy.BrowsersBody, SetupCopy.Firefox, SetupCopy.IndicatorBody, SetupCopy.DoneBody, .. refusals, .. Enum.GetValues<DeviceAnswer>().Select(SetupCopy.ForAnswer)];
