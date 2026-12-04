@@ -52,8 +52,11 @@ using (mutex)
                 Process process;
                 try
                 {
-                    process = Process.Start(new ProcessStartInfo(agent) { UseShellExecute = false })
-                        ?? throw new InvalidOperationException("no process was started");
+                    // A version whose runtime cannot start exits, and counts towards its rollback, rather than holding a dialog of
+                    // Windows' own on the student's screen.
+                    var start = new ProcessStartInfo(agent) { UseShellExecute = false };
+                    start.Environment["DOTNET_DISABLE_GUI_ERRORS"] = "1";
+                    process = Process.Start(start) ?? throw new InvalidOperationException("no process was started");
                 }
                 catch (Exception error) when (error is Win32Exception or InvalidOperationException)
                 {

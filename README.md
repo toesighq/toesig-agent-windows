@@ -189,6 +189,37 @@ Settings entry, its data (the credential, the log and the school's branding) and
 could not remove. Nothing else on the computer is touched. The school sees that the computer is no longer supervised, and the
 enrolment on the school's side is the school's to remove.
 
+## What is in the package
+
+The package is one zip, one for each processor: `toesig-agent-windows-x64.zip` and `toesig-agent-windows-arm64.zip`. Each holds the
+three programs (the agent, its supervisor and the browser extension's bridge) and the .NET runtime they run on, because installing for one
+Windows user puts nothing where every user of the computer would find it. Everything in it is open source: Toesig's own programs, under
+this repository's licence, and Microsoft's .NET runtime, open source under the MIT licence with notices for what it includes from
+others. Those licences and notices are in the package beside the programs. No third-party installer tool builds or installs it; the
+agent installs itself (`Toesig.Agent.exe install`).
+
+The build holds each package to an exact list of its files: Toesig's own, and the runtime's, each of those named with its SHA-256 in
+a list kept in this repository (`src/Toesig.Agent.Core/Update/runtime-*.txt`), and it refuses a package holding anything else. The list
+is compiled into the agent's library, so when an update arrives, the agent holds the new build's runtime to the list that build's own
+signed library carries.
+
+Only the x64 package is offered for now. The Arm64 one is built on every change so that it keeps building, and is offered only once it
+has run on Arm hardware.
+
+## What Windows itself may say
+
+Windows decides some things about any program it does not know, and the install page will say so plainly:
+
+- **Windows in S mode** runs only programs from the Microsoft Store. Toesig is not in the Store, so it cannot run on a computer in S
+  mode; leaving S mode is a free, one-way change in Windows' own settings, and it is the family's decision, never Toesig's.
+- **Smart App Control**, on a new installation of Windows 11, judges a program it has not seen before and may block it, more often while
+  a program is new and little used. Toesig never asks for it to be turned off.
+- **Microsoft Defender SmartScreen** may warn that the program is not commonly downloaded, until enough people have run that signed
+  build. A warning, or a Defender detection, on a Toesig build is treated as a finding about that build and investigated; Toesig never
+  asks anyone to add an exclusion, to turn off SmartScreen or Defender or to bypass User Account Control.
+
+If Windows warns about or blocks Toesig, leave the warning as it is and tell your child's school, which tells us.
+
 ## What it keeps
 
 When a parent completes setup, the school's server gives the agent a secret of its own, its device credential. The agent keeps
@@ -208,14 +239,21 @@ dotnet build Toesig.Agent.slnx
 ```
 
 Every analyser warning is an error, and CI also checks formatting with
-`dotnet format Toesig.Agent.slnx --verify-no-changes`. The tests are a console program with a harness of their own, so the build
-restores no package from NuGet:
+`dotnet format Toesig.Agent.slnx --verify-no-changes`. The tests are a console program with a harness of their own:
 
 ```powershell
 dotnet run --project tests/Toesig.Agent.Tests
 ```
 
-The agent takes no third-party package.
+The agent takes no third-party package. The only packages the build fetches are Microsoft's own .NET runtime and program host for
+each processor, which the package carries. To build the package and check what is in it:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/package.ps1 -Rid win-x64 -Out <folder> -Tier FAMILY -Version 1.2.3
+```
+
+After the SDK in `global.json` moves to a newer .NET, the runtime changes, and the build refuses the package until the runtime list is
+written again (`-WriteRuntimeList`) and that change is committed.
 
 ## Reporting a security problem
 

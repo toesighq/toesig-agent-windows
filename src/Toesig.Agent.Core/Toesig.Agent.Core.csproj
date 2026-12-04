@@ -15,4 +15,11 @@
     <!-- The protocol schema the agent validates every inbound message against, the refresh's copy byte for byte (ADR-0077). -->
     <EmbeddedResource Include="../../protocol/schema.json" LogicalName="Toesig.Agent.Core.Protocol.schema.json" Visible="false" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- The runtime each processor's package carries, every file with its SHA-256 (ADR-0085 decision 4 as amended): compiled in here so
+         that SignPath's signature on this library covers it, and the updater holds a new build's runtime to the list that build carries. -->
+    <EmbeddedResource Include="Update/runtime-win-x64.txt" LogicalName="Toesig.Agent.Core.Update.runtime-win-x64.txt" />
+    <EmbeddedResource Include="Update/runtime-win-arm64.txt" LogicalName="Toesig.Agent.Core.Update.runtime-win-arm64.txt" />
+  </ItemGroup>
 </Project>

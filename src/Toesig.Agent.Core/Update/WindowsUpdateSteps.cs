@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using Toesig.Agent.Core.Configuration;
@@ -12,10 +13,11 @@ using Toesig.Agent.Core.Findings;
 namespace Toesig.Agent.Core.Update;
 
 /// <summary>
-/// What the updater does on a real Windows computer (W35-S15, ADR-0085): the Windows release feed asked with the device credential over
-/// the pinned connection; the build downloaded over a connection of its own with no credential, https only, at most 200 MB; every program
-/// and library in it checked for a SignPath signature Windows accepts and the agent's version information naming Toesig and the version
-/// offered; the agent in it run as <c>Toesig.Agent.exe version</c>; and the restart handed to the running agent.
+/// What the updater does on a real Windows computer (W35-S15, ADR-0085): the Windows release feed asked, for this computer's processor,
+/// with the device credential over the pinned connection; the build downloaded over a connection of its own with no credential, https only,
+/// at most 200 MB; Toesig's own programs and libraries in it checked for a SignPath signature Windows accepts and for version information
+/// naming Toesig and the version offered, and every other file held to the runtime list the build's own signed library carries; the agent
+/// in it run as <c>Toesig.Agent.exe version</c>; and the restart handed to the running agent.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class WindowsUpdateSteps(
@@ -28,8 +30,15 @@ public sealed class WindowsUpdateSteps(
     Action restart,
     Action<string> log) : IUpdateSteps
 {
-    /// <summary>The feed's path for this platform's build.</summary>
-    public const string FeedPath = "api/agent/release?platform=windows-x64";
+    /// <summary>
+    /// The feed's path for this agent's build: an update is for the processor the agent was built for, so an Arm64 agent asks for Arm64's
+    /// and an x64 one for x64's, an x64 agent running on Arm hardware among them.
+    /// </summary>
+    public static string FeedPath => FeedPathFor(RuntimeInformation.ProcessArchitecture);
+
+    /// <summary>The feed's path for <paramref name="processor"/>'s build.</summary>
+    public static string FeedPathFor(Architecture processor) =>
+        "api/agent/release?platform=windows-" + (processor == Architecture.Arm64 ? "arm64" : "x64");
 
     /// <summary>How long a download may take.</summary>
     public static readonly TimeSpan DownloadTimeout = TimeSpan.FromMinutes(30);
@@ -132,14 +141,54 @@ public sealed class WindowsUpdateSteps(
         return null;
     }
 
-    public string? Signature(string folder, Version version) => SignatureOf(folder, version, SelfSignature.Check);
+    public string? Signature(string folder, Version version) =>
+        SignatureOf(folder, version, SelfSignature.Check, library => RuntimeManifest.ReadFrom(library, RuntimeManifest.ThisProcessor));
 
-    /// <summary>The check, with the signature reader given: for the tests, which have no signed build.</summary>
-    internal static string? SignatureOf(string folder, Version version, Func<IEnumerable<string>, string> signatures)
+    /// <summary>
+    /// Toesig's own programs and libraries, and each program's settings, by name exactly: a build lacking one is refused, so a build without
+    /// its supervisor or its bridge never becomes the one the supervisor starts.
+    /// </summary>
+    internal static readonly string[] OwnFiles =
+    [
+        "Toesig.Agent.exe", "Toesig.Agent.dll", "Toesig.Agent.deps.json", "Toesig.Agent.runtimeconfig.json",
+        "Toesig.Supervisor.exe", "Toesig.Supervisor.dll", "Toesig.Supervisor.deps.json", "Toesig.Supervisor.runtimeconfig.json",
+        "Toesig.Bridge.exe", "Toesig.Bridge.dll", "Toesig.Bridge.deps.json", "Toesig.Bridge.runtimeconfig.json",
+        "Toesig.Agent.Core.dll", "Toesig.Agent.Surfaces.dll",
+    ];
+
+    /// <summary>
+    /// The check, with the signature reader and the runtime list given: for the tests, which have no signed build. Toesig's own programs and
+    /// libraries must all be there, carry the signature Windows accepts from SignPath and name Toesig and the version offered (ADR-0085
+    /// decision 4). Then the runtime list is read from the build's own library, the very file whose signature has just been checked; every
+    /// other file (the runtime's, and the licences) must be named in it with the same SHA-256, and every file it names must be there.
+    /// SignPath signs only Toesig's files, so this is how the runtime's Microsoft-signed files are bound to a signature of Toesig's: a feed
+    /// that is not the school's own cannot swap in another or an older one. The build holds no folder and nothing Windows reads through to
+    /// somewhere else, and its settings load nothing from outside.
+    /// </summary>
+    internal static string? SignatureOf(string folder, Version version, Func<IEnumerable<string>, string> signatures, Func<string, RuntimeManifest?> runtimeOf)
     {
         ArgumentNullException.ThrowIfNull(version);
-        var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
-        string[] signed = [.. Directory.EnumerateFiles(folder, "*", options).Where(file => Path.GetExtension(file).ToLowerInvariant() is ".exe" or ".dll")];
+        ArgumentNullException.ThrowIfNull(runtimeOf);
+        var everything = new EnumerationOptions { RecurseSubdirectories = false, AttributesToSkip = 0, IgnoreInaccessible = false, ReturnSpecialDirectories = false };
+        if (Directory.EnumerateDirectories(folder, "*", everything).Any())
+        {
+            return "it holds a folder of its own";
+        }
+
+        string[] files = [.. Directory.EnumerateFiles(folder, "*", everything)];
+        if (files.Any(file => File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint)))
+        {
+            return "it holds a file Windows reads through to somewhere else";
+        }
+
+        string[] own = [.. files.Where(file => Own(Path.GetFileName(file)))];
+        string? lacking = OwnFiles.FirstOrDefault(name => !own.Any(file => Path.GetFileName(file) == name));
+        if (lacking is not null)
+        {
+            return $"it lacks a file of Toesig's own ({lacking})";
+        }
+
+        string[] signed = [.. own.Where(file => Path.GetExtension(file) is ".exe" or ".dll")];
         string status = signatures(signed);
         if (status != "valid")
         {
@@ -148,17 +197,45 @@ public sealed class WindowsUpdateSteps(
 
         // Every program and library of Toesig's own names Toesig and the version offered in its signed version information, so an older
         // signed library, or another SignPath project's, renamed into the build is refused.
-        foreach (string own in signed.Where(file => Path.GetFileName(file).StartsWith("Toesig.", StringComparison.OrdinalIgnoreCase)))
+        foreach (string mine in signed)
         {
-            FileVersionInfo info = FileVersionInfo.GetVersionInfo(own);
+            FileVersionInfo info = FileVersionInfo.GetVersionInfo(mine);
             if (info.ProductName != "Toesig" || info.ProductVersion?.Split('+')[0] != version.ToString(3))
             {
-                return $"{Path.GetFileName(own)}'s version information does not name Toesig and the version offered";
+                return $"{Path.GetFileName(mine)}'s version information does not name Toesig and the version offered";
             }
         }
 
-        return File.Exists(Path.Combine(folder, "Toesig.Agent.exe")) ? Settings(folder) : "it does not hold the agent's program";
+        // The list from the library whose signature was checked, found by its exact name among the files signed.
+        if (runtimeOf(signed.First(file => Path.GetFileName(file) == "Toesig.Agent.Core.dll")) is not { } runtime)
+        {
+            return "its library does not carry the runtime list it should";
+        }
+
+        foreach (string file in files.Where(file => !Own(Path.GetFileName(file))))
+        {
+            string name = Path.GetFileName(file);
+            if (!runtime.Files.TryGetValue(name, out string? expected))
+            {
+                return $"it holds a file that is neither Toesig's nor in its runtime list ({name})";
+            }
+
+            using FileStream stream = File.OpenRead(file);
+            if (Convert.ToHexStringLower(SHA256.HashData(stream)) != expected)
+            {
+                return $"{name} is not the runtime's file its list names";
+            }
+        }
+
+        string? missing = runtime.Files.Keys.FirstOrDefault(name => !File.Exists(Path.Combine(folder, name)));
+        return missing is not null ? $"it lacks a file of its runtime ({missing})" : Settings(folder);
     }
+
+    // Toesig's own files: its programs and libraries (their symbols inside them, under their signature) and each program's settings, which
+    // the settings check reads. Everything else, the runtime's files and the licences, is held to the list.
+    private static bool Own(string name) =>
+        name.StartsWith("Toesig.", StringComparison.Ordinal)
+        && (Path.GetExtension(name) is ".exe" or ".dll" || name.EndsWith(".deps.json", StringComparison.Ordinal) || name.EndsWith(".runtimeconfig.json", StringComparison.Ordinal));
 
     /// <summary>
     /// The build's settings, which are not signed: a runtime configuration that turns startup hooks on or adds probing paths, or a
@@ -197,9 +274,10 @@ public sealed class WindowsUpdateSteps(
         return null;
     }
 
-    // What a genuine build's runtime configuration holds, and nothing else: any other option (probing paths, a startup hook by either
-    // spelling, a search directory) could load code the signatures never covered, so it is refused, whatever its value.
-    private static readonly HashSet<string> _runtimeOptions = new(StringComparer.Ordinal) { "tfm", "framework", "frameworks", "includedFrameworks", "configProperties" };
+    // What a genuine build's runtime configuration holds, and nothing else: the runtime it carries, its target and its properties. Any
+    // other option (probing paths, a startup hook by either spelling, a search directory, a machine-wide runtime asked for) could load code
+    // the signatures never covered, or find none, so it is refused, whatever its value.
+    private static readonly HashSet<string> _runtimeOptions = new(StringComparer.Ordinal) { "tfm", "includedFrameworks", "configProperties" };
 
     private static readonly Dictionary<string, System.Text.Json.JsonValueKind> _configProperties = new(StringComparer.Ordinal)
     {
@@ -224,6 +302,13 @@ public sealed class WindowsUpdateSteps(
             return true;
         }
 
+        // A build carries its own runtime and names it (ADR-0085 as amended): one that asked for a machine-wide runtime would find none,
+        // since the package's host looks only in its own folder, and a family would meet Windows' own dialog instead of Toesig.
+        if (!options.TryGetProperty("includedFrameworks", out System.Text.Json.JsonElement included) || included.ValueKind != System.Text.Json.JsonValueKind.Array || included.GetArrayLength() == 0)
+        {
+            return true;
+        }
+
         return options.TryGetProperty("configProperties", out System.Text.Json.JsonElement properties)
             && (properties.ValueKind != System.Text.Json.JsonValueKind.Object
                 || properties.EnumerateObject().Any(property => !_configProperties.TryGetValue(property.Name, out System.Text.Json.JsonValueKind kind) || property.Value.ValueKind != kind));
@@ -243,7 +328,10 @@ public sealed class WindowsUpdateSteps(
         text.Contains(':', StringComparison.Ordinal) || text.StartsWith('/') || text.StartsWith('\\')
         || text.Split('/', '\\').Any(part => part == "..");
 
-    public async Task<bool> HealthyAsync(string folder, Version version)
+    public Task<bool> HealthyAsync(string folder, Version version) => HealthyAt(folder, version);
+
+    /// <summary>The health check itself (ADR-0085 decision 6): the build's agent run as <c>Toesig.Agent.exe version</c> says the version offered.</summary>
+    internal static async Task<bool> HealthyAt(string folder, Version version)
     {
         ArgumentNullException.ThrowIfNull(version);
         var start = new ProcessStartInfo(Path.Combine(folder, "Toesig.Agent.exe"))
@@ -251,14 +339,22 @@ public sealed class WindowsUpdateSteps(
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
+            RedirectStandardError = true,
             WorkingDirectory = folder,
         };
+
+        // A build whose runtime cannot start says so by its exit, never by a dialog of Windows' own on the family's screen.
+        start.Environment["DOTNET_DISABLE_GUI_ERRORS"] = "1";
         start.ArgumentList.Add("version");
         using Process process = Process.Start(start) ?? throw new InvalidOperationException("the new agent was not started");
         using var within = new CancellationTokenSource(HealthTimeout);
         try
         {
+            // Both streams read together, so a build that writes a great deal of either cannot stall the check on a full pipe; what it says
+            // of a failure is not kept, since its exit says it.
+            Task<string> failure = process.StandardError.ReadToEndAsync(within.Token);
             string said = await process.StandardOutput.ReadToEndAsync(within.Token).ConfigureAwait(false);
+            _ = await failure.ConfigureAwait(false);
             await process.WaitForExitAsync(within.Token).ConfigureAwait(false);
             return process.ExitCode == 0 && said.Trim() == version.ToString(3);
         }

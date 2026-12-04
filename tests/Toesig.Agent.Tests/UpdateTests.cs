@@ -12,7 +12,9 @@ namespace Toesig.Agent.Tests;
 /// protocol says, its download address https only; a build checked against the feed's SHA-256, unpacked into its version's folder only if
 /// it holds nothing else, signed, and healthy before the pointer the supervisor follows names it; never a downgrade; never during a
 /// membership, asked before the download, before the pointer changes and before the restart; a refused or failed build never installed, said,
-/// and not tried again for a day. Shown on folders of the test's own with a feed and a download the test stands in for.
+/// and not tried again for a day. The runtime's files, which SignPath does not sign, held to the runtime list a build's own signed library
+/// carries, read from it without loading it; and the feed asked for this computer's processor. Shown on folders of the test's own with a
+/// feed and a download the test stands in for.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static class UpdateTests
@@ -22,6 +24,7 @@ internal static class UpdateTests
     public static void Run(Harness h)
     {
         Feed(h);
+        RuntimeList(h);
         string root = Path.Combine(Path.GetTempPath(), "toesig-update-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
@@ -257,6 +260,84 @@ internal static class UpdateTests
         h.Expect(UpdateFailures.Remember(programs, new Version(1, 1, 0), now) && UpdateFailures.FailedAt(programs, new Version(1, 1, 0)) == now && UpdateFailures.FailedAt(programs, new Version(1, 2, 0)) is null, "a rolled-back version is kept as failed, for the updater not to install it again for a day");
     }
 
+    private static void RuntimeList(Harness h)
+    {
+        h.Section("the runtime list a build carries, read strictly and from a library on disk without loading it (ADR-0085 decision 4 as amended)");
+
+        string a = new('a', 64), b = new('b', 64);
+        RuntimeManifest? read = RuntimeManifest.Parse(RuntimeManifest.Write([new("coreclr.dll", a), new("Accessibility.dll", b)]));
+        h.Expect(read is { Files.Count: 2 } && read.Files["Accessibility.dll"] == b && read.Files["coreclr.dll"] == a, "a list as written is read back, each name with its hash");
+        h.Expect(RuntimeManifest.Write([new("b.dll", a), new("a.dll", b)]) == $"{b}  a.dll\n{a}  b.dll\n", "it is written one file a line, hash, two spaces and name, in the order of the names");
+        h.Expect(RuntimeManifest.Parse($"{a}  coreclr.dll\r\n") is { Files.Count: 1 }, "a list a Windows checkout gave Windows line endings still reads");
+        h.Expect(read is not null && !read.Files.ContainsKey("CORECLR.DLL"), "a name is matched exactly, never in another case");
+        string[] malformed =
+        [
+            "",
+            $"{a} coreclr.dll",
+            $"{a.ToUpperInvariant()}  coreclr.dll",
+            $"{a[..63]}  coreclr.dll",
+            $"{a}  ../coreclr.dll",
+            $"{a}  sub/coreclr.dll",
+            $"{a}  coreclr.dll:stream",
+            $"{a}  b.dll\n{a}  a.dll",
+            $"{a}  A.dll\n{b}  a.dll",
+            $"{a}  a.dll\n{a}  a.dll",
+            $"{a}  .hidden",
+        ];
+        h.Expect(malformed.All(text => RuntimeManifest.Parse(text) is null), "and nothing else is: not an empty list, one space, a hash in capitals or cut short, a folder or a stream in a name, names out of order, a name said twice in one case or two nor a hidden name");
+
+        foreach (string processor in (string[])["win-x64", "win-arm64"])
+        {
+            h.Expect(RuntimeManifest.Compiled(processor) is { Files.Count: > 200 }, $"{processor}'s list is compiled into the agent's library");
+        }
+
+#if TOESIG_DEVELOPMENT
+        const string Built = "Debug";
+#else
+        const string Built = "Release";
+#endif
+        string folder = Path.Combine(Repository.Root(), "src", "Toesig.Agent", "bin", Built, "net10.0-windows");
+        RuntimeManifest? onDisk = RuntimeManifest.ReadFrom(Path.Combine(folder, "Toesig.Agent.Core.dll"), "win-x64");
+        RuntimeManifest? compiled = RuntimeManifest.Compiled("win-x64");
+        h.Expect(onDisk is not null && compiled is not null && onDisk.Files.Count == compiled.Files.Count && onDisk.Files.All(file => compiled.Files[file.Key] == file.Value), "the list is read from a build's library on disk, the same list as compiled in");
+        h.Expect(RuntimeManifest.ReadFrom(Path.Combine(folder, "Toesig.Agent.Core.dll"), "win-ia64") is null && RuntimeManifest.ReadFrom(Path.Combine(folder, "Toesig.Agent.Surfaces.dll"), "win-x64") is null && RuntimeManifest.ReadFrom(Path.Combine(folder, "Toesig.Agent.runtimeconfig.json"), "win-x64") is null && RuntimeManifest.ReadFrom(Path.Combine(folder, "missing.dll"), "win-x64") is null, "and nothing is read from a library without that list, from a file that is not a library or from no file at all");
+
+        // A library cut short or damaged anywhere in its headers gives no list and never an exception, which would be the updater's to catch.
+        byte[] library = File.ReadAllBytes(Path.Combine(folder, "Toesig.Agent.Core.dll"));
+        string damaged = Path.Combine(Path.GetTempPath(), "toesig-damaged-" + Guid.NewGuid().ToString("N") + ".dll");
+        bool allNull = true;
+        try
+        {
+            var random = new Random(36);
+            for (int round = 0; round < 200; round++)
+            {
+                byte[] copy = round % 4 == 0 ? library[..random.Next(1, library.Length)] : (byte[])library.Clone();
+                if (round % 4 != 0)
+                {
+                    for (int flips = 0; flips < 8; flips++)
+                    {
+                        copy[random.Next(0, Math.Min(copy.Length, 4096))] = (byte)random.Next(256);
+                    }
+                }
+
+                File.WriteAllBytes(damaged, copy);
+                allNull &= RuntimeManifest.ReadFrom(damaged, "win-x64") is null or { Files.Count: > 200 };
+            }
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            allNull = false;
+        }
+        finally
+        {
+            File.Delete(damaged);
+        }
+
+        h.Expect(allNull, "a library cut short or damaged in its first pages gives no list, or the whole list, and never an exception");
+
+        h.Expect(WindowsUpdateSteps.FeedPathFor(System.Runtime.InteropServices.Architecture.Arm64).EndsWith("platform=windows-arm64", StringComparison.Ordinal) && WindowsUpdateSteps.FeedPathFor(System.Runtime.InteropServices.Architecture.X64).EndsWith("platform=windows-x64", StringComparison.Ordinal), "the feed is asked for the processor the agent was built for: an Arm64 agent asks for Arm64's build, an x64 one for x64's");
+    }
+
     private static void OnWindows(Harness h)
     {
         h.Section("on Windows: the new agent's version information and signature, and its health check, against the agent the tests build (W35-S15-AC1, AC3)");
@@ -269,16 +350,79 @@ internal static class UpdateTests
         string folder = Path.Combine(Repository.Root(), "src", "Toesig.Agent", "bin", Built, "net10.0-windows");
         string said = System.Diagnostics.FileVersionInfo.GetVersionInfo(Path.Combine(folder, "Toesig.Agent.exe")).ProductVersion?.Split('+')[0] ?? "";
         Version built = Version.Parse(said);
-        h.Expect(WindowsUpdateSteps.SignatureOf(folder, built, _ => "valid") is null, "a build whose programs are all signed and whose agent names Toesig and the version offered passes");
-        h.Expect(WindowsUpdateSteps.SignatureOf(folder, new Version(9, 9, 9), _ => "valid") is { } other && other.Contains("version information", StringComparison.Ordinal), "one whose agent names another version is refused");
-        h.Expect(WindowsUpdateSteps.SignatureOf(folder, built, _ => "unsigned") is { } unsigned && unsigned.Contains("unsigned", StringComparison.Ordinal) && WindowsUpdateSteps.SignatureOf(folder, built, _ => "unknown") is not null && WindowsUpdateSteps.SignatureOf(folder, built, _ => "mismatch") is not null, "and one whose programs are unsigned, signed otherwise, or whose signature Windows cannot say, is refused unconditionally");
-        var paths = new List<string>();
-        _ = WindowsUpdateSteps.SignatureOf(folder, built, given =>
+        // A build of its own: Toesig's three programs and two libraries as the tests build them, each program's settings as a package writes
+        // them (carrying its own runtime), and one runtime file and the licence with the list naming them, as a package carries one in its
+        // signed library (the real package and its real list are PackageTests').
+        string mine = Path.Combine(Path.GetTempPath(), "toesig-built-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(mine);
+        try
         {
-            paths.AddRange(given);
-            return "valid";
-        });
-        h.Expect(paths.Any(path => path.EndsWith("Toesig.Agent.exe", StringComparison.OrdinalIgnoreCase)) && paths.Any(path => path.EndsWith("Toesig.Agent.Core.dll", StringComparison.OrdinalIgnoreCase)) && paths.All(path => path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)), "every program and library in the build is checked, the agent and its libraries among them");
+            foreach (string program in (string[])["Toesig.Agent", "Toesig.Supervisor", "Toesig.Bridge"])
+            {
+                // The supervisor shows no window, so it builds for plain .NET; the others for Windows.
+                string bin = Path.Combine(Repository.Root(), "src", program, "bin", Built, program == "Toesig.Supervisor" ? "net10.0" : "net10.0-windows");
+                foreach (string kind in (string[])[".exe", ".dll", ".deps.json"])
+                {
+                    File.Copy(Path.Combine(bin, program + kind), Path.Combine(mine, program + kind));
+                }
+
+                File.WriteAllText(Path.Combine(mine, program + ".runtimeconfig.json"), """{"runtimeOptions":{"tfm":"net10.0","includedFrameworks":[{"name":"Microsoft.NETCore.App","version":"10.0.0"}]}}""");
+            }
+
+            File.Copy(Path.Combine(folder, "Toesig.Agent.Core.dll"), Path.Combine(mine, "Toesig.Agent.Core.dll"));
+            File.Copy(Path.Combine(folder, "Toesig.Agent.Surfaces.dll"), Path.Combine(mine, "Toesig.Agent.Surfaces.dll"));
+            byte[] runtimeBytes = [1, 2, 3, 4, 5], licence = Encoding.UTF8.GetBytes("Apache License, Version 2.0");
+            File.WriteAllBytes(Path.Combine(mine, "runtime.dll"), runtimeBytes);
+            File.WriteAllBytes(Path.Combine(mine, "LICENSE.txt"), licence);
+            RuntimeManifest listed = RuntimeManifest.Parse(RuntimeManifest.Write([new("runtime.dll", Convert.ToHexStringLower(SHA256.HashData(runtimeBytes))), new("LICENSE.txt", Convert.ToHexStringLower(SHA256.HashData(licence)))]))!;
+            var askedOf = new List<string>();
+            string? Check(Version version, Func<IEnumerable<string>, string> signatures, RuntimeManifest? runtime = null) =>
+                WindowsUpdateSteps.SignatureOf(mine, version, signatures, library =>
+                {
+                    askedOf.Add(library);
+                    return runtime ?? listed;
+                });
+
+            h.Expect(Check(built, _ => "valid") is null, "a build passes when its own programs are signed and name Toesig and the version offered, its runtime and licence named in its list");
+            h.Expect(askedOf.SequenceEqual([Path.Combine(mine, "Toesig.Agent.Core.dll")]), "the list is read from the library whose signature was checked, found by its exact name");
+            h.Expect(Check(new Version(9, 9, 9), _ => "valid") is { } other && other.Contains("version information", StringComparison.Ordinal), "one whose agent names another version is refused");
+            h.Expect(Check(built, _ => "unsigned") is { } unsigned && unsigned.Contains("unsigned", StringComparison.Ordinal) && Check(built, _ => "unknown") is not null && Check(built, _ => "mismatch") is not null, "and one whose own programs are unsigned, signed by another or unreadable to Windows is refused unconditionally");
+            var paths = new List<string>();
+            _ = Check(built, given =>
+            {
+                paths.AddRange(given);
+                return "valid";
+            });
+            h.Expect(paths.Any(path => path.EndsWith("Toesig.Agent.exe", StringComparison.Ordinal)) && paths.Any(path => path.EndsWith("Toesig.Agent.Core.dll", StringComparison.Ordinal)) && paths.All(path => Path.GetFileName(path).StartsWith("Toesig.", StringComparison.Ordinal) && (path.EndsWith(".exe", StringComparison.Ordinal) || path.EndsWith(".dll", StringComparison.Ordinal))), "the signature is asked of Toesig's own programs and libraries, the agent and its libraries among them, and never of the runtime's");
+            RuntimeManifest withoutRuntime = RuntimeManifest.Parse(RuntimeManifest.Write([new("LICENSE.txt", Convert.ToHexStringLower(SHA256.HashData(licence))), new("other.dll", new string('0', 64))]))!;
+            h.Expect(Check(built, _ => "valid", withoutRuntime) == "it holds a file that is neither Toesig's nor in its runtime list (runtime.dll)", "a file the list does not name is refused, by name");
+            h.Expect(WindowsUpdateSteps.SignatureOf(mine, built, _ => "valid", _ => null) == "its library does not carry the runtime list it should", "and a build whose library carries no list at all");
+            File.WriteAllBytes(Path.Combine(mine, "runtime.dll"), [1, 2, 3, 4, 6]);
+            h.Expect(Check(built, _ => "valid") is { } changed && changed.Contains("is not the runtime's file", StringComparison.Ordinal), "a runtime file whose bytes are not the ones its list names is refused: an older or another Microsoft file cannot be swapped in");
+            File.Delete(Path.Combine(mine, "runtime.dll"));
+            h.Expect(Check(built, _ => "valid") is { } lacking && lacking.Contains("lacks a file of its runtime", StringComparison.Ordinal), "and one missing a file its list names");
+            File.WriteAllBytes(Path.Combine(mine, "runtime.dll"), runtimeBytes);
+            Directory.CreateDirectory(Path.Combine(mine, "de"));
+            h.Expect(Check(built, _ => "valid") is { } nested && nested.Contains("folder", StringComparison.Ordinal), "and one holding a folder of its own");
+            Directory.Delete(Path.Combine(mine, "de"));
+            File.WriteAllText(Path.Combine(mine, "Toesig.Agent.DLL.txt"), "x");
+            h.Expect(Check(built, _ => "valid") is not null, "and a file that only looks like Toesig's");
+            File.Delete(Path.Combine(mine, "Toesig.Agent.DLL.txt"));
+            File.WriteAllText(Path.Combine(mine, "Toesig.Agent.pdb"), "symbols nobody signed");
+            h.Expect(Check(built, _ => "valid") is { } symbols && symbols.Contains("Toesig.Agent.pdb", StringComparison.Ordinal), "and a loose symbol file, which no signature covers: a program's symbols are inside it");
+            File.Delete(Path.Combine(mine, "Toesig.Agent.pdb"));
+            File.WriteAllText(Path.Combine(mine, "LICENSE.txt"), "another licence");
+            h.Expect(Check(built, _ => "valid") is { } relicensed && relicensed.Contains("LICENSE.txt", StringComparison.Ordinal), "and a licence that is not the one the list names");
+            File.WriteAllBytes(Path.Combine(mine, "LICENSE.txt"), licence);
+            File.Move(Path.Combine(mine, "Toesig.Supervisor.exe"), Path.Combine(mine, "elsewhere"));
+            h.Expect(Check(built, _ => "valid") is { } noSupervisor && noSupervisor.Contains("Toesig.Supervisor.exe", StringComparison.Ordinal), "and a build without its supervisor, which would never start again");
+            File.Move(Path.Combine(mine, "elsewhere"), Path.Combine(mine, "Toesig.Supervisor.exe"));
+            h.Expect(Check(built, _ => "valid") is null, "while the build put back as it was passes again");
+        }
+        finally
+        {
+            ReleasePackage.RemoveQuietly(mine);
+        }
 
         string hooked = Path.Combine(Path.GetTempPath(), "toesig-settings-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(hooked);
@@ -292,7 +436,13 @@ internal static class UpdateTests
             h.Expect(WindowsUpdateSteps.Settings(hooked) is not null, "and one naming a startup hook by the runtime's other spelling: only the options a genuine build writes are let through");
             File.WriteAllText(Path.Combine(hooked, "Toesig.Agent.runtimeconfig.json"), """{"runtimeOptions":{"additionalProbingPaths":["x"]},"runtimeOptions":{"tfm":"net10.0"}}""");
             h.Expect(WindowsUpdateSteps.Settings(hooked) is not null, "and one saying an option twice, the runtime reading the first and .NET the last");
-            File.WriteAllText(Path.Combine(hooked, "Toesig.Agent.runtimeconfig.json"), """{"runtimeOptions":{"configProperties":{"System.StartupHookProvider.IsSupported":false}}}""");
+            File.WriteAllText(Path.Combine(hooked, "Toesig.Agent.runtimeconfig.json"), """{"runtimeOptions":{"framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}""");
+            h.Expect(WindowsUpdateSteps.Settings(hooked) is not null, "and one asking for a machine-wide runtime instead of carrying its own, which would find none and leave Windows' dialog on the family's screen");
+            File.WriteAllText(Path.Combine(hooked, "Toesig.Agent.runtimeconfig.json"), """{"runtimeOptions":{"includedFrameworks":[{"name":"Microsoft.NETCore.App","version":"10.0.0"}],"frameworks":[{"name":"Microsoft.WindowsDesktop.App","version":"10.0.0"}]}}""");
+            h.Expect(WindowsUpdateSteps.Settings(hooked) is not null, "or asking for one beside the runtime it carries");
+            File.WriteAllText(Path.Combine(hooked, "Toesig.Agent.runtimeconfig.json"), """{"runtimeOptions":{"tfm":"net10.0"}}""");
+            h.Expect(WindowsUpdateSteps.Settings(hooked) is not null, "or naming no runtime at all");
+            File.WriteAllText(Path.Combine(hooked, "Toesig.Agent.runtimeconfig.json"), """{"runtimeOptions":{"includedFrameworks":[{"name":"Microsoft.NETCore.App","version":"10.0.0"}],"configProperties":{"System.StartupHookProvider.IsSupported":false}}}""");
             string[] reaching = ["""{"libraries":{"x":{"path":"../outside"}}}""", """{"targets":{"t":{"x":{"runtime":{"C:/x/evil.dll":{}}}}}}""", """{"targets":{"t":{"x":{"runtime":{"//attacker/share/evil.dll":{}}}}}}""", "{\"libraries\":{\"x\":{\"path\":\"\\u002e\\u002e/evil\"}}}"];
             bool allRefused = true;
             foreach (string deps in reaching)
@@ -306,7 +456,8 @@ internal static class UpdateTests
             File.WriteAllText(Path.Combine(hooked, "appsettings.json"), "{}");
             h.Expect(WindowsUpdateSteps.Settings(hooked) is { } extra && extra.Contains("does not use", StringComparison.Ordinal), "and one holding a settings file the runtime does not use");
             File.Delete(Path.Combine(hooked, "appsettings.json"));
-            h.Expect(WindowsUpdateSteps.Settings(hooked) is null && WindowsUpdateSteps.Settings(folder) is null, "while hooks turned off, and the build the tests make, pass");
+            h.Expect(WindowsUpdateSteps.Settings(hooked) is null, "while a build carrying its runtime with hooks turned off passes");
+            h.Expect(WindowsUpdateSteps.Settings(folder) is not null, "and the build the tests make, which asks for the machine's runtime, is not one an update takes");
         }
         finally
         {

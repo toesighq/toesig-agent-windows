@@ -8,7 +8,10 @@ namespace Toesig.Agent.Tests;
 /// on a named runner image) and how it is held (a read-only token, every action pinned to a full commit, checkout keeping no
 /// credentials). The commands are read as the workflow runs them, comments skipped and each matched from its start, so a command
 /// echoed or commented out does not count. Each rule is shown failing on a planted workflow first, so loosening the real one fails
-/// this suite. And the build settings the release depends on, which only the root Directory.Build.props may set.
+/// this suite. And the build settings the release depends on, which only the root Directory.Build.props may set. @ac(W35-S16-AC3)
+/// @ac(W35-S16-AC5) The package built for x64 and Arm64 on every push and checked: an untouched copy accepted, each planted copy refused by
+/// its own rule alone; and the package built before the tests and given, with its version, to both test runs. No step may carry on after
+/// it fails.
 /// </summary>
 internal static partial class WorkflowTests
 {
@@ -20,6 +23,35 @@ internal static partial class WorkflowTests
     private const string ElevationBuild = "if out=$(dotnet build src/Toesig.Supervisor --no-restore --no-dependencies --configuration Release \"-p:$planted\"";
     private const string ElevationRefusal = "grep -q \"A shipped executable\"";
     private const string ElevationPathBuild = "if out=$(dotnet build SRC/Toesig.Supervisor --no-restore --no-dependencies --configuration Release -p:ApplicationManifest=../../tests/fixtures/elevation/require-administrator.manifest";
+
+    private const string PackageLoop = "for rid in win-x64 win-arm64; do";
+    private const string PackageRun = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Rid $rid -Out \"$out\" -Tier FAMILY -Version 0.0.1 || { echo \"$rid: the package was refused\"; exit 1; }";
+    private const string PackageBase = "base=\"$out/toesig-agent-windows-x64\"";
+    private const string PackageCheck = "check() { powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Rid win-x64 -Out \"$out/planted\" -Tier \"${tier:-FAMILY}\" -Version \"${version:-0.0.1}\" -CheckOnly 2>&1; }";
+    private const string PositiveControl = "res=$(check) || { echo \"$res\"; echo \"an untouched copy of the package was refused\"; exit 1; }";
+    private const string PlantCheck = "if res=$(check); then";
+    private const string PlantRefusal = "[ \"$(grep -c '^REFUSED' <<< \"$res\")\" = \"${4:-1}\" ] && grep -qF -- \"REFUSED: $3\" <<< \"$res\" || { echo \"$res\"; echo \"$1: refused, but not by its own rule alone\"; exit 1; }";
+    private const string PackagesGiven = "TOESIG_PACKAGES: ${{ runner.temp }}/package\n          TOESIG_PACKAGE_VERSION: 0.0.1";
+
+    // Each plant exactly as the workflow runs it: what is planted, and the one refusal that must say why. Weakening a plant's command or
+    // its expected refusal fails this suite as surely as leaving the plant out.
+    private static readonly string[] _plants =
+    [
+        "plant \"a Windows library\" \"cp /c/Windows/System32/version.dll .\" \"not one of this package's files: version.dll\"",
+        "plant \"a hidden file\" \"cp hostfxr.dll notes.dll && attrib +h notes.dll\" \"not one of this package's files: notes.dll\"",
+        "plant \"a folder of its own\" \"mkdir de\" \"a folder of its own: de\"",
+        "plant \"the symbol reader\" \"cp hostfxr.dll Microsoft.DiaSymReader.Native.amd64.dll\" \"not one of this package's files: Microsoft.DiaSymReader.Native.amd64.dll\"",
+        "plant \"a runtime file changed\" \"printf x >> coreclr.dll\" \"coreclr.dll is not the runtime's file this package is built with\"",
+        "plant \"a runtime file missing\" \"rm clrjit.dll\" \"missing from the package: clrjit.dll\"",
+        "plant \"an Arm64 program in the x64 package\" \"cp '$out/toesig-agent-windows-arm64/Toesig.Bridge.exe' Toesig.Bridge.exe\" \"Toesig.Bridge.exe is built for machine 0xAA64, not x64\"",
+        "plant \"a program asking for a machine-wide runtime\" \"sed -i 's/\\\"includedFrameworks\\\"/\\\"framework\\\": {\\\"name\\\": \\\"Microsoft.NETCore.App\\\", \\\"version\\\": \\\"10.0.0\\\"}, \\\"includedFrameworks\\\"/' Toesig.Supervisor.runtimeconfig.json\" \"Toesig.Supervisor would look for a machine-wide .NET runtime\"",
+        "plant \"a Toesig library of another product\" \"cp hostfxr.dll Toesig.Bridge.dll\" \"Toesig.Bridge.dll does not name the product Toesig\"",
+        "plant \"a library carrying another runtime list\" \"sed -b -i 's/  Accessibility.dll/  Accessibility.dlx/' Toesig.Agent.Core.dll\" \"the agent's library does not carry the runtime list as committed: build again\"",
+        "plant \"a program needing a file the package lacks\" \"sed -i 's/\\\"System.Runtime.dll\\\": {/\\\"System.Runtimx.dll\\\": {/' Toesig.Supervisor.deps.json\" \"Toesig.Supervisor needs System.Runtimx.dll, which this package does not hold\"",
+        "plant \"a program needing a newer runtime file than the package holds\" \"sed -i '/\\\"System.Runtime.dll\\\": {/{n;s/\\\"assemblyVersion\\\": \\\"10/\\\"assemblyVersion\\\": \\\"99/}' Toesig.Supervisor.deps.json\" \"Toesig.Supervisor needs a later System.Runtime.dll than this package holds\"",
+        "tier=IN_PERSON plant \"a package checked as another tier\" \"true\" \"the agent does not carry the tier IN_PERSON\"",
+        "version=0.0.2 plant \"a package checked as another version\" \"true\" \"Toesig.Agent.exe is not version 0.0.2\" 8",
+    ];
 
     // A guard shown refusing: the build it must stop, a failed run if that build succeeds, and, right after, a check that the guard
     // stopped it (its own check, not another guard's further on).
@@ -34,6 +66,23 @@ internal static partial class WorkflowTests
     {
         h.Section("the workflow rules themselves can fail (planted workflows)");
 
+        string packageStep = string.Join('\n',
+            "      - name: package",
+            "        shell: bash",
+            "        run: |",
+            "          " + PackageLoop,
+            "            " + PackageRun,
+            "          done",
+            "          " + PackageBase,
+            "          " + PackageCheck,
+            "          " + PositiveControl,
+            "          plant() {",
+            "            " + PlantCheck,
+            "              echo \"$res\"; echo \"$1: accepted\"; exit 1",
+            "            fi",
+            "            " + PlantRefusal,
+            "          }",
+            "          " + string.Join("\n          ", _plants));
         string good = string.Join('\n',
             "on:", "  push:", "    branches: [main]", "  pull_request:",
             "permissions:", "  contents: read",
@@ -42,7 +91,11 @@ internal static partial class WorkflowTests
             "      - run: dotnet restore Toesig.Agent.slnx --locked-mode",
             "      - run: dotnet build Toesig.Agent.slnx --no-restore --configuration Release",
             "      - run: dotnet format Toesig.Agent.slnx --verify-no-changes --no-restore",
-            "      - run: dotnet run --project tests/Toesig.Agent.Tests --configuration Release --no-build",
+            packageStep,
+            "      - name: test",
+            "        env:",
+            "          " + PackagesGiven,
+            "        run: dotnet run --project tests/Toesig.Agent.Tests --configuration Release --no-build",
             "      - name: guard",
             "        shell: bash",
             "        run: |",
@@ -67,7 +120,10 @@ internal static partial class WorkflowTests
             "          fi",
             "          " + ElevationRefusal + " <<< \"$out\" || exit 1",
             "      - run: dotnet build Toesig.Agent.slnx --no-restore --configuration Debug",
-            "      - run: dotnet run --project tests/Toesig.Agent.Tests --configuration Debug --no-build");
+            "      - name: test the development configuration",
+            "        env:",
+            "          " + PackagesGiven,
+            "        run: dotnet run --project tests/Toesig.Agent.Tests --configuration Debug --no-build");
         h.Expect(Problems(good).Count == 0, Problems(good).Count == 0 ? "a workflow that keeps every rule passes" : "the planted workflow: " + string.Join("; ", Problems(good)));
         h.Expect(Problems(good.Replace("contents: read", "contents: write")).Count > 0, "a token that can write is refused");
         h.Expect(Problems(good.Replace("@" + new string('a', 40), "@v4")).Count > 0, "an action pinned to a tag is refused");
@@ -75,8 +131,8 @@ internal static partial class WorkflowTests
         h.Expect(Problems(good.Replace("windows-2025", "windows-latest")).Count > 0, "a moving runner image is refused");
         h.Expect(Problems(good.Replace(" --locked-mode", "")).Count > 0, "a restore that may change the lock files is refused");
         h.Expect(Problems(good.Replace("run: dotnet format", "run: echo skipped # dotnet format")).Count > 0, "a format check echoed instead of run is refused");
-        h.Expect(Problems(good.Replace("- run: dotnet run --project tests/Toesig.Agent.Tests --configuration Release", "- run: echo")).Count > 0, "a workflow that never tests the release build is refused");
-        h.Expect(Problems(good.Replace("- run: dotnet run --project tests/Toesig.Agent.Tests --configuration Debug", "- run: echo # dotnet run --project tests/Toesig.Agent.Tests --configuration Debug")).Count > 0, "a workflow that never tests the development build is refused");
+        h.Expect(Problems(good.Replace("run: dotnet run --project tests/Toesig.Agent.Tests --configuration Release", "run: echo")).Count > 0, "a workflow that never tests the release build is refused");
+        h.Expect(Problems(good.Replace("run: dotnet run --project tests/Toesig.Agent.Tests --configuration Debug", "run: echo # dotnet run --project tests/Toesig.Agent.Tests --configuration Debug")).Count > 0, "a workflow that never tests the development build is refused");
         h.Expect(Problems(good.Replace("  pull_request:\n", "")).Count > 0, "a workflow that skips pull requests is refused");
         h.Expect(Problems(good.Replace(" -p:DefineConstants=TOESIG_DEVELOPMENT", "")).Count > 0, "a workflow that never asks a release build for the constant is refused");
         h.Expect(Problems(good.Replace("echo \"$out\"; exit 1", "echo \"$out\"; true")).Count > 0, "and one that does not fail when that build succeeds");
@@ -88,6 +144,21 @@ internal static partial class WorkflowTests
         h.Expect(Problems(good.Replace("echo path built; exit 1\n          fi\n          " + ElevationRefusal, "echo path built; exit 1\n          fi\n          # " + ElevationRefusal)).Count > 0, "and one whose path case leans on another guard's check");
         h.Expect(Problems(good.Replace("echo built; exit 1", "echo built; true")).Count > 0, "and one that does not fail when that build succeeds");
         h.Expect(Problems(good.Replace("          " + ElevationRefusal, "          # " + ElevationRefusal)).Count > 0, "and one that does not check the elevation guard refused it");
+        h.Expect(Problems(good.Replace(PackageLoop, "for rid in win-x64; do")).Count > 0, "a workflow that never builds the Arm64 package is refused");
+        h.Expect(Problems(good.Replace("            " + PackageRun, "            echo skipped")).Count > 0, "and one that never builds the package at all");
+        h.Expect(Problems(good.Replace("echo \"$1: accepted\"; exit 1", "echo \"$1: accepted\"; true")).Count > 0, "and one that does not fail when a planted package is accepted");
+        h.Expect(Problems(good.Replace("            " + PlantRefusal, "            # " + PlantRefusal)).Count > 0, "and one that does not check the refusal came from the package's own check");
+        h.Expect(Problems(good.Replace("          " + _plants[4], "          # " + _plants[4])).Count > 0, "and one that leaves a plant out");
+        h.Expect(Problems(good.Replace("\"a folder of its own: de\"", "\"de\"")).Count > 0, "and one that weakens what a plant's refusal must say");
+        h.Expect(Problems(good.Replace("attrib +h notes.dll", "true")).Count > 0, "and one whose planted file is no longer hidden");
+        h.Expect(Problems(good.Replace("        env:\n          " + PackagesGiven + "\n        run: dotnet run --project tests/Toesig.Agent.Tests --configuration Release", "        run: dotnet run --project tests/Toesig.Agent.Tests --configuration Release")).Count > 0, "a workflow whose release tests are not given the packages is refused");
+        h.Expect(Problems(good.Replace("        env:\n          " + PackagesGiven + "\n        run: dotnet run --project tests/Toesig.Agent.Tests --configuration Debug", "        run: dotnet run --project tests/Toesig.Agent.Tests --configuration Debug")).Count > 0, "and one whose development tests are not");
+        h.Expect(Problems(good.Replace(PackagesGiven, "TOESIG_PACKAGES: ${{ runner.temp }}/elsewhere")).Count > 0, "and one that names another folder for them");
+        string late = good.Replace(packageStep + "\n", "", StringComparison.Ordinal).Replace("      - run: dotnet build Toesig.Agent.slnx --no-restore --configuration Debug", packageStep + "\n      - run: dotnet build Toesig.Agent.slnx --no-restore --configuration Debug", StringComparison.Ordinal);
+        h.Expect(late != good && Problems(late).Count > 0, "and one that tests before the package is built");
+        h.Expect(Problems(good.Replace("          " + PositiveControl, "          # " + PositiveControl)).Count > 0, "and one that never shows an untouched copy accepted, so a check refusing everything would pass");
+        h.Expect(Problems(good.Replace(PackageBase, "base=\"$out/toesig-agent-windows-arm64\"")).Count > 0, "and one that plants into a copy of another package");
+        h.Expect(Problems(good.Replace("        shell: bash\n        run: |\n          " + PackageLoop, "        shell: bash\n        continue-on-error: true\n        run: |\n          " + PackageLoop)).Count > 0, "and one whose step carries on after it fails");
         h.Expect(Commands("run: |\n  a\n  # b\n\n  c\nnext: d\nrun: e # f\n").SequenceEqual(["a", "c", "e # f"]), "commands are read from run blocks and lines, comments and blank lines skipped");
 
         h.Section("the repository's own CI workflow and build settings");
@@ -241,6 +312,32 @@ internal static partial class WorkflowTests
             problems.Add("an executable reached by a path written in another case is never shown refused at its guard");
         }
 
+        if (!commands.Contains(PackageLoop) || !commands.Contains(PackageRun) || !RefusedAtGuard(commands, PlantCheck, PlantRefusal)
+            || !commands.Contains(PlantRefusal) || _plants.Any(plant => !commands.Contains(plant)))
+        {
+            problems.Add("the package is not built for x64 and Arm64 and checked, with every planted package shown refused at its check, each by its own rule");
+        }
+
+        // The tests take the packages built above, so the package comes first and both test runs are given its folder. Without it that
+        // check is skipped, which fails a run under CI anyway; this says so before anything is pushed.
+        int packaged = commands.IndexOf(PackageRun);
+        int tested = commands.FindIndex(c => c.StartsWith("dotnet run --project tests/Toesig.Agent.Tests", StringComparison.Ordinal));
+        HashSet<string> given = [.. TestsGivenPackages().Matches(workflow).Select(given => given.Groups["configuration"].Value)];
+        if (packaged < 0 || tested < packaged || !given.Contains("Release") || !given.Contains("Debug"))
+        {
+            problems.Add("the package is not built before the tests, with both test runs given its folder and its version");
+        }
+
+        if (!commands.Contains(PackageBase) || !commands.Contains(PackageCheck) || !commands.Contains(PositiveControl))
+        {
+            problems.Add("the plants do not go into a copy of the x64 package, or an untouched copy is never shown accepted");
+        }
+
+        if (Regex.IsMatch(workflow, @"^\s*continue-on-error:", RegexOptions.Multiline))
+        {
+            problems.Add("a step carries on after it fails");
+        }
+
         if (!Regex.IsMatch(workflow, @"^\s+push:\s*\n\s+branches:\s*\[main\]", RegexOptions.Multiline) || !Regex.IsMatch(workflow, @"^\s+pull_request:", RegexOptions.Multiline))
         {
             problems.Add("it does not run on every push to main and every pull request");
@@ -248,6 +345,9 @@ internal static partial class WorkflowTests
 
         return problems;
     }
+
+    [GeneratedRegex(@"^[ \t]+env:[ \t]*\r?\n[ \t]+TOESIG_PACKAGES:[ \t]*\$\{\{ runner\.temp \}\}/package[ \t]*\r?\n[ \t]+TOESIG_PACKAGE_VERSION:[ \t]*0\.0\.1[ \t]*\r?\n[ \t]+run:[ \t]*dotnet run --project tests/Toesig\.Agent\.Tests --configuration (?<configuration>Release|Debug)\b", RegexOptions.Multiline)]
+    private static partial Regex TestsGivenPackages();
 
     [GeneratedRegex(@"uses:\s*(?<action>[A-Za-z0-9._/-]+)@(?<ref>[^\s#]+)")]
     private static partial Regex UsesLine();

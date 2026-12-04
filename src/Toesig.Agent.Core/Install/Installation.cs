@@ -48,9 +48,9 @@ public static class Installation
     /// <summary>The agent's program, whose presence marks a folder as Toesig's own.</summary>
     public const string AgentProgram = "Toesig.Agent.exe";
 
-    // What a package holds: programs, libraries and their settings. A folder holding anything else (a Downloads folder the package was
-    // unpacked into, say) is not taken for the package.
-    private static readonly HashSet<string> _packaged = new(StringComparer.OrdinalIgnoreCase) { ".exe", ".dll", ".json", ".pdb", ".ico", ".config", ".xml" };
+    // What a package holds: programs, libraries, their settings and the licences they come under. A folder holding anything else (a
+    // Downloads folder the package was unpacked into, say) is not taken for the package.
+    private static readonly HashSet<string> _packaged = new(StringComparer.OrdinalIgnoreCase) { ".exe", ".dll", ".json", ".pdb", ".ico", ".config", ".xml", ".txt" };
 
     private static readonly EnumerationOptions _noJunctions = new() { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Hidden | FileAttributes.System, IgnoreInaccessible = false };
 

@@ -44,9 +44,54 @@ jobs:
       - name: Check formatting
         run: dotnet format Toesig.Agent.slnx --verify-no-changes --no-restore
 
+      # The package (W35-S16-AC3, AC5): the three programs with their own .NET runtime, for x64 and for Arm64 beside it, each held to an exact
+      # list of its files, and its runtime to the committed runtime list, hash by hash. Then an untouched copy of the x64 package must be
+      # accepted, and copies with one thing planted in each, or checked as another tier or version, refused, each by its own rule and no
+      # other, so none of those checks can quietly go. It comes before the tests, which take each package as the updater and the installer
+      # take it.
+      - name: Package for x64 and Arm64, and refuse a package holding anything else
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/package"
+          for rid in win-x64 win-arm64; do
+            powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Rid $rid -Out "$out" -Tier FAMILY -Version 0.0.1 || { echo "$rid: the package was refused"; exit 1; }
+          done
+          base="$out/toesig-agent-windows-x64"
+          check() { powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Rid win-x64 -Out "$out/planted" -Tier "${tier:-FAMILY}" -Version "${version:-0.0.1}" -CheckOnly 2>&1; }
+          fresh() { rm -rf "$out/planted"; mkdir -p "$out/planted"; cp -r "$base" "$out/planted/toesig-agent-windows-x64"; }
+          fresh
+          res=$(check) || { echo "$res"; echo "an untouched copy of the package was refused"; exit 1; }
+          plant() {
+            fresh
+            ( cd "$out/planted/toesig-agent-windows-x64" && eval "$2" )
+            if res=$(check); then
+              echo "$res"; echo "$1: accepted"; exit 1
+            fi
+            [ "$(grep -c '^REFUSED' <<< "$res")" = "${4:-1}" ] && grep -qF -- "REFUSED: $3" <<< "$res" || { echo "$res"; echo "$1: refused, but not by its own rule alone"; exit 1; }
+            echo "$1: refused"
+          }
+          plant "a Windows library" "cp /c/Windows/System32/version.dll ." "not one of this package's files: version.dll"
+          plant "a hidden file" "cp hostfxr.dll notes.dll && attrib +h notes.dll" "not one of this package's files: notes.dll"
+          plant "a folder of its own" "mkdir de" "a folder of its own: de"
+          plant "the symbol reader" "cp hostfxr.dll Microsoft.DiaSymReader.Native.amd64.dll" "not one of this package's files: Microsoft.DiaSymReader.Native.amd64.dll"
+          plant "a runtime file changed" "printf x >> coreclr.dll" "coreclr.dll is not the runtime's file this package is built with"
+          plant "a runtime file missing" "rm clrjit.dll" "missing from the package: clrjit.dll"
+          plant "an Arm64 program in the x64 package" "cp '$out/toesig-agent-windows-arm64/Toesig.Bridge.exe' Toesig.Bridge.exe" "Toesig.Bridge.exe is built for machine 0xAA64, not x64"
+          plant "a program asking for a machine-wide runtime" "sed -i 's/\"includedFrameworks\"/\"framework\": {\"name\": \"Microsoft.NETCore.App\", \"version\": \"10.0.0\"}, \"includedFrameworks\"/' Toesig.Supervisor.runtimeconfig.json" "Toesig.Supervisor would look for a machine-wide .NET runtime"
+          plant "a Toesig library of another product" "cp hostfxr.dll Toesig.Bridge.dll" "Toesig.Bridge.dll does not name the product Toesig"
+          plant "a library carrying another runtime list" "sed -b -i 's/  Accessibility.dll/  Accessibility.dlx/' Toesig.Agent.Core.dll" "the agent's library does not carry the runtime list as committed: build again"
+          plant "a program needing a file the package lacks" "sed -i 's/\"System.Runtime.dll\": {/\"System.Runtimx.dll\": {/' Toesig.Supervisor.deps.json" "Toesig.Supervisor needs System.Runtimx.dll, which this package does not hold"
+          plant "a program needing a newer runtime file than the package holds" "sed -i '/\"System.Runtime.dll\": {/{n;s/\"assemblyVersion\": \"10/\"assemblyVersion\": \"99/}' Toesig.Supervisor.deps.json" "Toesig.Supervisor needs a later System.Runtime.dll than this package holds"
+          tier=IN_PERSON plant "a package checked as another tier" "true" "the agent does not carry the tier IN_PERSON"
+          version=0.0.2 plant "a package checked as another version" "true" "Toesig.Agent.exe is not version 0.0.2" 8
+
       # The tests are a console program with a harness of their own (no test framework, no package). GitHub sets CI, under
-      # which a skipped check fails the run.
+      # which a skipped check fails the run. Both test runs are given the packages built above and the version they were built as:
+      # without them the check that the updater and the installer take the real package is skipped, and so fails here.
       - name: Test
+        env:
+          TOESIG_PACKAGES: ${{ runner.temp }}/package
+          TOESIG_PACKAGE_VERSION: 0.0.1
         run: dotnet run --project tests/Toesig.Agent.Tests --configuration Release --no-build
 
       # Only a Debug build may carry the development constant (ADR-0076). A Release build asked for it must fail at its guard, and
@@ -108,4 +153,7 @@ jobs:
         run: dotnet build Toesig.Agent.slnx --no-restore --configuration Debug
 
       - name: Test the development configuration
+        env:
+          TOESIG_PACKAGES: ${{ runner.temp }}/package
+          TOESIG_PACKAGE_VERSION: 0.0.1
         run: dotnet run --project tests/Toesig.Agent.Tests --configuration Debug --no-build

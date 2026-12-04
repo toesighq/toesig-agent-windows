@@ -64,7 +64,7 @@ public static partial class ReleaseFeed
 
 /// <summary>
 /// A downloaded build (ADR-0085 decision 4): its SHA-256 compared with the feed's, and the zip unpacked into its version's folder only if
-/// it holds nothing but programs, libraries and their settings, every entry inside the folder, within the size allowed.
+/// it holds nothing but programs, libraries, their settings and licences, every entry inside the folder, within the size allowed.
 /// </summary>
 public static class ReleasePackage
 {
@@ -74,7 +74,7 @@ public static class ReleasePackage
     /// <summary>The most a package may hold once unpacked.</summary>
     public const long LargestUnpacked = 600L * 1024 * 1024;
 
-    private static readonly HashSet<string> _packaged = new(StringComparer.OrdinalIgnoreCase) { ".exe", ".dll", ".json", ".pdb", ".ico", ".config", ".xml" };
+    private static readonly HashSet<string> _packaged = new(StringComparer.OrdinalIgnoreCase) { ".exe", ".dll", ".json", ".pdb", ".ico", ".config", ".xml", ".txt" };
 
     /// <summary>The most entries a package may hold.</summary>
     public const int MostEntries = 5000;
@@ -127,7 +127,8 @@ public static class ReleasePackage
 
     /// <summary>
     /// Unpacks the zip at <paramref name="zip"/> into <paramref name="folder"/>, which must not exist yet; refused, and nothing left, for an
-    /// entry outside the folder, one that is not a program, library or setting, or a package larger than allowed. Returns why, or null.
+    /// entry outside the folder, one that is not a program, library, setting or licence, or a package larger than allowed. Returns why, or
+    /// null.
     /// </summary>
     public static string? Unpack(string zip, string folder)
     {

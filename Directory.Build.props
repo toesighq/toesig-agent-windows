@@ -7,6 +7,9 @@
     <Deterministic>true</Deterministic>
     <!-- The product every program names in its version information, which the updater checks a new build by (ADR-0085). -->
     <Product>Toesig</Product>
+    <!-- A program's symbols inside it, so a crash still gives line numbers and the signature on the program covers them: no loose
+         symbol file ships that the updater would have to take on trust. -->
+    <DebugType>embedded</DebugType>
 
     <!-- Analysers as errors: a warning that may be ignored is a warning that will be. -->
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
@@ -17,8 +20,8 @@
     <!-- Culture-invariant parsing and formatting everywhere: a South African locale writes "0,5" for a half. -->
     <InvariantGlobalization>true</InvariantGlobalization>
 
-    <!-- Every package is a supply chain into a family's home. Restores are pinned to a lock file, and CI refuses a
-         restore that would change it. There are no packages yet; each one that arrives needs a decision first. -->
+    <!-- Every package is a supply chain into a family's home. Restores are pinned to a lock file, and CI refuses a restore that would
+         change it. The agent takes no package; each one that would arrive needs a decision first (ADR-0073). -->
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
 
@@ -71,6 +74,31 @@
     <!-- Compared exactly, not as MSBuild compares, which ignores case and takes 'yes' and 'on' for true. -->
     <Error Condition="'@(_ToesigLevels->Count())' != '1' or '@(_ToesigOddLevels)' != '' or !$([System.String]::Equals('$(_ToesigLevel)', 'asInvoker')) or ('$(_ToesigUiAccess)' != '' and !$([System.String]::Equals('$(_ToesigUiAccess)', 'false')))"
            Text="A shipped executable may never ask for elevation or UI access (ADR-0072): $(ApplicationManifest) must hold one requestedExecutionLevel, asInvoker, with uiAccess absent or false." />
+  </Target>
+
+  <!-- The package carries its own .NET runtime (W35-S16-AC3), since installing for one Windows user puts nothing machine-wide. Both
+       processors are named so that a restore resolves both; English only, as everything the agent says is. The runtime's files are not in
+       the lock files, which record packages and not the runtime a publish copies: what pins them is the exact SDK in global.json, and what
+       checks them is the runtime list each processor's package must match, file by file and hash by hash (scripts/package.ps1,
+       ADR-0085 as amended). The one file of the runtime that is not open source, a Visual Studio symbol reader that only puts line numbers
+       in a crash's stack trace, is taken out where the runtime's files are first listed and of what a publish copies, so a package neither
+       holds it nor names it in a program's dependency list. -->
+  <PropertyGroup>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- Only the runtimes the programs use are fetched, never the web server's, which nothing here references. -->
+    <DisableTransitiveFrameworkReferenceDownloads>true</DisableTransitiveFrameworkReferenceDownloads>
+  </PropertyGroup>
+  <Target Name="LeaveOutClosedSource" AfterTargets="ResolveRuntimePackAssets">
+    <ItemGroup>
+      <RuntimePackAsset Remove="@(RuntimePackAsset)" Condition="$([System.String]::Copy('%(Filename)').StartsWith('Microsoft.DiaSymReader.Native'))" />
+    </ItemGroup>
+  </Target>
+  <!-- The same file reaches the publish a second way, so it is taken out of what is copied as well. -->
+  <Target Name="LeaveOutClosedSourceFile" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="$([System.String]::Copy('%(Filename)').StartsWith('Microsoft.DiaSymReader.Native'))" />
+    </ItemGroup>
   </Target>
 
   <PropertyGroup Condition="'$(CI)' == 'true'">
