@@ -38,8 +38,8 @@ $own = New-Object System.Collections.Generic.List[string]
 foreach ($p in $programs) { foreach ($kind in '.exe', '.dll', '.deps.json', '.runtimeconfig.json') { $own.Add("$p$kind") } }
 foreach ($l in $libraries) { $own.Add("$l.dll") }
 
-# The licence the repository is under, and the runtime's own licences from the runtime packs the publish used, under names that say whose
-# they are.
+# The licence the repository is under, the runtime's own licences from the runtime packs the publish used, under names that say whose
+# they are, and the typefaces' licences.
 function Copy-Licences([string]$into) {
     $packs = (& dotnet nuget locals global-packages --list) -replace '^global-packages:\s*', ''
     $deps = Get-Content -LiteralPath (Join-Path $into 'Toesig.Agent.deps.json') -Raw | ConvertFrom-Json
@@ -52,6 +52,11 @@ function Copy-Licences([string]$into) {
     Copy-Item -LiteralPath (Join-Path $core 'THIRD-PARTY-NOTICES.TXT') -Destination (Join-Path $into 'dotnet-runtime-THIRD-PARTY-NOTICES.txt')
     Copy-Item -LiteralPath (Join-Path $windows 'LICENSE') -Destination (Join-Path $into 'dotnet-windowsdesktop-LICENSE.txt')
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $into 'LICENSE.txt')
+    # The two typefaces the setup window and the chat panel are set in live inside Toesig's interface library; their licence asks that a
+    # person can read it beside them, so it ships as text too.
+    foreach ($font in 'OFL-Plus-Jakarta-Sans.txt', 'OFL-JetBrains-Mono.txt') {
+        Copy-Item -LiteralPath (Join-Path $root "src/Toesig.Agent.Surfaces/Fonts/$font") -Destination (Join-Path $into $font)
+    }
 }
 
 if (-not $CheckOnly) {

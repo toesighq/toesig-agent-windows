@@ -112,7 +112,7 @@ internal static class PackageTests
                 string[] names = [.. Directory.EnumerateFiles(unpacked).Select(Path.GetFileName).OfType<string>()];
                 h.Expect(!Directory.EnumerateDirectories(unpacked).Any(), $"{arch}: it holds no folder, so no language but English");
                 h.Expect(!names.Any(name => name.StartsWith("Microsoft.DiaSymReader", StringComparison.OrdinalIgnoreCase)) && Directory.EnumerateFiles(unpacked, "*.deps.json").All(deps => !File.ReadAllText(deps).Contains("DiaSymReader", StringComparison.Ordinal)), $"{arch}: the symbol reader is neither in it nor named in a program's dependency list");
-                h.Expect(((string[])["LICENSE.txt", "dotnet-runtime-LICENSE.txt", "dotnet-runtime-THIRD-PARTY-NOTICES.txt", "dotnet-windowsdesktop-LICENSE.txt"]).All(names.Contains), $"{arch}: Toesig's licence and the runtime's licences and notices are in it");
+                h.Expect(((string[])["LICENSE.txt", "dotnet-runtime-LICENSE.txt", "dotnet-runtime-THIRD-PARTY-NOTICES.txt", "dotnet-windowsdesktop-LICENSE.txt", "OFL-Plus-Jakarta-Sans.txt", "OFL-JetBrains-Mono.txt"]).All(names.Contains), $"{arch}: Toesig's licence, the runtime's licences and notices and the typefaces' licences are in it");
 
                 // The health check the updater runs on a new build, on a processor that can start it.
                 if (RuntimeInformation.OSArchitecture == Architecture.Arm64 || arch == "x64")

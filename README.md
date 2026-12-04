@@ -194,8 +194,9 @@ enrolment on the school's side is the school's to remove.
 The package is one zip, one for each processor: `toesig-agent-windows-x64.zip` and `toesig-agent-windows-arm64.zip`. Each holds the
 three programs (the agent, its supervisor and the browser extension's bridge) and the .NET runtime they run on, because installing for one
 Windows user puts nothing where every user of the computer would find it. Everything in it is open source: Toesig's own programs, under
-this repository's licence, and Microsoft's .NET runtime, open source under the MIT licence with notices for what it includes from
-others. Those licences and notices are in the package beside the programs. No third-party installer tool builds or installs it; the
+this repository's licence; Microsoft's .NET runtime, open source under the MIT licence with notices for what it includes from
+others; and the two typefaces the setup window and the chat panel are set in, Plus Jakarta Sans and JetBrains Mono, inside Toesig's
+interface library, under the SIL Open Font Licence. Those licences and notices are in the package beside the programs. No third-party installer tool builds or installs it; the
 agent installs itself (`Toesig.Agent.exe install`).
 
 The build holds each package to an exact list of its files: Toesig's own, and the runtime's, each of those named with its SHA-256 in
