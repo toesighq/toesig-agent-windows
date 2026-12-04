@@ -32,8 +32,9 @@ public static class SetupCopy
     public const string AcceptAvailable = "You have reached the end of the notice. You can now accept.";
 
     /// <summary>
-    /// Beside the accept, and said once, when a screen reader opens it with nothing scrolled (W18-S6-AC3, the macOS agent's words): the
-    /// sentence above would be false then, and this one tells nobody they may skip the notice.
+    /// Beside the accept, and on the button for Narrator, whenever a screen reader has opened it with nothing scrolled (W18-S6-AC3, the
+    /// macOS agent's words); said aloud once if the screen reader started after the notice was first shown, since one running from the
+    /// start finds the accept open, never closed. The sentence above would be false then, and this one tells nobody they may skip the notice.
     /// </summary>
     public const string AcceptAvailableAssistive = "Accept is available. The notice is above. Read it before you accept.";
 

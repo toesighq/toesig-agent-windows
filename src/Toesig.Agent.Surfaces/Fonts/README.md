@@ -13,9 +13,10 @@ dropped, since a shell reads it as a pattern).
 
 Both are under the SIL Open Font Licence 1.1, whose text is beside each file.
 
-All four are embedded in `Toesig.Agent.Surfaces.dll`; none is a loose file in the package. Each font's SHA-256 is compiled into the
-program (`Typefaces.cs`) and checked before Windows is asked to read it, from the very bytes checked, and the tests hold this folder to
-the same digests:
+All four are embedded in `Toesig.Agent.Surfaces.dll`. The fonts are never loose files in the package; the two licences also stand beside
+the programs there, as text files, so every copy of the package carries them. Each font's SHA-256 is compiled into the program
+(`Typefaces.cs`) and checked before Windows is asked to read it, from the very bytes checked, and the tests hold this folder to the same
+digests:
 
 ```
 3c9102733d96af218ea12aab89fd2c04a6d3c2bee9acf37057fc9b29139b451b  PlusJakartaSans-Variable.ttf

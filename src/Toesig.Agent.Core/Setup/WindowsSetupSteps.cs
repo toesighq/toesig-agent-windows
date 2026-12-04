@@ -88,7 +88,7 @@ public sealed class WindowsSetupSteps : ISetupSteps
         using var bound = new CancellationTokenSource(BrandingWait);
         if (await _branding.RefreshAsync(bound.Token).ConfigureAwait(false) == ThemeRefresh.Kept)
         {
-            _log("setup carries on in the product's colours; the running agent asks for the school's branding again when it starts");
+            _log("setup carries on with the school's branding it already has, or the product's colours; the running agent asks again when it starts");
         }
     }
 

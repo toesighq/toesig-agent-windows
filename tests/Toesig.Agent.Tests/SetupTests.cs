@@ -56,6 +56,8 @@ internal static class SetupTests
         NoticeText(h);
         Returning(h);
         Rescaled(h);
+        Paths(h);
+        Unmoved(h);
         Scrolling(h);
         Segments(h);
         Rings(h);
@@ -421,6 +423,8 @@ internal static class SetupTests
             IReadOnlyDictionary<string, Font> shown = ui.Run(() => window.FacesShown);
             h.Expect(_sansParts.All(part => shown[part].FontFamily.Name == "Plus Jakarta Sans") && _monoParts.All(part => shown[part].FontFamily.Name == "JetBrains Mono"), "its headings, words and fields are in Plus Jakarta Sans, and its eyebrow, labels, button, code and wordmark in JetBrains Mono, as the website's (W18-S4-AC1)");
             h.Expect(shown["title"].Bold && shown["title"].SizeInPoints == 22.5f && shown["lede"].SizeInPoints == 11.25f, "the title bold at the website's 30 and the lede at its 15, in Windows' points");
+            string[] running = ["lede", "field", "hint", "notice", "document", "refusal"];
+            h.Expect(running.All(part => shown[part].SizeInPoints >= 11.25f), "and no running text under 15 pixels (11.25 points), where Windows' text drawing would run the sans's words together");
             h.Expect(ui.Run(() => window.ThemeShown) == SetupTheme.ProductDefault, "before the code it wears the product's coral and ink, whatever an earlier install left in the cache");
             (bool readable, bool accentIsText, int measured) = Audit(window);
             h.Expect(readable && !accentIsText && measured >= 5, $"every word on the welcome reads at 4.5:1 or more against what it is drawn on, and none is in the accent ({measured} measured, W16-S2-AC3)");
@@ -500,7 +504,6 @@ internal static class SetupTests
         string notice = string.Join(" ", Enumerable.Repeat("Toesig captures this computer's screen only during a supervised school session.", 60));
         var faults = new List<string>();
         var arrangements = new Dictionary<(int Dpi, bool Website), List<string>>();
-        var titles = new Dictionary<(int Dpi, int Text, bool Website), int>();
         int looked = 0;
         foreach (int dpi in _scales)
         {
@@ -508,10 +511,9 @@ internal static class SetupTests
             {
                 foreach (Typefaces? withFaces in new[] { faces, null })
                 {
-                    (List<string> found, List<string> arrangement, int steps, int title) = AtDpi(dpi, () => Walk(ui, dpi, text, withFaces, notice));
+                    (List<string> found, List<string> arrangement, int steps) = AtDpi(dpi, () => Walk(ui, dpi, text, withFaces, notice));
                     faults.AddRange(found);
                     looked += steps;
-                    titles[(dpi, text, withFaces is not null)] = title;
                     if (text == 100)
                     {
                         arrangements[(dpi, withFaces is not null)] = arrangement;
@@ -529,11 +531,11 @@ internal static class SetupTests
 
     // One window walked through every step at a display scale and text size, each step looked at as it opens and at the window's smallest;
     // with a screen reader, so the notice opens without the window being on the screen.
-    private static (List<string> Faults, List<string> Arrangement, int Steps, int TitleHeight) Walk(InterfaceThread ui, int dpi, int text, Typefaces? faces, string notice)
+    private static (List<string> Faults, List<string> Arrangement, int Steps) Walk(InterfaceThread ui, int dpi, int text, Typefaces? faces, string notice)
     {
         var found = new List<string>();
         var arrangement = new List<string>();
-        int steps = 0, titleHeight = 0;
+        int steps = 0;
         long clock = 0;
         var made = new MadeUpSteps { Notice = new Disclosure(4, notice, false) };
         var settings = new IndicatorSettings(() => false, () => text, () => true);
@@ -546,10 +548,6 @@ internal static class SetupTests
                 Size opening = window.ClientSize;
                 found.AddRange(LayoutFaults(window).Select(fault => $"{where}, {step}: {fault} [{window.Measures}]"));
 
-                if (step == "the welcome")
-                {
-                    titleHeight = TextRenderer.MeasureText("Ag", window.FacesShown["title"], Size.Empty, TextFormatFlags.NoPadding).Height;
-                }
 
                 // At Windows' own text size every step fits the window it opens in, as on the Mac, so the column never needs to scroll: wherever the
                 // display has room for the window at its full size, that is (a 200% display one 1,080 pixels high cannot hold it, and scrolls).
@@ -611,7 +609,7 @@ internal static class SetupTests
             ui.Run(window.Close);
         }
 
-        return (found, arrangement, steps, titleHeight);
+        return (found, arrangement, steps);
     }
 
     // What is wrong with where the step's controls are: anything outside the window or outside the column it is in, the column not between
@@ -647,6 +645,24 @@ internal static class SetupTests
             {
                 found.Add($"the notice's box is {bounds.Height} high where the column shows {column.Height} and its floor is {window.DocumentLeast}");
             }
+
+            // Everything the keyboard reaches is named for Narrator and at least WCAG 2.2's smallest target, 24 logical pixels high.
+            Control? reached = control switch
+            {
+                ToesigButton or CodeCells => control,
+                ToesigField field => field.Box,
+                _ => control.Controls.OfType<RichTextBox>().FirstOrDefault(),
+            };
+            if (reached is not null && (string.IsNullOrWhiteSpace(reached.AccessibleName) || bounds.Height < 24 * window.DeviceDpi / 96))
+            {
+                found.Add($"{name}, which the keyboard reaches, is {bounds.Height} high or has no name for Narrator");
+            }
+        }
+
+        Rectangle eyebrow = placed.FirstOrDefault(p => p.InColumn).Bounds, action = placed.Single(p => p.Control == window.Action).Bounds;
+        if (eyebrow.Left != action.Left)
+        {
+            found.Add($"the column's words start at {eyebrow.Left} where the action does at {action.Left}");
         }
 
         for (int i = 0; i < placed.Count; i++)
@@ -762,12 +778,14 @@ internal static class SetupTests
         var box = new Rectangle(100, 100, 400, 300);
         var everywhere = new Rectangle(0, 0, 2000, 2000);
         const int Line = 20;
-        h.Expect(SetupWindow.LastLineSeen(box, everywhere, everywhere, everywhere, 370, Line), "the last line inside the box, with nothing else in the way, has been seen");
-        h.Expect(!SetupWindow.LastLineSeen(box, new Rectangle(0, 0, 2000, 300), everywhere, everywhere, 370, Line), "but not when the column's edge cuts the box above it, the box scrolled to its end inside a column that shows only its top");
-        h.Expect(!SetupWindow.LastLineSeen(box, everywhere, new Rectangle(0, 0, 2000, 350), everywhere, 370, Line), "nor when the window's edge does, a box placed past the window's bottom");
-        h.Expect(!SetupWindow.LastLineSeen(box, everywhere, everywhere, new Rectangle(0, 0, 2000, 360), 370, Line), "nor when the display's working area ends above it, the window partly off the screen or under the taskbar");
-        h.Expect(!SetupWindow.LastLineSeen(box, new Rectangle(0, 365, 2000, 1000), everywhere, everywhere, 370, Line), "nor when less than two lines of the box can be seen, the last line on a sliver at the column's edge");
-        h.Expect(SetupWindow.LastLineSeen(box, new Rectangle(0, 340, 2000, 1000), everywhere, everywhere, 370, Line) && !SetupWindow.LastLineSeen(box, everywhere, everywhere, everywhere, 395, Line), "two lines showing are enough; a last line whose middle is past the box's edge is not seen");
+        h.Expect(SetupWindow.LastLineSeen(box, everywhere, everywhere, everywhere, new Point(150, 370), Line), "the last line inside the box, with nothing else in the way, has been seen");
+        h.Expect(!SetupWindow.LastLineSeen(box, new Rectangle(0, 0, 2000, 300), everywhere, everywhere, new Point(150, 370), Line), "but not when the column's edge cuts the box above it, the box scrolled to its end inside a column that shows only its top");
+        h.Expect(!SetupWindow.LastLineSeen(box, everywhere, new Rectangle(0, 0, 2000, 350), everywhere, new Point(150, 370), Line), "nor when the window's edge does, a box placed past the window's bottom");
+        h.Expect(!SetupWindow.LastLineSeen(box, everywhere, everywhere, new Rectangle(0, 0, 2000, 360), new Point(150, 370), Line), "nor when the display's working area ends above it, the window partly off the screen or under the taskbar");
+        h.Expect(!SetupWindow.LastLineSeen(box, new Rectangle(0, 365, 2000, 1000), everywhere, everywhere, new Point(150, 370), Line), "nor when less than two lines of the box can be seen, the last line on a sliver at the column's edge");
+        h.Expect(SetupWindow.LastLineSeen(box, new Rectangle(0, 340, 2000, 1000), everywhere, everywhere, new Point(150, 370), Line) && !SetupWindow.LastLineSeen(box, everywhere, everywhere, everywhere, new Point(150, 395), Line), "two lines showing are enough; a last line whose middle is past the box's edge is not seen");
+        h.Expect(!SetupWindow.LastLineSeen(box, everywhere, everywhere, new Rectangle(440, 0, 2000, 2000), new Point(450, 370), Line), "nor a box whose window has been dragged almost off the side of the screen, less than half of it showing, however tall the strip");
+        h.Expect(!SetupWindow.LastLineSeen(box, everywhere, everywhere, new Rectangle(0, 0, 400, 2000), new Point(450, 370), Line) && SetupWindow.LastLineSeen(box, everywhere, everywhere, new Rectangle(0, 0, 400, 2000), new Point(150, 370), Line), "nor a last character off the side, though most of the box shows; on the side that shows, it is seen");
 
         using var ui = new InterfaceThread();
         string text = string.Join(" ", Enumerable.Repeat("Toesig captures this computer's screen only during a supervised school session.", 60));
@@ -793,9 +811,9 @@ internal static class SetupTests
             h.Expect(!ui.Run(() => window.ActionEnabled) && ui.Run(() => window.Hint) == SetupCopy.ScrollToEnd && ui.Run(() => window.Action.AccessibleDescription) == SetupCopy.ScrollToEnd, "the box at its end while that end is below the screen's working area does not open the accept, and the button's description says why");
             ui.Run(() => window.Location = placed);
             h.Expect(Eventually.Reaches(() => ui.Run(() => window.ActionEnabled) ? 1 : 0, 1) && ui.Run(() => window.Announced[^1]) == SetupCopy.AcceptAvailable && ui.Run(() => window.Hint).Length == 0, "the window moved back so the end is on the screen: the accept opens, and Narrator is told so once, in the Mac's words");
-            ui.Run(() => window.NoticeDocument.SelectionStart = 0);
-            ui.Run(() => window.NoticeDocument.ScrollToCaret());
-            h.Expect(ui.Run(() => window.ActionEnabled) && ui.Run(() => window.Announced.Count(said => said == SetupCopy.AcceptAvailable)) == 1, "and it stays open when the notice is scrolled back to its top: a notice once read is not un-read");
+            // Back to the top by Windows' own scroll message, which never passes the end on its way.
+            _ = WindowMessages.Send(ui.Run(() => window.NoticeDocument.Handle), 0x0115, 6, 0, 2000);
+            h.Expect(ui.Run(() => window.NoticeDocument.GetPositionFromCharIndex(0).Y) >= 0 && ui.Run(() => window.ActionEnabled) && ui.Run(() => window.Announced.Count(said => said == SetupCopy.AcceptAvailable)) == 1, "and it stays open when the notice is scrolled back to its top: a notice once read is not un-read");
         }
         finally
         {
@@ -868,6 +886,10 @@ internal static class SetupTests
             Press(ui, window);
             h.Expect(ui.Run(() => window.Problem) == SetupCopy.NameAndRelationship && ui.Run(() => window.KeyboardOn) == ui.Run(() => window.Fields.Name), "drawn again after an accept with no name, it starts on the first field still empty, not on the notice, which is read and takes no typing");
             ui.Run(() => window.Type("Thandi Mokoena", "Mother"));
+            steps.AcceptAnswer = DeviceAnswer.Unreachable;
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.StepShown) == SetupStep.Disclosure && ui.Run(() => window.Problem).Length > 0 && ui.Run(() => window.KeyboardOn) == ui.Run(() => window.Action), "drawn again after the school could not be reached, both fields filled, it starts on the action, to try again");
+            steps.AcceptAnswer = DeviceAnswer.Ok;
             Press(ui, window);
             Press(ui, window);
             h.Expect(ui.Run(() => window.StepShown) == SetupStep.Indicator && ui.Run(() => window.KeyboardOn) != ui.Run(() => window.Action) && !ui.Run(() => window.Action.Focused) && !ui.Run(() => window.ReturnPresses), "the indicator's step starts nowhere, and Return does not press 'I have seen it', so a key held from the step before cannot say it");
@@ -920,6 +942,13 @@ internal static class SetupTests
             h.Expect(ui.Run(() => window.Cells.Entry.Value) == "ABC" && ui.Faults == 0, "half of a character alone is ignored, and the next key still fills its cell");
             _ = WindowMessages.Send(cells, 0x0100, 0x08, 0, 2000);
             h.Expect(ui.Run(() => window.Cells.Entry.Value) == "AB", "Backspace through Windows' own key message clears the last character");
+            ui.Run(() =>
+            {
+                window.Activate();
+                window.Cells.Focus();
+            });
+            Typed('c', 'd', 'e', 'f', 'g', 'h');
+            h.Expect(ui.Run(() => window.Cells.Entry.Complete) && ui.Run(() => window.Cells.FocusedCell) == EnrolmentCodeEntry.Length - 1, "with the code complete and the keyboard on the cells, the last cell keeps the keyboard's stroke: the cells never show the keyboard nowhere");
             h.Expect(ui.Run(() => window.Cells.ContextMenuStrip?.Items.OfType<ToolStripMenuItem>().Select(item => item.Text).ToArray()) is ["Paste"], "a right-click in the cells offers Paste, as a text box would, for a parent copying the code from a message");
         }
         finally
@@ -1052,9 +1081,11 @@ internal static class SetupTests
         {
             h.Expect(Eventually.Reaches(() => ui.Run(() => window.Ready) ? 1 : 0, 1), "the window is on its step");
             int own = ui.Run(() => window.DeviceDpi), larger = own * 3 / 2;
-            float before = ui.Run(() => window.FacesShown["title"].SizeInPoints);
+            float before = ui.Run(() => window.FacesShown["title"].SizeInPoints), cellsBefore = ui.Run(() => window.FacesShown["cells"].SizeInPoints);
+            Size smallest = ui.Run(() => window.MinimumSize);
             ui.Run(() => ScaleChanged(window, larger));
             float after = ui.Run(() => window.FacesShown["title"].SizeInPoints);
+            h.Expect(Math.Abs(ui.Run(() => window.FacesShown["cells"].SizeInPoints) - (cellsBefore * larger / own)) < 0.05f && ui.Run(() => window.MinimumSize.Width) > smallest.Width * 13 / 10, "the code's cells and the window's smallest size are made again at that scale too");
             List<string> faults = ui.Run(() => LayoutFaults(window));
             h.Expect(ui.Run(() => window.DeviceDpi) == larger && Math.Abs(after - (before * larger / own)) < 0.05f, $"told it is on a display half as large again, its faces are made again half as large again, from the computer's own scale ({before} to {after} points)");
             h.Expect(faults.Count == 0, "and it is laid out again at that scale, nothing outside it or over anything else" + (faults.Count == 0 ? "" : ": " + string.Join("; ", faults.Take(3))));
@@ -1064,6 +1095,23 @@ internal static class SetupTests
         finally
         {
             ui.Run(window.Close);
+        }
+
+        // Made on a computer whose own scale is half again this display's (the person signed in at 150% and moved the window, or changed the
+        // scale without signing out): laid out at this display's the moment Windows makes it.
+        int display = ui.Run(() => window.DeviceDpi);
+        SetupWindow opened = AtDpi(display * 3 / 2, () => ui.Run(() => new SetupWindow(new SetupFlow(new MadeUpSteps()), _ => { }, faces, () => null, new IndicatorSettings(() => false, () => 100, () => false), () => Environment.TickCount64)));
+        try
+        {
+            float made = ui.Run(() => opened.FacesShown["title"].SizeInPoints);
+            ui.Run(opened.Show);
+            float shown = ui.Run(() => opened.FacesShown["title"].SizeInPoints);
+            Size client = ui.Run(() => opened.ClientSize), wanted = SetupWindow.Within(new Size(640 * display / 96, 700 * display / 96), ui.Run(() => Screen.FromControl(opened).WorkingArea), ui.Run(() => opened.Size - opened.ClientSize), 320 * display / 96);
+            h.Expect(Math.Abs(shown - (22.5f * display / (display * 3 / 2))) < 0.05f && client == wanted, $"a window made on a computer whose own scale is half again its display's is laid out at its display's once Windows makes it, before it is seen: its faces at {shown} points where the computer's own scale gave {made}, its size {client}");
+        }
+        finally
+        {
+            ui.Run(opened.Close);
         }
 
         using var panel = new WindowsChatPanel(ui, _ => true, () => null, () => faces, new IndicatorSettings(() => false, () => 100));
@@ -1083,15 +1131,39 @@ internal static class SetupTests
         Rectangle bounds = form.Bounds;
         float ratio = dpi / (float)form.DeviceDpi;
         var suggested = new Rect { Left = bounds.Left, Top = bounds.Top, Right = bounds.Left + (int)(bounds.Width * ratio), Bottom = bounds.Top + (int)(bounds.Height * ratio) };
+        List<Control> children = [.. Descendants(form).Where(c => c.IsHandleCreated)];
         nint memory = Marshal.AllocHGlobal(Marshal.SizeOf<Rect>());
         try
         {
+            // As Windows does: each child is told before its parent (WM_DPICHANGED_BEFOREPARENT, the new scale in the first argument, which
+            // Windows Forms reads first for this very purpose), then the window, then each child after (WM_DPICHANGED_AFTERPARENT).
+            foreach (Control child in children)
+            {
+                _ = SendPointer(child.Handle, 0x02E2, dpi, 0);
+            }
+
             Marshal.StructureToPtr(suggested, memory, fDeleteOld: false);
             _ = SendPointer(form.Handle, 0x02E0, (dpi << 16) | dpi, memory);
+            foreach (Control child in children)
+            {
+                _ = SendPointer(child.Handle, 0x02E3, 0, 0);
+            }
         }
         finally
         {
             Marshal.FreeHGlobal(memory);
+        }
+    }
+
+    private static IEnumerable<Control> Descendants(Control parent)
+    {
+        foreach (Control child in parent.Controls)
+        {
+            yield return child;
+            foreach (Control below in Descendants(child))
+            {
+                yield return below;
+            }
         }
     }
 
@@ -1105,6 +1177,133 @@ internal static class SetupTests
         public int Top;
         public int Right;
         public int Bottom;
+    }
+
+    private static void Paths(Harness h)
+    {
+        h.Section("the notice's accept opens by each way a parent reads to its end, as Windows reports it to the box: the scroll bar, Page Down and the wheel (W35-S8-AC3)");
+
+        using var ui = new InterfaceThread();
+        string text = string.Join(" ", Enumerable.Repeat("Toesig captures this computer's screen only during a supervised school session.", 60));
+        var ways = new (string How, Action<nint, nint> Read)[]
+        {
+            ("its scroll bar dragged to the bottom", (box, over) => WindowMessages.Send(box, 0x0115, 7, 0, 2000)),
+            ("Page Down, pressed until the end", (box, over) =>
+            {
+                for (int i = 0; i < 60; i++)
+                {
+                    _ = WindowMessages.Send(box, 0x0100, 0x22, 0, 2000);
+                    _ = WindowMessages.Send(box, 0x0101, 0x22, 0, 2000);
+                }
+            }),
+            ("the wheel, turned until the end", (box, over) =>
+            {
+                for (int i = 0; i < 120; i++)
+                {
+                    _ = WindowMessages.Send(box, 0x020A, -120 << 16, over, 2000);
+                }
+            }),
+        };
+        foreach ((string how, Action<nint, nint> read) in ways)
+        {
+            var steps = new MadeUpSteps { Kept = true, Notice = new Disclosure(20, text, false) };
+            SetupWindow window = ui.Run(() =>
+            {
+                var made = new SetupWindow(new SetupFlow(steps), _ => { }, () => Environment.TickCount64);
+                made.Show();
+                return made;
+            });
+            try
+            {
+                h.Expect(Eventually.Reaches(() => ui.Run(() => window.Ready) ? 1 : 0, 1) && !ui.Run(() => window.ActionEnabled), $"the notice opens closed, for {how}");
+                (nint box, nint over) = ui.Run(() =>
+                {
+                    window.NoticeDocument.Focus();
+                    Point middle = window.NoticeDocument.PointToScreen(new Point(window.NoticeDocument.Width / 2, window.NoticeDocument.Height / 2));
+                    return (window.NoticeDocument.Handle, (nint)((middle.Y << 16) | (middle.X & 0xFFFF)));
+                });
+                read(box, over);
+                h.Expect(Eventually.Reaches(() => ui.Run(() => window.ActionEnabled) ? 1 : 0, 1) && ui.Run(() => window.Announced.Count(said => said == SetupCopy.AcceptAvailable)) == 1, $"{how} opens the accept, said once");
+                if (how.StartsWith("its scroll bar", StringComparison.Ordinal))
+                {
+                    (Rectangle seenBox, Rectangle column, Rectangle seenWindow, Rectangle working) = ui.Run(window.SeenParts);
+                    h.Expect(seenBox == ui.Run(() => window.NoticeDocument.RectangleToScreen(window.NoticeDocument.ClientRectangle)) && column == ui.Run(() => window.ColumnShown.RectangleToScreen(window.ColumnShown.ClientRectangle)) && seenWindow == ui.Run(() => window.RectangleToScreen(window.ClientRectangle)) && working == ui.Run(() => Screen.FromControl(window.NoticeDocument).WorkingArea), "and what the gate cuts the box to is the box, what the column shows, the window and the working area themselves, on the screen");
+                }
+            }
+            finally
+            {
+                ui.Run(window.Close);
+            }
+        }
+
+        h.Expect(SetupWindow.Within(new Size(960, 1050), new Rectangle(0, 0, 1366, 728), new Size(16, 39), 320) == new Size(960, 689) && SetupWindow.Within(new Size(640, 700), new Rectangle(0, 0, 1920, 1040), new Size(16, 39), 320) == new Size(640, 700) && SetupWindow.Within(new Size(640, 700), new Rectangle(0, 0, 300, 200), new Size(16, 39), 320) == new Size(320, 320), "a window larger than its display's working area, frame and all, is cut to fit it, one that fits is left alone, and none is cut below its floor");
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
+    }
+
+    private static void Unmoved(Harness h)
+    {
+        h.Section("only the parent's own reading opens the notice's accept: never a scroll the window makes itself, a zoomed-out box or a notice the box cannot hold whole (W35-S8-AC3)");
+
+        // The notice cleaned of what would hide or reorder it in Windows' box, and the box held to holding the whole of it.
+        string nul = "First clause." + (char)0 + "Second clause.";
+        h.Expect(SetupWindow.Displayable(nul) == "First clause.Second clause." && SetupWindow.Displayable("Read " + (char)0x202E + "this" + (char)0x2066 + ".") == "Read this.", "a NUL, which would end Windows' box's text where it stands, and a direction override or isolate, which would reorder what is read, are not shown");
+        h.Expect(SetupWindow.Displayable("Tab" + (char)9 + "line" + (char)13 + (char)10 + "end" + (char)10) == "Tab" + (char)9 + "line" + (char)13 + (char)10 + "end" + (char)10 && SetupWindow.Displayable("a" + (char)0xD83D + (char)0xDE00 + "b" + (char)0xD835) == "a" + (char)0xD83D + (char)0xDE00 + "b", "tabs, line endings and whole characters beyond the first plane are kept, half a character dropped");
+        h.Expect(SetupWindow.Whole("one" + (char)13 + (char)10 + "two", "one" + (char)10 + "two") && !SetupWindow.Whole("First clause. Second clause.", "First clause."), "a box holding the notice with its line endings changed holds it whole; one holding its first half does not");
+
+        using var ui = new InterfaceThread();
+        string prose = string.Join(" ", Enumerable.Repeat("Toesig captures this computer's screen only during a supervised school session.", 40));
+        var ending = new MadeUpSteps { Kept = true, Notice = new Disclosure(13, prose + (char)10 + (char)10 + "TOESIG DISCLOSURE, VERSION 4", false) };
+        SetupWindow window = ui.Run(() =>
+        {
+            var made = new SetupWindow(new SetupFlow(ending), _ => { }, Typefaces.ForProcess(_ => { }), () => null, new IndicatorSettings(() => false, () => 100, () => false), () => Environment.TickCount64);
+            made.Show();
+            made.Activate();
+            return made;
+        });
+        try
+        {
+            h.Expect(Eventually.Reaches(() => ui.Run(() => window.Ready) ? 1 : 0, 1) && !ui.Run(() => window.ActionEnabled) && !ui.Run(() => window.Announced.Contains(SetupCopy.AcceptAvailable)), "a notice whose last paragraph is a heading opens closed: styling its headings, which moves the box to each, opened nothing");
+            int own = ui.Run(() => window.DeviceDpi);
+            ui.Run(() => window.NoticeDocument.Focus());
+            ui.Run(() => ScaleChanged(window, own * 5 / 4));
+            ui.Run(() => ScaleChanged(window, own));
+            h.Expect(!ui.Run(() => window.ActionEnabled) && !ui.Run(() => window.Announced.Contains(SetupCopy.AcceptAvailable)), "moved to a display at another scale and back with the notice holding the keyboard, it stays closed and nothing is said: the faces made again moved the box, nobody read it");
+            nint box = ui.Run(() => window.NoticeDocument.Handle);
+            _ = WindowMessages.Send(box, 0x020A, (-120 << 16) | 0x0008, 0, 2000);
+            _ = WindowMessages.Send(box, 0x020A, (-120 << 16) | 0x0008, 0, 2000);
+            h.Expect(Math.Abs(ui.Run(() => window.NoticeDocument.ZoomFactor) - 1f) < 0.001f, "Ctrl with the wheel, or a touchpad's pinch, which Windows sends as that, does not zoom the notice out");
+            ui.Run(() =>
+            {
+                window.NoticeDocument.ZoomFactor = 0.25f;
+                window.NoticeDocument.SelectionStart = window.NoticeDocument.TextLength;
+                window.NoticeDocument.ScrollToCaret();
+            });
+            h.Expect(!ui.Run(() => window.ActionEnabled), "and a box zoomed out by another program does not open it, though its end is in the strip that shows");
+        }
+        finally
+        {
+            ui.Run(window.Close);
+        }
+
+        var cut = new MadeUpSteps { Kept = true, Notice = new Disclosure(14, prose + (char)0 + " " + prose, false) };
+        SetupWindow whole = ui.Run(() =>
+        {
+            var made = new SetupWindow(new SetupFlow(cut), _ => { }, () => Environment.TickCount64);
+            made.Show();
+            return made;
+        });
+        try
+        {
+            h.Expect(Eventually.Reaches(() => ui.Run(() => whole.Ready) ? 1 : 0, 1) && SetupWindow.Whole(SetupWindow.Displayable(prose + (char)0 + " " + prose), ui.Run(() => whole.NoticeDocument.Text)), "a notice with a NUL halfway, from a school's own words, is shown whole, the NUL left out");
+            ui.Run(whole.ScrollToEnd);
+            h.Expect(ui.Run(() => whole.ActionEnabled), "and only its real end opens the accept");
+        }
+        finally
+        {
+            ui.Run(whole.Close);
+        }
+
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
     }
 
     private static void Scrolling(Harness h)
@@ -1137,6 +1336,12 @@ internal static class SetupTests
             int paged = Scrolled();
             _ = WindowMessages.Send(field, 0x0100, 0x21, 0, 2000);
             h.Expect(paged > 0 && Scrolled() == 0, $"PageDown from anywhere but the notice scrolls the column a page ({paged} pixels), and PageUp scrolls it back");
+            ui.Run(() => window.Type("Thandi Mokoena", "Mother"));
+            ui.Run(window.ScrollToEnd);
+            ui.Run(() => window.ColumnShown.AutoScrollPosition = new Point(0, 10_000));
+            int before = Scrolled();
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.StepShown) == SetupStep.Browsers && before > 0 && Scrolled() == 0, $"and the next step starts at the column's top, never where the step before was scrolled to ({before} pixels down)");
         }
         finally
         {

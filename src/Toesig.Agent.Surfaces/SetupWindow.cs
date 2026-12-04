@@ -60,7 +60,7 @@ public sealed class SetupWindow : Form
     private readonly CodeCells _cells;
     private readonly RefusalLine _refusal;
     private readonly FramedBox _noticeFrame;
-    private readonly RichTextBox _notice;
+    private readonly DocumentBox _notice;
     private readonly FlushLabel _nameLabel;
     private readonly ToesigField _name;
     private readonly FlushLabel _relationshipLabel;
@@ -83,9 +83,13 @@ public sealed class SetupWindow : Form
     private long _indicatorFrom;
     private bool _busy;
     private bool _drawing;
+    private int _quiet;
+    private bool _noticeFresh;
+    private bool _noticeWhole = true;
+    private string _noticeShown = "";
     private bool _arranging;
     private bool _arrangeAgain;
-    private string _measured = "";
+    private (int Column, Size Button, int Room, Size Hint, bool Beside, int Footer) _footerMeasured;
 
     /// <param name="flow">Setup's flow, not yet resumed: the window asks the school where setup is once it is on the screen.</param>
     /// <param name="preview">Shows (true) or takes down (false) the indicator's preview, on this window's thread.</param>
@@ -153,7 +157,7 @@ public sealed class SetupWindow : Form
         _codeLabel.AccessibleName = SetupCopy.CodeFieldLabel;
         _cells = new CodeCells(_fonts.Cells, _colours) { BackColor = _colours.Ground, TextPercent = _percent };
         _refusal = new RefusalLine(_fonts.Notice, _fonts.NoticeMono, _colours);
-        _notice = new RichTextBox
+        _notice = new DocumentBox
         {
             ReadOnly = true,
             TabStop = true,
@@ -186,7 +190,7 @@ public sealed class SetupWindow : Form
         _notice.MouseWheel += (_, _) => NoteScroll(announce: true);
         _notice.GotFocus += (_, _) => _column.ScrollControlIntoView(_noticeFrame);
         // After the box has finished making itself: it applies its own face to all its text once its handle exists, after this event.
-        _notice.HandleCreated += (_, _) => _notice.BeginInvoke(StyleHeadings);
+        _notice.HandleCreated += (_, _) => _notice.BeginInvoke(Settle);
 
         // Scrolling the column moves what is in it, so the notice's frame moving is the column scrolled, however it was scrolled.
         _noticeFrame.LocationChanged += (_, _) => NoteScroll(announce: true);
@@ -215,6 +219,10 @@ public sealed class SetupWindow : Form
         Display(SetupStep.Welcome);
         Arrange();
         _action.Enabled = false;
+        if (IsHandleCreated)
+        {
+            ScaleToDisplay();
+        }
     }
 
     /// <summary>Whether the window has asked the school where setup is and is ready for the parent, for the tests.</summary>
@@ -269,7 +277,7 @@ public sealed class SetupWindow : Form
     /// Every control the step on show shows, for the tests' contrast, typeface and layout audits: decided from the step, as the window decides
     /// it, never from a control's Visible, which is false for everything in a window not yet on the screen.
     /// </summary>
-    internal IReadOnlyList<Control> ControlsShown => Showing(_flow.Step);
+    internal IReadOnlyList<Control> ControlsShown => Showing(Drawn);
 
     /// <summary>The code's cells, for the tests.</summary>
     internal CodeCells Cells => _cells;
@@ -319,7 +327,8 @@ public sealed class SetupWindow : Form
             Rectangle bounds = control.Bounds;
             if (inColumn)
             {
-                bounds.Offset(0, -ColumnShift);
+                Point offset = ColumnOffset;
+                bounds.Offset(-offset.X, -offset.Y);
             }
 
             placed.Add((control, bounds, inColumn));
@@ -328,8 +337,16 @@ public sealed class SetupWindow : Form
         return (placed, _column.Bounds, _column.AutoScrollMinSize.Height);
     }
 
-    /// <summary>What the last layout measured, for a failing layout test to say.</summary>
-    internal string Measures => _measured;
+    /// <summary>What the last layout measured, for a failing layout test to say; worked out only when asked for.</summary>
+    internal string Measures
+    {
+        get
+        {
+            (int column, Size button, int room, Size hint, bool beside, int footer) = _footerMeasured;
+            return $"column {column}, button {button}, room {room}, hint {hint} {(beside ? "beside" : "over")}, footer {footer}, client {ClientSize}, "
+                + $"fields side by side {SideBySide(column)}: half {(column - Px(SetupLayout.FieldGap)) / 2}, name {OneLine(_nameLabel)}, relationship {OneLine(_relationshipLabel)}";
+        }
+    }
 
     /// <summary>The least height of the notice's box at this scale and text size, for the tests.</summary>
     internal int DocumentLeast => DocumentFloor();
@@ -349,15 +366,20 @@ public sealed class SetupWindow : Form
         }
     }
 
-    /// <summary>Moves to the notice's end with the keyboard, for the tests, as the parent would with Ctrl+End.</summary>
+    /// <summary>
+    /// Scrolls the notice to its end as the parent would with its scroll bar, by Windows' own message, for the tests: the gate opens on what
+    /// the box then reports, as it would for the parent, never because this was called.
+    /// </summary>
     internal void ScrollToEnd()
     {
         _notice.Focus();
         _column.ScrollControlIntoView(_noticeFrame);
-        _notice.SelectionStart = _notice.TextLength;
-        _notice.ScrollToCaret();
-        NoteScroll(announce: true);
+        _notice.ScrollToBottom();
     }
+
+    /// <summary>The rectangles the gate cuts the box to, on the screen: the box, what the column shows, the window and the working area.</summary>
+    internal (Rectangle Box, Rectangle Column, Rectangle Window, Rectangle Working) SeenParts() =>
+        (_notice.RectangleToScreen(_notice.ClientRectangle), _column.RectangleToScreen(_column.ClientRectangle), RectangleToScreen(ClientRectangle), Screen.FromControl(_notice).WorkingArea);
 
     /// <summary>Asks the school where setup is, then shows that step: run once the window is on the screen.</summary>
     internal async Task StartAsync()
@@ -407,16 +429,24 @@ public sealed class SetupWindow : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        if (DeviceDpi != _scaledFor)
+        ScaleToDisplay();
+    }
+
+    // Made on a display at another scale from the one the computer started at: laid out again at this one's before it is seen. Windows can
+    // make the window while it is still being built, so this waits for the last of its parts and is asked again when they are all there.
+    private void ScaleToDisplay()
+    {
+        if (_action is null || DeviceDpi == _scaledFor)
         {
-            // Made on a display at another scale from the one the computer started at: laid out again at this one's before it is seen.
-            Rescale();
-            MinimumSize = SizeFromClientSize(MinimumClient());
-            ClientSize = OpeningClient();
-            if (!Visible)
-            {
-                CenterToScreen();
-            }
+            return;
+        }
+
+        Rescale();
+        MinimumSize = SizeFromClientSize(MinimumClient());
+        ClientSize = OpeningClient();
+        if (!Visible)
+        {
+            CenterToScreen();
         }
     }
 
@@ -552,7 +582,7 @@ public sealed class SetupWindow : Form
     private void Say(string text, NoticeKind kind)
     {
         _problem.Say(text, kind, ColumnWidth);
-        Display(_flow.Step);
+        Display(Drawn);
         Arrange();
         if (_problem.Showing)
         {
@@ -578,6 +608,14 @@ public sealed class SetupWindow : Form
     {
         SetupStep step = _flow.Step;
         bool changed = _drawn != step;
+        _drawn = step;
+
+        // A new step starts at the column's top, whatever the step before had scrolled to.
+        if (changed && _column.IsHandleCreated)
+        {
+            _column.AutoScrollPosition = Point.Empty;
+        }
+
         _theme = SetupTheme.For(step, _cached, _colours.HighContrast);
         _wordmark.Theme = _theme;
         _action.Theme = _theme;
@@ -610,17 +648,20 @@ public sealed class SetupWindow : Form
                 string text = _flow.Shown?.Text ?? "";
                 if (_noticeGiven != text)
                 {
-                    // A notice fetched again starts at its top and must be read to its end again. What was given is kept, not read back
-                    // from the box, which hands back its line endings changed.
+                    // A notice fetched again starts at its top and must be read to its end again: the gate is shut before the box is
+                    // touched. What was given is kept, not read back from the box, which hands back its line endings changed.
                     _noticeGiven = text;
-                    _notice.Font = DocumentFace(text);
-                    _notice.Text = text;
-                    StyleHeadings();
-                    _notice.SelectionStart = 0;
-                    _notice.ScrollToCaret();
+                    _noticeShown = Displayable(text);
                     _readToEnd = null;
                     _assisted = false;
                     _hint.Text = "";
+                    _noticeFresh = true;
+                    Quietly(() =>
+                    {
+                        _notice.Font = DocumentFace(_noticeShown);
+                        _notice.Text = _noticeShown;
+                    });
+                    Settle();
                 }
 
                 break;
@@ -655,13 +696,13 @@ public sealed class SetupWindow : Form
 
         // Where the keyboard starts (W18-S8-AC12, as the macOS agent's): the cells, so a parent can paste at once; the notice, so Space and the
         // arrows scroll it, or, when the step is drawn again after something the parent pressed, the first field still empty, since the notice
-        // is read by then; on the indicator's step nowhere, since "I have seen it" completes setup; elsewhere the action. Return presses the
-        // action on every step but the indicator's.
+        // is read by then, or with both filled the action, to try again; on the indicator's step nowhere, since "I have seen it" completes
+        // setup; elsewhere the action. Return presses the action on every step but the indicator's.
         AcceptButton = step == SetupStep.Indicator ? null : _action;
         Control? first = step switch
         {
             SetupStep.Code => _cells,
-            SetupStep.Disclosure => !changed && FirstEmpty() is { } empty ? empty : _notice,
+            SetupStep.Disclosure => changed ? _notice : (Control?)FirstEmpty() ?? (_action.Enabled ? _action : _notice),
             SetupStep.Indicator => null,
             _ => _action,
         };
@@ -677,7 +718,6 @@ public sealed class SetupWindow : Form
         // Narrator is told where the parent now is, once a step, in the words already on the screen.
         if (changed)
         {
-            _drawn = step;
             Announce($"{SetupCopy.SpokenEyebrow(step)}. {_title.Text}", this);
         }
     }
@@ -716,7 +756,7 @@ public sealed class SetupWindow : Form
     private TextBox? FirstEmpty() =>
         string.IsNullOrWhiteSpace(_name.Box.Text) ? _name.Box : string.IsNullOrWhiteSpace(_relationship.Box.Text) ? _relationship.Box : null;
 
-    private bool HasNotice => _flow.Shown is { } shown && !string.IsNullOrWhiteSpace(shown.Text);
+    private bool HasNotice => _flow.Shown is { } shown && !string.IsNullOrWhiteSpace(shown.Text) && _noticeWhole;
 
     // What Narrator is asked to say, and kept for the tests; said only by a window Windows has made.
     private void Announce(string text, Control from)
@@ -732,7 +772,7 @@ public sealed class SetupWindow : Form
     private void Refuse(string said)
     {
         _refusal.Say(said);
-        Display(_flow.Step);
+        Display(Drawn);
         Arrange();
         _column.ScrollControlIntoView(_refusal);
     }
@@ -741,7 +781,7 @@ public sealed class SetupWindow : Form
     // again says it again, straight after).
     private void CodeChanged()
     {
-        if (_flow.Step != SetupStep.Code || _busy)
+        if (Drawn != SetupStep.Code || _busy)
         {
             return;
         }
@@ -750,7 +790,7 @@ public sealed class SetupWindow : Form
         if (_refusal.Showing)
         {
             _refusal.Say("");
-            Display(_flow.Step);
+            Display(Drawn);
             Arrange();
         }
     }
@@ -760,7 +800,7 @@ public sealed class SetupWindow : Form
     // when it opens, in words true of the way it opened, except on the first look, where a notice that fits was never closed.
     private void NoteScroll(bool announce)
     {
-        if (_flow.Step != SetupStep.Disclosure || _flow.Shown is not { } shown || !HasNotice || _busy || _action is null)
+        if (Drawn != SetupStep.Disclosure || _flow.Shown is not { } shown || !HasNotice || _busy || _action is null || _quiet > 0)
         {
             return;
         }
@@ -785,7 +825,7 @@ public sealed class SetupWindow : Form
         if (_hint.Text != hint)
         {
             _hint.Text = hint;
-            Display(_flow.Step);
+            Display(Drawn);
             Arrange();
         }
 
@@ -801,39 +841,35 @@ public sealed class SetupWindow : Form
     // two of the notice's lines showing at least, so a sliver at the window's edge counts for nothing.
     private bool EndOnScreen()
     {
-        if (_notice.TextLength == 0 || !_notice.IsHandleCreated || !_notice.Visible)
+        // A box zoomed out (by another program, since the box refuses Ctrl with the wheel) shows a whole notice in a strip nobody can read.
+        if (_notice.TextLength == 0 || !_notice.IsHandleCreated || !_notice.Visible || Math.Abs(_notice.ZoomFactor - 1f) > 0.001f)
         {
             return false;
         }
 
         Point last = _notice.PointToScreen(_notice.GetPositionFromCharIndex(_notice.TextLength - 1));
-        return LastLineSeen(
-            _notice.RectangleToScreen(_notice.ClientRectangle),
-            _column.RectangleToScreen(_column.ClientRectangle),
-            RectangleToScreen(ClientRectangle),
-            Screen.FromControl(_notice).WorkingArea,
-            last.Y,
-            DocumentLine);
+        (Rectangle box, Rectangle column, Rectangle window, Rectangle working) = SeenParts();
+        return LastLineSeen(box, column, window, working, last, DocumentLine);
     }
 
     /// <summary>
-    /// Whether a notice's last line, whose top is at <paramref name="lastTop"/> and which is <paramref name="line"/> high, has been on the
+    /// Whether a notice's last character, whose top left is at <paramref name="last"/> on a line <paramref name="line"/> high, has been on the
     /// screen: what is seen of the box is the box cut to what the column shows, the window and the display's working area (all on the screen);
-    /// that must be two lines high at least, and the last line's middle inside it.
+    /// that must be two lines high and half the box wide at least, and the last character inside it, its line's middle and its own left edge.
     /// </summary>
-    internal static bool LastLineSeen(Rectangle box, Rectangle column, Rectangle window, Rectangle working, int lastTop, int line)
+    internal static bool LastLineSeen(Rectangle box, Rectangle column, Rectangle window, Rectangle working, Point last, int line)
     {
         Rectangle seen = box;
         seen.Intersect(column);
         seen.Intersect(window);
         seen.Intersect(working);
-        if (seen.Height < 2 * line)
+        if (seen.Height < 2 * line || seen.Width < box.Width / 2)
         {
             return false;
         }
 
-        int middle = lastTop + (line / 2);
-        return middle >= seen.Top && middle <= seen.Bottom;
+        int middle = last.Y + (line / 2);
+        return middle >= seen.Top && middle <= seen.Bottom && last.X >= seen.Left && last.X <= seen.Right;
     }
 
     // What a step shows: the page's furniture always, the step's own controls and the problem box while it holds words.
@@ -896,7 +932,8 @@ public sealed class SetupWindow : Form
     }
 
     // The notice's section headings set as the Mac sets them, in the mono face, bold and muted, where the mono has every letter of the heading;
-    // the rest stays in the document's face. Read from the box's own text, whose line breaks are single characters whatever was given.
+    // the rest stays in the document's face. Read from the box's own text, whose line breaks are single characters whatever was given. Each
+    // heading is selected to be styled, which moves the box, so the gate does not look meanwhile and the box is put back where it was.
     private void StyleHeadings()
     {
         if (!_notice.IsHandleCreated || _notice.TextLength == 0)
@@ -904,21 +941,123 @@ public sealed class SetupWindow : Form
             return;
         }
 
-        string shown = _notice.Text, gap = new((char)10, 2);
-        int start = 0;
-        foreach (string paragraph in shown.Split(gap))
+        Quietly(() =>
         {
-            if (IsHeading(paragraph) && Typefaces.Covers(_fonts.DataLabel, paragraph))
+            Point at = _notice.ScrollPosition;
+            int selected = _notice.SelectionStart, selectedLength = _notice.SelectionLength;
+            string shown = _notice.Text, gap = new((char)10, 2);
+            int start = 0;
+            foreach (string paragraph in shown.Split(gap))
             {
-                _notice.Select(start, paragraph.Length);
-                _notice.SelectionFont = _fonts.DataLabel;
-                _notice.SelectionColor = _colours.Muted;
+                if (IsHeading(paragraph) && Typefaces.Covers(_fonts.DataLabel, paragraph))
+                {
+                    _notice.Select(start, paragraph.Length);
+                    _notice.SelectionFont = _fonts.DataLabel;
+                    _notice.SelectionColor = _colours.Muted;
+                }
+
+                start += paragraph.Length + gap.Length;
             }
 
-            start += paragraph.Length + gap.Length;
+            _notice.Select(selected, selectedLength);
+            _notice.ScrollPosition = at;
+        });
+    }
+
+    // The box, once Windows has made it, made ready to be read: its headings styled; a new notice at its top; whether it holds the whole
+    // notice; and then the gate looks once at where the box has come to rest.
+    private void Settle()
+    {
+        if (!_notice.IsHandleCreated || IsDisposed)
+        {
+            return;
         }
 
-        _notice.Select(0, 0);
+        StyleHeadings();
+        if (_noticeFresh)
+        {
+            _noticeFresh = false;
+            Quietly(() =>
+            {
+                _notice.Select(0, 0);
+                _notice.ScrollPosition = Point.Empty;
+            });
+        }
+
+        // A box that does not hold the whole notice cannot have it accepted: the gate stays shut, the parent is told, and the one thing left
+        // to press fetches the notice again.
+        bool whole = Whole(_noticeShown, _notice.Text);
+        if (whole != _noticeWhole)
+        {
+            _noticeWhole = whole;
+            if (_flow.Step == SetupStep.Disclosure)
+            {
+                _action.Text = whole ? SetupCopy.AcceptButton : "Show the notice again";
+                _action.Enabled = !whole;
+                if (!whole)
+                {
+                    Say(SetupCopy.NoticeNotShown, NoticeKind.Error);
+                }
+            }
+        }
+
+        NoteScroll(announce: false);
+    }
+
+    // The box moved by the window itself (its text set, its headings styled, its faces made again): the gate does not look while it moves,
+    // since a scroll nobody made shows nobody the notice.
+    private void Quietly(Action move)
+    {
+        _quiet++;
+        try
+        {
+            move();
+        }
+        finally
+        {
+            _quiet--;
+        }
+    }
+
+    /// <summary>
+    /// The notice as the box can show it whole: a control character other than a line's end or a tab ends Windows' rich text box's text
+    /// where it stands, so a NUL in the school's own words would hide every clause after it; a direction override or isolate reorders
+    /// what is read; and half of a character is no character. None of those is shown; the words, and the version the acceptance names,
+    /// are the server's.
+    /// </summary>
+    internal static string Displayable(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        var kept = new System.Text.StringBuilder(text.Length);
+        for (int i = 0; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+            {
+                kept.Append(c).Append(text[++i]);
+                continue;
+            }
+
+            bool lineOrTab = c is (char)9 or (char)10 or (char)13;
+            bool reorders = c is (>= (char)0x202A and <= (char)0x202E) or (>= (char)0x2066 and <= (char)0x2069);
+            if ((char.IsControl(c) && !lineOrTab) || reorders || char.IsSurrogate(c))
+            {
+                continue;
+            }
+
+            kept.Append(c);
+        }
+
+        return kept.ToString();
+    }
+
+    /// <summary>Whether the box holds the whole of what it was given, line endings aside, which the box changes as it pleases.</summary>
+    internal static bool Whole(string given, string held)
+    {
+        ArgumentNullException.ThrowIfNull(given);
+        ArgumentNullException.ThrowIfNull(held);
+        static string Lines(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        return Lines(given) == Lines(held);
     }
 
     // The window's size when it opens: the design's, grown with Windows' text size up to half as large again, never beyond the working area
@@ -938,14 +1077,16 @@ public sealed class SetupWindow : Form
     }
 
     // A client size whose window, frame included, fits the working area of the display it is on, or opens on.
-    private Size Within(Size client)
-    {
-        Rectangle work = (IsHandleCreated ? Screen.FromHandle(Handle) : Screen.FromPoint(Cursor.Position)).WorkingArea;
-        Size frame = SizeFromClientSize(Size.Empty);
-        return new Size(
-            Math.Min(client.Width, Math.Max(Px(320), work.Width - frame.Width)),
-            Math.Min(client.Height, Math.Max(Px(320), work.Height - frame.Height)));
-    }
+    private Size Within(Size client) =>
+        Within(client, (IsHandleCreated ? Screen.FromHandle(Handle) : Screen.FromPoint(Cursor.Position)).WorkingArea, SizeFromClientSize(Size.Empty), Px(320));
+
+    /// <summary>
+    /// <paramref name="client"/> cut so the window, its <paramref name="frame"/> included, fits <paramref name="working"/>; never below
+    /// <paramref name="floor"/> either way, so a window on a tiny display is still a window.
+    /// </summary>
+    internal static Size Within(Size client, Rectangle working, Size frame, int floor) => new(
+        Math.Min(client.Width, Math.Max(floor, working.Width - frame.Width)),
+        Math.Min(client.Height, Math.Max(floor, working.Height - frame.Height)));
 
     // The faces made again for the display's scale, and everything laid out again with them.
     private void Rescale()
@@ -963,8 +1104,17 @@ public sealed class SetupWindow : Form
         _cells.Font = _fonts.Cells;
         _refusal.Font = _fonts.Notice;
         _refusal.Mono = _fonts.NoticeMono;
-        _notice.Font = DocumentFace(_noticeGiven ?? "");
-        StyleHeadings();
+        Quietly(() =>
+        {
+            // The parent's place kept: the first character they could see at the top is at the top again in the new faces.
+            int first = _notice.IsHandleCreated ? _notice.GetCharIndexFromPosition(Point.Empty) : 0;
+            _notice.Font = DocumentFace(_noticeShown);
+            StyleHeadings();
+            if (_notice.IsHandleCreated)
+            {
+                _notice.ScrollPosition = new Point(0, _notice.GetPositionFromCharIndex(first).Y - _notice.GetPositionFromCharIndex(0).Y);
+            }
+        });
         _nameLabel.Font = _fonts.DataLabel;
         _name.Box.Font = _fonts.Field;
         _relationshipLabel.Font = _fonts.DataLabel;
@@ -1015,7 +1165,7 @@ public sealed class SetupWindow : Form
 
     private void ArrangeOnce()
     {
-        SetupStep step = _flow.Step;
+        SetupStep step = Drawn;
         bool hinting = step == SetupStep.Disclosure && _hint.Text.Length > 0;
         int width = ClientSize.Width, height = ClientSize.Height, margin = Px(SetupLayout.Margin), column = ColumnWidth;
         _wordmark.Size = _wordmark.GetPreferredSize(Size.Empty);
@@ -1042,7 +1192,7 @@ public sealed class SetupWindow : Form
 
         int content = !hinting ? button.Height : beside ? Math.Max(button.Height, hint.Height) : hint.Height + gap + button.Height;
         int footer = Math.Max(Px(SetupLayout.FooterHeight), content + Px(SetupLayout.FooterHeight - SetupLayout.ControlHeight));
-        _measured = $"column {column}, button {button}, room {room}, hint {hint} {(beside ? "beside" : "over")}, footer {footer}, client {ClientSize}, fields side by side {SideBySide(column)}: half {(column - Px(SetupLayout.FieldGap)) / 2}, name {OneLine(_nameLabel)}, relationship {OneLine(_relationshipLabel)}";
+        _footerMeasured = (column, button, room, hint, beside, footer);
         int footerTop = height - footer;
         _footerRule.SetBounds(0, footerTop, width, 1);
         if (hinting && !beside)
@@ -1065,17 +1215,22 @@ public sealed class SetupWindow : Form
         Invalidate(new Rectangle(0, 0, width, top));
     }
 
-    // How far the column is scrolled, as what it holds is shifted. Windows Forms moves a scrolled column's controls only once Windows has made
-    // them; before then the column is laid out from its top.
-    private int ColumnShift => _column.IsHandleCreated ? _column.AutoScrollPosition.Y : 0;
+    // How far the column is scrolled, as what it holds is shifted, down and (though it never scrolls sideways, its contents can still be offset
+    // when the window narrows) across. Windows Forms moves a scrolled column's controls only once Windows has made them; before then the column
+    // is laid out from its top.
+    private Point ColumnOffset => _column.IsHandleCreated ? _column.AutoScrollPosition : Point.Empty;
+
+    // The step on the screen, which layout follows: the flow's own changes on another thread while the school is asked, before it is drawn.
+    private SetupStep Drawn => _drawn ?? SetupStep.Welcome;
 
     // The column, from its top; what it holds placed where it would be were the column at its top, then shifted by how far it is scrolled.
     private void LayOutColumn(SetupStep step, int column, int margin)
     {
-        int shift = ColumnShift, viewport = _column.ClientSize.Height, after = Px(SetupLayout.AfterThing);
+        Point offset = ColumnOffset;
+        int shift = offset.Y, viewport = _column.ClientSize.Height, after = Px(SetupLayout.AfterThing);
         int Place(Control control, int y, int x, int w, int h)
         {
-            control.SetBounds(x, y + shift, w, h);
+            control.SetBounds(x + offset.X, y + shift, w, h);
             return y + h;
         }
 
@@ -1105,12 +1260,12 @@ public sealed class SetupWindow : Form
 
                 break;
             case SetupStep.Disclosure:
-                // The document takes what the fields, any sentence and the floor leave, never less than its floor and never more than the
-                // column shows at once, so the whole box can be on the screen together.
-                int below = after + PlaceFields(0, column, margin, shift, place: false) + problem + Px(SetupLayout.ColumnFloor);
+                // The document takes what the fields, any sentence and the floor leave: never more than the column shows at once, so the whole
+                // box can be on the screen together, and never less than its floor where the column has room for it.
+                int below = after + PlaceFields(0, column, margin + offset.X, shift, place: false) + problem + Px(SetupLayout.ColumnFloor);
                 int frame = Math.Min(Math.Max(DocumentFloor(), viewport - y - below), Math.Max(Readable(), viewport - Px(8)));
                 y = Place(_noticeFrame, y, margin, column, frame) + after;
-                y = PlaceFields(y, column, margin, shift, place: true) + after;
+                y = PlaceFields(y, column, margin + offset.X, shift, place: true) + after;
                 break;
             case SetupStep.Browsers:
                 y = Words(_browsers, y, column) + after;
@@ -1250,6 +1405,68 @@ public sealed class SetupWindow : Form
                 font.Dispose();
             }
         }
+    }
+
+    /// <summary>
+    /// The notice's box: Windows' rich text box, read only, which Ctrl with the wheel (or a touchpad's pinch, which Windows sends as that)
+    /// cannot zoom, since a notice zoomed out shows its end in a strip nobody can read; and whose scroll position is read and set exactly,
+    /// so the window can put it back where the parent left it.
+    /// </summary>
+    private sealed class DocumentBox : RichTextBox
+    {
+        private const int Wheel = 0x020A;
+        private const int ControlHeld = 0x0008;
+        private const int GetScroll = 0x0400 + 221;
+        private const int SetScroll = 0x0400 + 222;
+
+        /// <summary>Where the box is scrolled to, in its own pixels from the top of the notice.</summary>
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public Point ScrollPosition
+        {
+            get
+            {
+                Point at = Point.Empty;
+                if (IsHandleCreated)
+                {
+                    _ = SendPoint(Handle, GetScroll, 0, ref at);
+                }
+
+                return at;
+            }
+
+            set
+            {
+                if (IsHandleCreated)
+                {
+                    _ = SendPoint(Handle, SetScroll, 0, ref value);
+                }
+            }
+        }
+
+        /// <summary>Scrolls to the end by Windows' own scroll message, as the box's scroll bar does.</summary>
+        public void ScrollToBottom()
+        {
+            if (IsHandleCreated)
+            {
+                _ = SendWord(Handle, 0x0115, 7, 0);
+            }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Wheel && (m.WParam.ToInt64() & ControlHeld) != 0)
+            {
+                return;
+            }
+
+            base.WndProc(ref m);
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SendMessageW")]
+        private static extern nint SendPoint(nint window, int message, nint wParam, ref Point point);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SendMessageW")]
+        private static extern nint SendWord(nint window, int message, nint wParam, nint lParam);
     }
 
     /// <summary>

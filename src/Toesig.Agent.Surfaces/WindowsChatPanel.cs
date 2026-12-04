@@ -33,6 +33,7 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
     private readonly Func<Typefaces?> _faces;
     private readonly IndicatorSettings _settings;
     private ChatForm? _form;
+    private (IReadOnlyList<ChatEntry> Entries, string? Notice, bool Away)? _last;
 
     /// <param name="ui">The interface thread the panel lives on.</param>
     /// <param name="open">Opens a link the student clicked; Windows' own handler for http and https when not given.</param>
@@ -142,7 +143,7 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
             return _ui.Run(() =>
             {
                 // The typefaces are asked for here, the first time the panel draws, and never at the agent's start (ADR-0086 decision 3).
-                bool contrast = _settings.HighContrast();
+                bool contrast = _settings.HighContrast(), keyboard = false;
                 if (_form is null || _form.IsDisposed)
                 {
                     _form = Build(contrast);
@@ -150,8 +151,9 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
                 else if (_form.HighContrast != contrast)
                 {
                     // Windows' high contrast turned on or off since the panel was made: made again in the colours now asked for, where it was,
-                    // with the student's close and anything they had typed kept.
+                    // with the student's close, anything they had typed and the keyboard, if they were in it, kept.
                     ChatForm old = _form;
+                    keyboard = old.ContainsFocus;
                     _form = Build(contrast);
                     _form.Carry(old);
                     old.Withdraw();
@@ -166,6 +168,12 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
 
                 _form.ClosedByStudent = false;
                 _form.Draw(entries, notice, away, SetupTheme.For(SetupStep.Done, _cached, contrast));
+                _last = (entries, notice, away);
+                if (keyboard)
+                {
+                    _form.TakeKeyboard();
+                }
+
                 return true;
             });
         }
@@ -176,6 +184,31 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
             throw new ChatSurfaceException("the conversation could not be drawn", problem);
         }
     }
+
+    /// <summary>
+    /// Windows' settings changed while the panel was on the screen: made again at once if its colours are no longer the ones high contrast
+    /// asks for, from the conversation it last drew, rather than waiting for the next message. On the interface thread.
+    /// </summary>
+    internal void Remake()
+    {
+        if (_form is { IsDisposed: false, Visible: true } form && form.HighContrast != _settings.HighContrast() && _last is { } last)
+        {
+            try
+            {
+                _ = Present(last.Entries, last.Notice, last.Away);
+            }
+            catch (ChatSurfaceException)
+            {
+                // Not drawn now: the next message draws it in the colours asked for.
+            }
+        }
+    }
+
+    /// <summary>Gives the reply the keyboard, as the student's click would, for the tests.</summary>
+    internal void TakeKeyboard() => _ui.Run(() => _form?.TakeKeyboard());
+
+    /// <summary>Whether the panel holds the keyboard, for the tests.</summary>
+    internal bool HasKeyboard => _ui.Run(() => _form?.ContainsFocus ?? false);
 
     public void Hide()
     {
@@ -378,6 +411,8 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
         private ChatFonts _fonts;
         private int _scaledFor;
         private bool _awayNow;
+        private bool _keepPlace;
+        private bool _noticeShowing;
 
         public ChatForm(WindowsChatPanel owner, Typefaces? faces, SetupColours colours, int percent)
         {
@@ -487,7 +522,9 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
             _reply.Box.Text = old._reply.Box.Text;
             if (old.Visible)
             {
+                // Where the student had put it, kept through the first draw rather than sent back to the corner a new panel opens in.
                 Bounds = old.Bounds;
+                _keepPlace = true;
             }
         }
 
@@ -566,12 +603,23 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
 
             _notice.Text = notice ?? "";
             _notice.Visible = notice is not null;
+            if (_noticeShowing != notice is not null)
+            {
+                _noticeShowing = notice is not null;
+                FitMinimum();
+            }
             if (!Visible)
             {
-                Rectangle area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1024, 768);
-                Location = new Point(area.Right - Width - Px(16), area.Bottom - Height - Px(16));
+                if (!_keepPlace)
+                {
+                    Rectangle area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1024, 768);
+                    Location = new Point(area.Right - Width - Px(16), area.Bottom - Height - Px(16));
+                }
+
+                _keepPlace = false;
                 Show();
             }
+
         }
 
         public void Withdraw() => Hide();
@@ -664,6 +712,12 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
 
         public void TypeOnly(string text) => _reply.Box.Text = text;
 
+        public void TakeKeyboard()
+        {
+            Activate();
+            _ = _reply.Box.Focus();
+        }
+
         public void PressAway() => _away.PerformClick();
 
         public void PressFinish() => _finish.PerformClick();
@@ -721,6 +775,42 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
             }
         }
 
+        protected override void OnLayout(LayoutEventArgs levent)
+        {
+            // What is docked above and below the conversation sized for the width it is about to be given, before it is docked, so the
+            // docking places each part at the height it will really be: sized afterwards, from inside the docking, the buttons and the
+            // wrapped words were placed at their old heights, over each other and past the panel's edge.
+            if (_actions is not null)
+            {
+                int inner = Math.Max(1, ClientSize.Width - Padding.Horizontal);
+                FitButtons(inner);
+                foreach (WrappedText words in new[] { _eyebrow, _scope, _notice })
+                {
+                    // The width and the height together: a wrapped label fits its height to its own width the moment either changes, so a
+                    // height set alone would be fitted back to the old width.
+                    var size = new Size(inner, words.HeightFor(inner));
+                    if (words.Size != size)
+                    {
+                        words.Size = size;
+                    }
+                }
+            }
+
+            base.OnLayout(levent);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+
+            // Windows' settings changed, high contrast among them: the panel asks to be made again in the colours now asked for, once this
+            // message is done with rather than inside it.
+            if (m.Msg == 0x001A && IsHandleCreated)
+            {
+                _ = BeginInvoke(_owner.Remake);
+            }
+        }
+
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             // The window's own close box hides it, as the panel's Close does: the student's choice, which tells nobody anything.
@@ -746,11 +836,10 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
         }
 
         // The panel's measures at its display's scale: its padding, the gaps between its parts and the reply's row (as tall as its words need,
-        // never under 36), with every row and button fitted again.
+        // never under 36), with every row and button fitted again and its smallest size worked out from them.
         private void Measures()
         {
             Padding = new Padding(Px(Pad));
-            MinimumSize = new Size(Px(320), Px(320));
             _transcript.Padding = new Padding(0, Px(10), 0, 0);
             _notice.Padding = new Padding(Px(8), Px(6), Px(8), Px(6));
             int row = Math.Max(Px(36), _reply.Box.PreferredHeight + Px(12));
@@ -762,6 +851,39 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
             _ruleGap.Height = Px(10);
             _actions.Padding = new Padding(0, Px(4), 0, 0);
             FitRows();
+            FitMinimum();
+        }
+
+        // The smallest the panel may be made at its scale and Windows' text size: 320 wide, and as tall as every part docked above and below
+        // the conversation (the notice too while it shows) and two lines of conversation, so a message is never drawn where the student
+        // cannot see it; the quiet buttons wrap to that width rather than leave it.
+        private void FitMinimum()
+        {
+            int width = Px(320), inner = width - Padding.Horizontal;
+            int Line(Font face) => TextRenderer.MeasureText("Ag", face, Size.Empty, TextFormatFlags.NoPadding).Height;
+            int conversation = _transcript.Padding.Vertical + (2 * (Line(_fonts.Sender) + Px(2) + Line(_fonts.Body) + Px(10)));
+            int x = 0, row = 0, actions = _actions.Padding.Vertical;
+            foreach (ToesigButton button in new[] { _away, _finish, _close })
+            {
+                // Measured at the width the buttons will be given there, as FitButtons gives it, and left as they were.
+                int was = button.MaximumWidth;
+                button.MaximumWidth = Math.Max(Px(60), inner - button.Margin.Horizontal);
+                Size wanted = button.GetPreferredSize(Size.Empty);
+                button.MaximumWidth = was;
+                int across = wanted.Width + button.Margin.Horizontal;
+                if (x > 0 && x + across > inner)
+                {
+                    actions += row;
+                    (x, row) = (0, 0);
+                }
+
+                x += across;
+                row = Math.Max(row, wanted.Height + button.Margin.Vertical);
+            }
+
+            int height = Padding.Vertical + _eyebrow.HeightFor(inner) + _scope.HeightFor(inner) + 1 + conversation
+                + (_noticeShowing ? _noticeGap.Height + _notice.HeightFor(inner) : 0) + _replyRow.Height + _ruleGap.Height + 1 + actions + row;
+            MinimumSize = SizeFromClientSize(new Size(width, height));
         }
 
         // The faces made again for the display's scale and given to everything that shows words; then the measures taken again.
@@ -798,6 +920,16 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
             old.Dispose();
         }
 
+        // Each quiet button as wide as its words, wrapped to the width the panel gives it.
+        private void FitButtons(int inner)
+        {
+            foreach (ToesigButton button in new[] { _away, _finish, _close })
+            {
+                button.MaximumWidth = Math.Max(Px(60), inner - button.Margin.Horizontal);
+                button.Size = button.GetPreferredSize(Size.Empty);
+            }
+        }
+
         private ToesigButton Quiet(string text) =>
             new(ButtonKind.Quiet, Theme, _fonts.Quiet, _colours) { Text = text, TargetHeight = 28, HorizontalPadding = 6, Backdrop = _colours.Surface, AutoSize = false };
 
@@ -811,11 +943,7 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
                 row.Fit(width);
             }
 
-            foreach (ToesigButton button in new[] { _away, _finish, _close })
-            {
-                button.Size = button.GetPreferredSize(Size.Empty);
-            }
-
+            FitButtons(Math.Max(1, ClientSize.Width - Padding.Horizontal));
             _send.Width = _send.GetPreferredSize(Size.Empty).Width;
         }
 

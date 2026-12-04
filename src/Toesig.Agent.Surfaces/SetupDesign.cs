@@ -616,10 +616,13 @@ internal sealed class WrappedText : Label
         TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(Padding.Left, Padding.Top, Width - Padding.Horizontal, Height - Padding.Vertical), ForeColor, BackColor, Flags);
     }
 
+    /// <summary>How tall the words, their padding and the space below them are when the label is <paramref name="width"/> wide.</summary>
+    public int HeightFor(int width) =>
+        TextRenderer.MeasureText(Text.Length == 0 ? " " : Text, Font, new Size(Math.Max(1, width - Padding.Horizontal), int.MaxValue), Flags).Height + Padding.Vertical + LogicalToDeviceUnits(After);
+
     private void Fit()
     {
-        int width = Math.Max(1, Width - Padding.Horizontal);
-        int height = TextRenderer.MeasureText(Text.Length == 0 ? " " : Text, Font, new Size(width, int.MaxValue), Flags).Height + Padding.Vertical + LogicalToDeviceUnits(After);
+        int height = HeightFor(Width);
         if (Height != height)
         {
             Height = height;
@@ -929,6 +932,12 @@ internal sealed class CodeCells : Control
     /// <summary>Whether the second group is under the first, for the tests.</summary>
     internal bool Stacked => _stacked;
 
+    /// <summary>
+    /// The cell stroked as the keyboard's, or none while the cells do not have it: the cell the next character lands in, and with the code
+    /// complete the last, so the cells never show the keyboard nowhere (WCAG 2.4.7).
+    /// </summary>
+    internal int FocusedCell => !Focused ? -1 : Entry.AtEnd ? EnrolmentCodeEntry.Length - 1 : Entry.Active;
+
     /// <summary>Sizes the cells for <paramref name="width"/>: one row of eight when it fits, the second group under the first when not.</summary>
     public void Fit(int width)
     {
@@ -1135,7 +1144,7 @@ internal sealed class CodeCells : Control
         {
             Rectangle cell = CellBounds(i);
             g.FillRectangle(sunken, cell);
-            bool active = Focused && i == Entry.Active && !Entry.AtEnd;
+            bool active = i == FocusedCell;
             ToesigButton.Stroke(g, cell, active ? _colours.Ink : _colours.Edge, LogicalToDeviceUnits(active ? 2 : 1));
             if (Entry.Cell(i) is char character)
             {

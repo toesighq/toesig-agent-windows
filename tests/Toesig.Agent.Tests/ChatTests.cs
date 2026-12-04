@@ -25,6 +25,9 @@ namespace Toesig.Agent.Tests;
 internal static class ChatTests
 {
     // The parts of the chat panel set in each of the website's two faces (design-system.md section 8).
+    // The chat panel's running text, held to 15 pixels at least.
+    private static readonly string[] _runningParts = ["scope", "body", "notice", "reply"];
+
     private static readonly string[] _monoParts = ["eyebrow", "sender", "send", "quiet"];
     private static readonly string[] _sansParts = ["scope", "body", "reply"];
 
@@ -277,6 +280,7 @@ internal static class ChatTests
             panel.TypeOnly("");
             IReadOnlyDictionary<string, Font> faces = panel.FacesShown();
             h.Expect(_monoParts.All(part => faces[part].FontFamily.Name == "JetBrains Mono") && _sansParts.All(part => faces[part].FontFamily.Name == "Plus Jakarta Sans") && faces["notice"].FontFamily.Name == "Plus Jakarta Sans Medium", "its title, senders and buttons are in JetBrains Mono, its words and field in Plus Jakarta Sans and its notice in that face's medium weight");
+            h.Expect(_runningParts.All(part => faces[part].SizeInPoints >= 11.25f), "and none of its running text under 15 pixels (11.25 points), where Windows' text drawing would run the sans's words together");
             panel.Present(entries, StudentChatCopy.AwayNotice("Riverside Primary"), away: true);
             (List<(string Text, Color Foreground, Color Background)> words, List<(bool Student, Color Rule)> rules) = panel.Colours();
             SetupTheme theme = panel.ThemeShown!;
@@ -318,10 +322,50 @@ internal static class ChatTests
         {
             changing.Present(entries, null, away: false);
             changing.TypeOnly("half a reply");
-            bool before = changing.ThemeShown != SetupTheme.FromSystem();
+            var moved = new Point(200, 150);
+            ui.Run(() => System.Windows.Forms.Control.FromHandle(changing.Handle)!.Location = moved);
+            changing.TakeKeyboard();
+            bool held = changing.HasKeyboard, before = changing.ThemeShown != SetupTheme.FromSystem();
             contrastNow = true;
-            changing.Present(entries, null, away: false);
-            h.Expect(before && changing.ThemeShown == SetupTheme.FromSystem() && changing.Colours().Rules.All(r => r.Rule == SystemColors.WindowText || r.Rule == SystemColors.Highlight) && changing.IsShowing && changing.ReplyText == "half a reply", "high contrast turned on later in the day: the panel is made again in Windows' colours, where it was, the half-typed reply kept, never left in the palette it opened in");
+
+            // No message arrives: Windows' own settings message, which it sends when high contrast is turned on, is what remakes the panel.
+            _ = WindowMessages.Send(changing.Handle, 0x001A, 0, 0, 2000);
+            bool remade = Eventually.Reaches(() => changing.ThemeShown == SetupTheme.FromSystem() ? 1 : 0, 1);
+            Point after = ui.Run(() => System.Windows.Forms.Control.FromHandle(changing.Handle)!.Location);
+            h.Expect(before && remade && changing.Colours().Rules.All(r => r.Rule == SystemColors.WindowText || r.Rule == SystemColors.Highlight) && changing.IsShowing && changing.ReplyText == "half a reply" && after == moved, $"high contrast turned on later in the day with no message arriving: Windows' settings message makes the panel again at once in Windows' colours, where the student had put it ({after}), the half-typed reply kept");
+            h.Expect(held && changing.HasKeyboard, "and the keyboard, which the student was typing with, is in the remade panel");
+        }
+
+        foreach (int text in new[] { 100, 175, 225 })
+        {
+            using var small = new WindowsChatPanel(ui, _ => true, () => school, Faces, new IndicatorSettings(() => false, () => text));
+            small.Present(entries, StudentChatCopy.AwayNotice("Riverside Primary"), away: true);
+            ui.Run(() =>
+            {
+                var form = (System.Windows.Forms.Form)System.Windows.Forms.Control.FromHandle(small.Handle)!;
+                form.Size = form.MinimumSize;
+            });
+            (List<(string Name, Rectangle Bounds)> placed, Rectangle client) = small.LayoutShown();
+            var faults = new List<string>();
+            for (int i = 0; i < placed.Count; i++)
+            {
+                if (!client.Contains(placed[i].Bounds))
+                {
+                    faults.Add($"{placed[i].Name} at {placed[i].Bounds} is outside {client}");
+                }
+
+                for (int j = i + 1; j < placed.Count; j++)
+                {
+                    if (placed[i].Bounds.IntersectsWith(placed[j].Bounds))
+                    {
+                        faults.Add($"{placed[i].Name} and {placed[j].Name} overlap");
+                    }
+                }
+            }
+
+            int line = System.Windows.Forms.TextRenderer.MeasureText("Ag", small.FacesShown()["body"], Size.Empty, System.Windows.Forms.TextFormatFlags.NoPadding).Height;
+            int conversation = placed.Single(p => p.Name == StudentChatCopy.Conversation).Bounds.Height;
+            h.Expect(faults.Count == 0 && conversation >= 2 * line && small.QuietFits().All(fit => fit.Width >= fit.Needed), $"made as small as it may be at {text}% text, with a notice showing: every control inside the panel and none over another, the conversation two lines high at least ({conversation} pixels), and every button as wide as its words, wrapped where it must be" + (faults.Count == 0 ? "" : ": " + string.Join("; ", faults.Take(3)) + " [" + string.Join(", ", placed.Select(p => $"{p.Name[..Math.Min(12, p.Name.Length)]} {p.Bounds}")) + $" in {client}]"));
         }
 
         using (var large = new WindowsChatPanel(ui, _ => true, () => school, Faces, new IndicatorSettings(() => false, () => 225)))
