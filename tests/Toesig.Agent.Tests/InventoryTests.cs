@@ -151,6 +151,18 @@ internal static class InventoryTests
         h.Expect(Until(relay, "admitAck") is not null, "and admitted straight to another room, with no release and no tick between");
         string? fourth = Until(relay, "appList");
         h.Expect(fourth is not null && fourth.Contains("55667788-99aa-4bbc-8cdd-eeff00112233", StringComparison.Ordinal), "that membership's first list goes at once too, its own, though nothing on the screen changed");
+
+        // The race CI once found: the first list of one admission still reading the screen when the next admission's sample comes. The
+        // second finds the screen being read and leaves its turn to the first, which samples again once done, for the membership held then.
+        screen.Released.Reset();
+        int readings = Volatile.Read(ref screen.Readings);
+        relay.Send(Admit("APP_AND_DOMAIN").Replace(_membership.ToString("D"), "66778899-aabb-4ccd-8dee-ff0011223344", StringComparison.Ordinal));
+        h.Expect(Until(relay, "admitAck") is not null && Eventually.Reaches(() => Volatile.Read(ref screen.Readings) - readings, 1), "admitted to a room while the screen is slow to read: its first list is being read");
+        relay.Send(Admit("APP_AND_DOMAIN").Replace(_membership.ToString("D"), "778899aa-bbcc-4dde-8eff-001122334455", StringComparison.Ordinal));
+        h.Expect(Until(relay, "admitAck") is not null && Eventually.Reaches(() => session.SamplesDeferred, 1), "and straight to another, whose first sample finds the screen still being read and leaves it its turn");
+        screen.Released.Set();
+        string? fifth = Until(relay, "appList");
+        h.Expect(fifth is not null && fifth.Contains("778899aa-bbcc-4dde-8eff-001122334455", StringComparison.Ordinal), "the reading ends, and the membership held now has its first list at once, not at the next tick");
         stop.Cancel();
         h.Expect(running.Wait(TimeSpan.FromSeconds(10)), "and the connection ends when the agent stops");
     }
@@ -158,8 +170,22 @@ internal static class InventoryTests
     private static string Admit(string titles) =>
         $$"""{"type":"admit","membershipId":"{{_membership:D}}","roomId":"room-1","roomName":"Grade 9 Mathematics","roomType":"ASSESSMENT","admittedAt":"2026-12-03T05:00:00.000Z","profile":{"captureScope":"FULL_DESKTOP","windowTitleDetail":"{{titles}}","recordingEligible":false},"effects":["INDICATOR_SHOW"]}""";
 
+    // A message read while looking for another kind is kept for the next look, never thrown away: the agent may send a membership's first
+    // list before its admission's acknowledgement, and the look for the acknowledgement used to discard the list, which CI once caught
+    // as a list that never came.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TestRelay, List<string>> _passedOver = new();
+
     private static string? Until(TestRelay relay, string kind, TimeSpan? limit = null)
     {
+        List<string> passed = _passedOver.GetOrCreateValue(relay);
+        int kept = passed.FindIndex(text => Kind(text) == kind);
+        if (kept >= 0)
+        {
+            string found = passed[kept];
+            passed.RemoveAt(kept);
+            return found;
+        }
+
         var waiting = System.Diagnostics.Stopwatch.StartNew();
         while (waiting.Elapsed < (limit ?? TimeSpan.FromSeconds(10)))
         {
@@ -173,6 +199,8 @@ internal static class InventoryTests
             {
                 return text;
             }
+
+            passed.Add(text);
         }
 
         return null;
@@ -213,8 +241,15 @@ internal static class InventoryTests
 
         public List<RunningApp> Apps { get; } = [];
 
+        /// <summary>While held, a reading of the screen waits, as a slow one does: for the race between two first samples.</summary>
+        public ManualResetEventSlim Released { get; } = new(initialState: true);
+
+        public int Readings;
+
         public IReadOnlyList<RunningApp> Running()
         {
+            _ = Interlocked.Increment(ref Readings);
+            Released.Wait(TimeSpan.FromSeconds(10));
             lock (_gate)
             {
                 return [.. Apps];

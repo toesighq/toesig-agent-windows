@@ -66,6 +66,8 @@ public sealed class AgentSession : IFrameSink, IDisposable
     private readonly ITimer? _appTimer;
     private volatile bool _disposed;
     private readonly AppSampler _sampler = new();
+    private int _samplesDeferred;
+    private int _sampleAgain;
     private Guid? _sampledFor;
 
     /// <summary>How often the application list is looked at during a membership; whether it is sent is the sampler's.</summary>
@@ -332,36 +334,60 @@ public sealed class AgentSession : IFrameSink, IDisposable
         return true;
     }
 
+    /// <summary>How many samples found another still reading the screen and left it their turn.</summary>
+    public int SamplesDeferred => Volatile.Read(ref _samplesDeferred);
+
     /// <summary>
     /// Looks at the applications on the student's screen, during a membership only, and sends the list when the sampler says it goes
     /// (W35-S13-AC4): read afresh each time, reduced to what the room collects before the message is built, and never outside a membership.
     /// </summary>
     public void SampleApps()
     {
+        // A sample that finds another still reading the screen leaves it its turn, and that one samples again once done: so a membership
+        // admitted while the last was being read still has its first list at once (the race W35-S13-AC4's test found in CI).
+        do
+        {
+            if (!SampleOnce())
+            {
+                return;
+            }
+        }
+        while (Interlocked.Exchange(ref _sampleAgain, 0) == 1);
+    }
+
+    // One sample, under the sampler: false when another holds it (and will sample again for this one), true when this one ran.
+    private bool SampleOnce()
+    {
         if (_inventory is null || _disposed)
         {
-            return;
+            return false;
         }
 
-        Admission? admitted;
-        IReadOnlyList<RunningApp> apps;
-
-        // A tick that finds the last still reading the screen is skipped, never queued behind it.
         if (!Monitor.TryEnter(_sampler))
         {
-            return;
+            _ = Interlocked.Increment(ref _samplesDeferred);
+            Volatile.Write(ref _sampleAgain, 1);
+
+            // Asked again once the turn is left: the one holding it may have finished in between, and would not have seen the note.
+            if (!Monitor.TryEnter(_sampler))
+            {
+                return false;
+            }
         }
 
+        Admission admitted;
+        IReadOnlyList<RunningApp> apps;
+        Guid device;
         try
         {
-            admitted = _effects.Admitted;
-            if (admitted is null)
+            if (_effects.Admitted is not { } held)
             {
                 _sampler.Reset();
                 _sampledFor = null;
-                return;
+                return true;
             }
 
+            admitted = held;
             if (_sampledFor != admitted.Membership)
             {
                 _sampler.Reset();
@@ -375,31 +401,30 @@ public sealed class AgentSession : IFrameSink, IDisposable
             catch (Exception error) when (error is not OutOfMemoryException)
             {
                 _log($"the applications could not be listed ({error.GetType().Name})");
-                return;
+                return true;
             }
 
             // Still the same membership once the list is read, which can take a moment: a release or another admission meanwhile, and
-            // this list belongs to no membership now held.
-            if (_effects.Admitted?.Membership != admitted.Membership || !_sampler.ShouldSend(apps, _time.GetElapsedTime(_epoch)))
+            // this list belongs to no membership now held. And only a list that can go now is counted as sent: one counted while the
+            // connection is down would hold back the next for five minutes.
+            if (_effects.Admitted?.Membership != admitted.Membership || _disposed || _connection.Device is not { } known || known == Guid.Empty || !_connection.Connected
+                || !_sampler.ShouldSend(apps, _time.GetElapsedTime(_epoch)))
             {
-                return;
+                return true;
             }
+
+            device = known;
         }
         finally
         {
             Monitor.Exit(_sampler);
         }
 
-        if (_disposed || _connection.Device is not { } device || device == Guid.Empty || !_connection.Connected)
-        {
-            return;
-        }
-
         byte[] list = AppSampler.Message(_tenant, device, admitted.Membership, apps);
         if (AppSampler.Problem(list, admitted.FullTitle) is { } wrong)
         {
             _log($"an application list does not meet the schema ({wrong}), so it was not sent");
-            return;
+            return true;
         }
 
         _ = _connection.SendTextAsync(list).ContinueWith(
@@ -408,9 +433,19 @@ public sealed class AgentSession : IFrameSink, IDisposable
                 if (sent.IsFaulted || sent.IsCanceled || !sent.Result)
                 {
                     _log("an application list could not be written");
+
+                    // Not written, so not sent: the next tick sends the membership's list afresh rather than five minutes later.
+                    lock (_sampler)
+                    {
+                        if (_sampledFor == admitted.Membership)
+                        {
+                            _sampler.Reset();
+                        }
+                    }
                 }
             },
             TaskScheduler.Default);
+        return true;
     }
 
     // A scan the server asked for, before an admission or during a membership: every finding, said as what it is and never acted on. A
