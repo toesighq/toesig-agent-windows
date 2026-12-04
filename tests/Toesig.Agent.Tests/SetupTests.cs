@@ -56,6 +56,7 @@ internal static class SetupTests
         NoticeText(h);
         Returning(h);
         Rescaled(h);
+        Scrolling(h);
         Segments(h);
         Rings(h);
         Arguments(h);
@@ -1104,6 +1105,43 @@ internal static class SetupTests
         public int Top;
         public int Right;
         public int Bottom;
+    }
+
+    private static void Scrolling(Harness h)
+    {
+        h.Section("at a large text size the column scrolls up and down, never sideways, and a page at a time from the keyboard");
+
+        using var ui = new InterfaceThread();
+        var steps = new MadeUpSteps { Kept = true, Notice = new Disclosure(12, string.Join(" ", Enumerable.Repeat("Toesig captures this computer's screen only during a supervised school session.", 60)), false) };
+        SetupWindow window = ui.Run(() =>
+        {
+            var made = new SetupWindow(new SetupFlow(steps), _ => { }, null, () => null, new IndicatorSettings(() => false, () => 225, () => false), () => Environment.TickCount64);
+            made.Show();
+            made.Size = made.MinimumSize;
+            return made;
+        });
+        try
+        {
+            h.Expect(Eventually.Reaches(() => ui.Run(() => window.Ready) ? 1 : 0, 1) && ui.Run(() => window.StepShown) == SetupStep.Disclosure && ui.Run(() => window.ColumnShown.VerticalScroll.Visible), "at Windows' largest text size and the window's smallest the notice's step does not fit, and the column scrolls");
+            h.Expect(!ui.Run(() => window.ColumnShown.HorizontalScroll.Visible) && ui.Run(() => window.ColumnShown.ClientSize.Height) == ui.Run(() => window.ColumnShown.Height), "the column never scrolls sideways: nothing in it is wider than it, and the sideways bar Windows Forms would show beside the upright one is off");
+            nint field = ui.Run(() => window.Fields.Name.Handle);
+            int Scrolled() => ui.Run(() => -window.ColumnShown.AutoScrollPosition.Y);
+            ui.Run(() =>
+            {
+                // The keyboard on a field, where PageDown means nothing of its own, and the column back at its top.
+                window.Activate();
+                window.Fields.Name.Focus();
+                window.ColumnShown.AutoScrollPosition = Point.Empty;
+            });
+            _ = WindowMessages.Send(field, 0x0100, 0x22, 0, 2000);
+            int paged = Scrolled();
+            _ = WindowMessages.Send(field, 0x0100, 0x21, 0, 2000);
+            h.Expect(paged > 0 && Scrolled() == 0, $"PageDown from anywhere but the notice scrolls the column a page ({paged} pixels), and PageUp scrolls it back");
+        }
+        finally
+        {
+            ui.Run(window.Close);
+        }
     }
 
     private static void Segments(Harness h)
