@@ -32,6 +32,7 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
     private readonly Func<ThemeTokens?> _cached;
     private readonly Func<Typefaces?> _faces;
     private readonly IndicatorSettings _settings;
+    private readonly Func<Rectangle>? _workingArea;
     private ChatForm? _form;
     private (IReadOnlyList<ChatEntry> Entries, string? Notice, bool Away)? _last;
 
@@ -44,15 +45,19 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
     {
     }
 
-    /// <summary>The panel with its typefaces and Windows' settings given, for the tests.</summary>
-    internal WindowsChatPanel(InterfaceThread ui, Func<Uri, bool>? open, Func<ThemeTokens?>? cached, Func<Typefaces?> faces, IndicatorSettings settings)
+    /// <summary>The panel with its typefaces, Windows' settings and, if they give one, the display's working area given, for the tests.</summary>
+    internal WindowsChatPanel(InterfaceThread ui, Func<Uri, bool>? open, Func<ThemeTokens?>? cached, Func<Typefaces?> faces, IndicatorSettings settings, Func<Rectangle>? workingArea = null)
     {
         _ui = ui ?? throw new ArgumentNullException(nameof(ui));
         _open = open ?? OpenWithWindows;
         _cached = cached ?? (() => null);
         _faces = faces ?? throw new ArgumentNullException(nameof(faces));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _workingArea = workingArea;
     }
+
+    // The working area of the display the panel opens on: the primary display's, unless the tests give one.
+    private Rectangle WorkingArea() => _workingArea?.Invoke() ?? Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1024, 768);
 
     public event Action<string>? Sent;
 
@@ -131,6 +136,9 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
 
     /// <summary>Where each of the panel's controls is, in the window, with the window's client area, for the layout tests.</summary>
     internal (List<(string Name, Rectangle Bounds)> Placed, Rectangle Client) LayoutShown() => _ui.Run(() => _form?.LayoutShown() ?? ([], Rectangle.Empty));
+
+    /// <summary>Whether the panel's body scrolls, for the tests: its parts needing more height than the panel shows.</summary>
+    internal bool BodyScrolls => _ui.Run(() => _form?.BodyScrolls ?? false);
 
     /// <summary>The window's handle, for the tests that ask Windows about it.</summary>
     internal IntPtr Handle => _ui.Run(() => _form?.Handle ?? IntPtr.Zero);
@@ -406,6 +414,8 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
         private readonly Panel _noticeGap;
         private readonly Panel _ruleGap;
         private readonly FlowLayoutPanel _actions;
+        private readonly Column _body;
+        private readonly Panel _content;
         private readonly List<(LinkLabel Label, LinkLabel.Link Link, Uri Address)> _links = [];
         private readonly int _systemDpi;
         private ChatFonts _fonts;
@@ -458,17 +468,23 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
             _actions.Controls.AddRange([_away, _finish, _close]);
 
             // Docked from the edges in: the eyebrow and the scope at the top, then the actions under their rule, the reply and any notice at
-            // the bottom, and the conversation taking what is left.
-            Controls.Add(_transcript);
-            Controls.Add(new Hairline(colours) { Dock = DockStyle.Top });
-            Controls.Add(_scope);
-            Controls.Add(_eyebrow);
-            Controls.Add(_noticeGap);
-            Controls.Add(_notice);
-            Controls.Add(_replyRow);
-            Controls.Add(_ruleGap);
-            Controls.Add(new Hairline(colours) { Dock = DockStyle.Bottom });
-            Controls.Add(_actions);
+            // the bottom, and the conversation taking what is left. All of it in a body that scrolls up and down when the display is too short
+            // for every part at Windows' text size (a laptop 768 pixels high, with text at 175%), so a part is never drawn over another or cut
+            // off.
+            _content = new Panel { Dock = DockStyle.Fill, BackColor = colours.Surface, Margin = Padding.Empty };
+            _content.Controls.Add(_transcript);
+            _content.Controls.Add(new Hairline(colours) { Dock = DockStyle.Top });
+            _content.Controls.Add(_scope);
+            _content.Controls.Add(_eyebrow);
+            _content.Controls.Add(_noticeGap);
+            _content.Controls.Add(_notice);
+            _content.Controls.Add(_replyRow);
+            _content.Controls.Add(_ruleGap);
+            _content.Controls.Add(new Hairline(colours) { Dock = DockStyle.Bottom });
+            _content.Controls.Add(_actions);
+            _body = new Column { Dock = DockStyle.Fill, BackColor = colours.Surface };
+            _body.Controls.Add(_content);
+            Controls.Add(_body);
             AcceptButton = _send;
 
             _send.Click += (_, _) => SendTyped();
@@ -477,6 +493,7 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
             _finish.Click += (_, _) => _owner.FinishPressed?.Invoke();
             _close.Click += (_, _) => PressClose();
             _transcript.Resize += (_, _) => FitRows();
+            _content.Layout += (_, _) => FitParts();
             Measures();
             Size = Opening();
         }
@@ -603,16 +620,15 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
 
             _notice.Text = notice ?? "";
             _notice.Visible = notice is not null;
-            if (_noticeShowing != notice is not null)
-            {
-                _noticeShowing = notice is not null;
-                FitMinimum();
-            }
+
+            // The smallest size and the body's height for what is shown now: the notice, its words and the away button's all change them.
+            _noticeShowing = notice is not null;
+            FitMinimum();
             if (!Visible)
             {
                 if (!_keepPlace)
                 {
-                    Rectangle area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1024, 768);
+                    Rectangle area = _owner.WorkingArea();
                     Location = new Point(area.Right - Width - Px(16), area.Bottom - Height - Px(16));
                 }
 
@@ -685,16 +701,20 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
             return (words, rules);
         }
 
+        /// <summary>Where each part is in the body, which scrolls when it is taller than the panel shows, and the body's whole extent.</summary>
         public (List<(string Name, Rectangle Bounds)> Placed, Rectangle Client) LayoutShown()
         {
             var placed = new List<(string, Rectangle)>();
             foreach (Control control in new Control[] { _eyebrow, _scope, _transcript, _notice, _reply, _send, _away, _finish, _close }.Where(c => c.Visible || c == _notice && _notice.Text.Length > 0))
             {
-                placed.Add((control.AccessibleName ?? control.Text, RectangleToClient(control.Parent!.RectangleToScreen(control.Bounds))));
+                placed.Add((control.AccessibleName ?? control.Text, _content.RectangleToClient(control.Parent!.RectangleToScreen(control.Bounds))));
             }
 
-            return (placed, ClientRectangle);
+            return (placed, _content.ClientRectangle);
         }
+
+        /// <summary>Whether the body scrolls, its parts needing more height than the panel shows.</summary>
+        public bool BodyScrolls => _body.VerticalScroll.Visible;
 
         public void ClickLink(int index)
         {
@@ -775,28 +795,51 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
             }
         }
 
-        protected override void OnLayout(LayoutEventArgs levent)
+        protected override void OnClientSizeChanged(EventArgs e)
         {
-            // What is docked above and below the conversation sized for the width it is about to be given, before it is docked, so the
-            // docking places each part at the height it will really be: sized afterwards, from inside the docking, the buttons and the
-            // wrapped words were placed at their old heights, over each other and past the panel's edge.
-            if (_actions is not null)
+            // The body's height for the new size, before the panel lays out what is in it.
+            if (_body is not null)
             {
-                int inner = Math.Max(1, ClientSize.Width - Padding.Horizontal);
-                FitButtons(inner);
-                foreach (WrappedText words in new[] { _eyebrow, _scope, _notice })
-                {
-                    // The width and the height together: a wrapped label fits its height to its own width the moment either changes, so a
-                    // height set alone would be fitted back to the old width.
-                    var size = new Size(inner, words.HeightFor(inner));
-                    if (words.Size != size)
-                    {
-                        words.Size = size;
-                    }
-                }
+                FitBody();
             }
 
-            base.OnLayout(levent);
+            base.OnClientSizeChanged(e);
+        }
+
+        // What is docked above and below the conversation sized for the width it is about to be given, before it is docked, so the docking
+        // places each part at the height it will really be: sized afterwards, from inside the docking, the buttons and the wrapped words were
+        // placed at their old heights, over each other and past the panel's edge. Run as the body's contents begin their layout.
+        private void FitParts()
+        {
+            int inner = Math.Max(1, _content.ClientSize.Width - _content.Padding.Horizontal);
+            FitButtons(inner);
+            foreach (WrappedText words in new[] { _eyebrow, _scope, _notice })
+            {
+                // The width and the height together: a wrapped label fits its height to its own width the moment either changes, so a
+                // height set alone would be fitted back to the old width.
+                var size = new Size(inner, words.HeightFor(inner));
+                if (words.Size != size)
+                {
+                    words.Size = size;
+                }
+            }
+        }
+
+        // The body as tall as its parts need at the width they will be given (the upright bar's width taken off when they need more than the
+        // panel shows), so it scrolls exactly when they do not fit; set outside any layout, which it asks for itself.
+        private void FitBody()
+        {
+            int full = Math.Max(1, ClientSize.Width - _content.Padding.Horizontal);
+            int needed = Needed(full);
+            if (needed > ClientSize.Height)
+            {
+                needed = Needed(Math.Max(1, full - SystemInformation.GetVerticalScrollBarWidthForDpi(DeviceDpi)));
+            }
+
+            if (_body.AutoScrollMinSize.Height != needed)
+            {
+                _body.AutoScrollMinSize = new Size(0, needed);
+            }
         }
 
         protected override void WndProc(ref Message m)
@@ -831,7 +874,7 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
         private Size Opening()
         {
             float grow = Math.Clamp(_percent / 100f, 1f, 1.5f);
-            Rectangle area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1024, 768);
+            Rectangle area = _owner.WorkingArea();
             return new Size(Math.Min(Px((int)(420 * grow)), area.Width - Px(32)), Math.Min(Px((int)(480 * grow)), area.Height - Px(32)));
         }
 
@@ -839,7 +882,7 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
         // never under 36), with every row and button fitted again and its smallest size worked out from them.
         private void Measures()
         {
-            Padding = new Padding(Px(Pad));
+            _content.Padding = new Padding(Px(Pad));
             _transcript.Padding = new Padding(0, Px(10), 0, 0);
             _notice.Padding = new Padding(Px(8), Px(6), Px(8), Px(6));
             int row = Math.Max(Px(36), _reply.Box.PreferredHeight + Px(12));
@@ -854,12 +897,21 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
             FitMinimum();
         }
 
-        // The smallest the panel may be made at its scale and Windows' text size: 320 wide, and as tall as every part docked above and below
-        // the conversation (the notice too while it shows) and two lines of conversation, so a message is never drawn where the student
-        // cannot see it; the quiet buttons wrap to that width rather than leave it.
+        // The smallest the panel may be made at its scale and Windows' text size: 320 wide, and as tall as its parts need at that width, never
+        // taller than the display's working area allows; on a display too short for them, the body scrolls. The body's height follows.
         private void FitMinimum()
         {
-            int width = Px(320), inner = width - Padding.Horizontal;
+            int width = Px(320), needed = Needed(width - _content.Padding.Horizontal);
+            int most = _owner.WorkingArea().Height - Px(32) - SizeFromClientSize(Size.Empty).Height;
+            MinimumSize = SizeFromClientSize(new Size(width, Math.Max(Px(120), Math.Min(needed, most))));
+            FitBody();
+        }
+
+        // How tall the body's parts are at the width they are given: every part docked above and below the conversation (the notice too while
+        // it shows) and two lines of conversation, so a message is never drawn where the student cannot see it; the quiet buttons wrapped to
+        // that width rather than leave it.
+        private int Needed(int inner)
+        {
             int Line(Font face) => TextRenderer.MeasureText("Ag", face, Size.Empty, TextFormatFlags.NoPadding).Height;
             int conversation = _transcript.Padding.Vertical + (2 * (Line(_fonts.Sender) + Px(2) + Line(_fonts.Body) + Px(10)));
             int x = 0, row = 0, actions = _actions.Padding.Vertical;
@@ -881,9 +933,8 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
                 row = Math.Max(row, wanted.Height + button.Margin.Vertical);
             }
 
-            int height = Padding.Vertical + _eyebrow.HeightFor(inner) + _scope.HeightFor(inner) + 1 + conversation
+            return _content.Padding.Vertical + _eyebrow.HeightFor(inner) + _scope.HeightFor(inner) + 1 + conversation
                 + (_noticeShowing ? _noticeGap.Height + _notice.HeightFor(inner) : 0) + _replyRow.Height + _ruleGap.Height + 1 + actions + row;
-            MinimumSize = SizeFromClientSize(new Size(width, height));
         }
 
         // The faces made again for the display's scale and given to everything that shows words; then the measures taken again.
@@ -943,7 +994,7 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
                 row.Fit(width);
             }
 
-            FitButtons(Math.Max(1, ClientSize.Width - Padding.Horizontal));
+            FitButtons(Math.Max(1, _content.ClientSize.Width - _content.Padding.Horizontal));
             _send.Width = _send.GetPreferredSize(Size.Empty).Width;
         }
 

@@ -38,6 +38,12 @@ internal static class SetupTests
 
     // The display scales and Windows' text sizes the layout is held to: 100%, 125%, 150% and 200%; and Windows' own steps to its largest.
     private static readonly int[] _scales = [96, 120, 144, 192];
+
+    // The displays the window is laid out on, as working areas in the display's own pixels at 96 dots per inch, scaled with it: a display
+    // with room to spare (1,920 by 1,080 at 100%, or 3,840 by 2,160 at 200%, less Windows 11's taskbar), and the least a family's laptop
+    // offers (1,366 by 768 at 125%, or 1,920 by 1,080 at 175%, less the taskbar). Given rather than read from the computer the tests run on,
+    // whose display decides nothing: CI's is 1,024 by 768, which no display at 150% or 200% has.
+    private static readonly (string Name, Size Area)[] _displays = [("a display with room", new Size(1920, 1032)), ("a laptop's least", new Size(1093, 566))];
     private static readonly int[] _textSizes = [100, 150, 175, 200, 225];
 
     public static void Run(Harness h)
@@ -497,41 +503,46 @@ internal static class SetupTests
 
     private static void Layout(Harness h)
     {
-        h.Section("nothing in setup's window is outside it or over anything else, at four display scales and five text sizes, opened and at its smallest (W35-S8-AC1, as W18-S6-AC1 and AC5)");
+        h.Section("nothing in setup's window is outside it or over anything else, at four display scales on two displays and five text sizes, opened and at its smallest (W35-S8-AC1, as W18-S6-AC1 and AC5)");
 
         using var ui = new InterfaceThread();
         Typefaces faces = Typefaces.ForProcess(_ => { });
         string notice = string.Join(" ", Enumerable.Repeat("Toesig captures this computer's screen only during a supervised school session.", 60));
         var faults = new List<string>();
-        var arrangements = new Dictionary<(int Dpi, bool Website), List<string>>();
+        var arrangements = new Dictionary<(int Dpi, string Display, bool Website), List<string>>();
         int looked = 0;
         foreach (int dpi in _scales)
         {
-            foreach (int text in _textSizes)
+            foreach ((string display, Size area) in _displays)
             {
-                foreach (Typefaces? withFaces in new[] { faces, null })
+                var working = new Rectangle(0, 0, area.Width * dpi / 96, area.Height * dpi / 96);
+                foreach (int text in _textSizes)
                 {
-                    (List<string> found, List<string> arrangement, int steps) = AtDpi(dpi, () => Walk(ui, dpi, text, withFaces, notice));
-                    faults.AddRange(found);
-                    looked += steps;
-                    if (text == 100)
+                    foreach (Typefaces? withFaces in new[] { faces, null })
                     {
-                        arrangements[(dpi, withFaces is not null)] = arrangement;
+                        (List<string> found, List<string> arrangement, int steps) = AtDpi(dpi, () => Walk(ui, dpi, text, withFaces, notice, display, working));
+                        faults.AddRange(found);
+                        looked += steps;
+                        if (text == 100)
+                        {
+                            arrangements[(dpi, display, withFaces is not null)] = arrangement;
+                        }
                     }
                 }
             }
         }
 
 
-        h.Expect(looked == 4 * 5 * 2 * 8 * 2 && faults.Count == 0, $"every step, opened and at the window's smallest, in both faces: each control inside the window or inside the column it scrolls in, none over another and the notice's box never taller than the column shows at once ({looked} looked at){(faults.Count == 0 ? "" : ": " + string.Join("; ", faults.Take(6)))}");
-        string[] differing = [.. _scales.SelectMany(dpi => arrangements[(dpi, true)].Zip(arrangements[(dpi, false)]).Where(pair => pair.First != pair.Second).Select(pair => $"{dpi}: {pair.First} | {pair.Second}"))];
-        h.Expect(differing.Length == 0 && _scales.All(dpi => arrangements[(dpi, true)].Count == arrangements[(dpi, false)].Count), "and in Windows' own faces the same controls are in the same order and arrangement on every step as in the website's (W18-S4-AC2)" + (differing.Length == 0 ? "" : ": " + string.Join("; ", differing.Take(3))));
+        h.Expect(looked == 4 * 2 * 5 * 2 * 8 * 2 && faults.Count == 0, $"every step, opened and at the window's smallest, in both faces: each control inside the window or inside the column it scrolls in, none over another and the notice's box never taller than the column shows at once ({looked} looked at, {faults.Count} faults){(faults.Count == 0 ? "" : ": " + string.Join("; ", faults.Take(6)))}");
+        (int Dpi, string Display)[] looks = [.. _scales.SelectMany(dpi => _displays.Select(d => (dpi, d.Name)))];
+        string[] differing = [.. looks.SelectMany(at => arrangements[(at.Dpi, at.Display, true)].Zip(arrangements[(at.Dpi, at.Display, false)]).Where(pair => pair.First != pair.Second).Select(pair => $"{at.Dpi}, {at.Display}: {pair.First} | {pair.Second}"))];
+        h.Expect(differing.Length == 0 && looks.All(at => arrangements[(at.Dpi, at.Display, true)].Count == arrangements[(at.Dpi, at.Display, false)].Count), "and in Windows' own faces the same controls are in the same order and arrangement on every step as in the website's (W18-S4-AC2)" + (differing.Length == 0 ? "" : ": " + string.Join("; ", differing.Take(3))));
         h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
     }
 
     // One window walked through every step at a display scale and text size, each step looked at as it opens and at the window's smallest;
     // with a screen reader, so the notice opens without the window being on the screen.
-    private static (List<string> Faults, List<string> Arrangement, int Steps) Walk(InterfaceThread ui, int dpi, int text, Typefaces? faces, string notice)
+    private static (List<string> Faults, List<string> Arrangement, int Steps) Walk(InterfaceThread ui, int dpi, int text, Typefaces? faces, string notice, string display, Rectangle working)
     {
         var found = new List<string>();
         var arrangement = new List<string>();
@@ -539,25 +550,30 @@ internal static class SetupTests
         long clock = 0;
         var made = new MadeUpSteps { Notice = new Disclosure(4, notice, false) };
         var settings = new IndicatorSettings(() => false, () => text, () => true);
-        SetupWindow window = ui.Run(() => new SetupWindow(new SetupFlow(made), _ => { }, faces, () => null, settings, () => clock += 1000));
-        string where = $"{dpi} dots per inch, {text}% text, {(faces is null ? "Windows'" : "the website's")} faces";
+        SetupWindow window = ui.Run(() => new SetupWindow(new SetupFlow(made), _ => { }, faces, () => null, settings, () => clock += 1000, () => working));
+        string where = $"{dpi} dots per inch, {display} ({working.Width} by {working.Height}), {text}% text, {(faces is null ? "Windows'" : "the website's")} faces";
         void Look(string step)
         {
             ui.Run(() =>
             {
                 Size opening = window.ClientSize;
                 found.AddRange(LayoutFaults(window).Select(fault => $"{where}, {step}: {fault} [{window.Measures}]"));
+                if (window.Width > working.Width || window.Height > working.Height || window.MinimumSize.Width > working.Width || window.MinimumSize.Height > working.Height)
+                {
+                    found.Add($"{where}, {step}: the window ({window.Size}, at its smallest {window.MinimumSize}) is larger than the display's working area");
+                }
 
 
                 // At Windows' own text size every step fits the window it opens in, as on the Mac, so the column never needs to scroll: wherever the
-                // display has room for the window at its full size, that is (a 200% display one 1,080 pixels high cannot hold it, and scrolls).
+                // display has room for the window at its full size, that is (a laptop's least cannot hold its height, and the column scrolls).
                 bool full = Math.Abs(opening.Width - (640 * dpi / 96)) <= 1 && Math.Abs(opening.Height - (700 * dpi / 96)) <= 1;
                 if (text == 100 && full && window.ColumnShown.AutoScrollMinSize.Height > window.ColumnShown.ClientSize.Height)
                 {
                     found.Add($"{where}, {step}: the column holds {window.ColumnShown.AutoScrollMinSize.Height} where it shows {window.ColumnShown.ClientSize.Height}, so it would scroll at Windows' own text size [{window.Measures}]");
                 }
 
-                // At Windows' own text size the arrangement is the Mac's: the two fields side by side, the hint beside the action.
+                // At Windows' own text size the arrangement is the Mac's on both displays, each wide enough for the window: the two fields side by
+                // side, the hint beside the action.
                 if (text == 100 && step == "the notice with a sentence")
                 {
                     (List<(Control Control, Rectangle Bounds, bool InColumn)> placed, _, _) = window.LayoutShown();
@@ -1263,6 +1279,8 @@ internal static class SetupTests
         try
         {
             h.Expect(Eventually.Reaches(() => ui.Run(() => window.Ready) ? 1 : 0, 1) && !ui.Run(() => window.ActionEnabled) && !ui.Run(() => window.Announced.Contains(SetupCopy.AcceptAvailable)), "a notice whose last paragraph is a heading opens closed: styling its headings, which moves the box to each, opened nothing");
+            int first = ui.Run(() => window.NoticeDocument.GetCharIndexFromPosition(new Point(1, 1)));
+            h.Expect(first == 0, $"and the box is put back where the parent starts reading, at the notice's first line, not at the last heading styled (character {first} at its top)");
             int own = ui.Run(() => window.DeviceDpi);
             ui.Run(() => window.NoticeDocument.Focus());
             ui.Run(() => ScaleChanged(window, own * 5 / 4));
@@ -1308,21 +1326,34 @@ internal static class SetupTests
 
     private static void Scrolling(Harness h)
     {
-        h.Section("at a large text size the column scrolls up and down, never sideways, and a page at a time from the keyboard");
+        h.Section("at a large text size on a laptop's least display the column scrolls up and down, never sideways, and a page at a time from the keyboard");
 
         using var ui = new InterfaceThread();
         var steps = new MadeUpSteps { Kept = true, Notice = new Disclosure(12, string.Join(" ", Enumerable.Repeat("Toesig captures this computer's screen only during a supervised school session.", 60)), false) };
+
+        // The least a family's laptop offers, given rather than read, with the window in it: on the display the tests run on it is wherever
+        // that display puts it, and the gate reads what is inside this one.
+        Rectangle laptop = new(0, 0, _displays[1].Area.Width, _displays[1].Area.Height);
         SetupWindow window = ui.Run(() =>
         {
-            var made = new SetupWindow(new SetupFlow(steps), _ => { }, null, () => null, new IndicatorSettings(() => false, () => 225, () => false), () => Environment.TickCount64);
+            var made = new SetupWindow(new SetupFlow(steps), _ => { }, null, () => null, new IndicatorSettings(() => false, () => 225, () => false), () => Environment.TickCount64, () => laptop);
             made.Show();
             made.Size = made.MinimumSize;
+            made.Location = laptop.Location;
             return made;
         });
         try
         {
             h.Expect(Eventually.Reaches(() => ui.Run(() => window.Ready) ? 1 : 0, 1) && ui.Run(() => window.StepShown) == SetupStep.Disclosure && ui.Run(() => window.ColumnShown.VerticalScroll.Visible), "at Windows' largest text size and the window's smallest the notice's step does not fit, and the column scrolls");
             h.Expect(!ui.Run(() => window.ColumnShown.HorizontalScroll.Visible) && ui.Run(() => window.ColumnShown.ClientSize.Height) == ui.Run(() => window.ColumnShown.Height), "the column never scrolls sideways: nothing in it is wider than it, and the sideways bar Windows Forms would show beside the upright one is off");
+            (bool focused, Rectangle box, int shown) = ui.Run(() =>
+            {
+                (List<(Control Control, Rectangle Bounds, bool InColumn)> placed, Rectangle column, _) = window.LayoutShown();
+                Rectangle frame = placed.Single(p => p.Control.Controls.OfType<RichTextBox>().Any()).Bounds;
+                frame.Offset(0, window.ColumnShown.AutoScrollPosition.Y);
+                return (window.NoticeDocument.Focused, frame, column.Height);
+            });
+            h.Expect(focused && box.Top >= 0 && box.Bottom <= shown, $"and the keyboard starts on the notice, which the column has scrolled into view ({box} in the {shown} it shows), the step's top put back first");
             nint field = ui.Run(() => window.Fields.Name.Handle);
             int Scrolled() => ui.Run(() => -window.ColumnShown.AutoScrollPosition.Y);
             ui.Run(() =>

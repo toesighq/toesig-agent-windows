@@ -47,6 +47,7 @@ public sealed class SetupWindow : Form
     private readonly Typefaces? _typefaces;
     private readonly int _percent;
     private readonly Func<bool> _screenReader;
+    private readonly Func<Rectangle>? _workingArea;
     private readonly Func<long> _now;
     private readonly SetupColours _colours;
     private readonly WordmarkPill _wordmark;
@@ -115,7 +116,8 @@ public sealed class SetupWindow : Form
     /// <param name="cached">The school's branding as the indicator's cache holds it, read after the code is redeemed.</param>
     /// <param name="settings">Windows' high contrast, text size and screen reader, as the indicator reads them.</param>
     /// <param name="now">The clock, in milliseconds: Windows' own unless the tests give one.</param>
-    internal SetupWindow(SetupFlow flow, Action<bool> preview, Typefaces? typefaces, Func<ThemeTokens?> cached, IndicatorSettings settings, Func<long>? now = null)
+    /// <param name="workingArea">The working area of the display the window is on: the display's own unless the tests give one.</param>
+    internal SetupWindow(SetupFlow flow, Action<bool> preview, Typefaces? typefaces, Func<ThemeTokens?> cached, IndicatorSettings settings, Func<long>? now = null, Func<Rectangle>? workingArea = null)
     {
         _flow = flow ?? throw new ArgumentNullException(nameof(flow));
         _preview = preview ?? throw new ArgumentNullException(nameof(preview));
@@ -124,6 +126,7 @@ public sealed class SetupWindow : Form
         _typefaces = typefaces;
         _screenReader = settings.ScreenReaderRunning;
         _now = now ?? (() => Environment.TickCount64);
+        _workingArea = workingArea;
         bool highContrast = settings.HighContrast();
         _colours = SetupColours.For(highContrast);
         _theme = SetupTheme.For(SetupStep.Welcome, _cached, highContrast);
@@ -379,7 +382,7 @@ public sealed class SetupWindow : Form
 
     /// <summary>The rectangles the gate cuts the box to, on the screen: the box, what the column shows, the window and the working area.</summary>
     internal (Rectangle Box, Rectangle Column, Rectangle Window, Rectangle Working) SeenParts() =>
-        (_notice.RectangleToScreen(_notice.ClientRectangle), _column.RectangleToScreen(_column.ClientRectangle), RectangleToScreen(ClientRectangle), Screen.FromControl(_notice).WorkingArea);
+        (_notice.RectangleToScreen(_notice.ClientRectangle), _column.RectangleToScreen(_column.ClientRectangle), RectangleToScreen(ClientRectangle), _workingArea?.Invoke() ?? Screen.FromControl(_notice).WorkingArea);
 
     /// <summary>Asks the school where setup is, then shows that step: run once the window is on the screen.</summary>
     internal async Task StartAsync()
@@ -713,6 +716,18 @@ public sealed class SetupWindow : Form
         else if (first.CanFocus)
         {
             first.Focus();
+        }
+
+        // The column put back at its top again once the keyboard has its place: the step before's controls going moved the keyboard to
+        // whatever came next in the column, and Windows scrolled the column to show it, on a window too short to show it at once. Then moved
+        // only as far as shows where the keyboard starts, when that is in the column.
+        if (changed && _column.IsHandleCreated)
+        {
+            _column.AutoScrollPosition = Point.Empty;
+            if (first is not null && _column.Contains(first))
+            {
+                _column.ScrollControlIntoView(first == _notice ? _noticeFrame : first);
+            }
         }
 
         // Narrator is told where the parent now is, once a step, in the words already on the screen.
@@ -1078,7 +1093,7 @@ public sealed class SetupWindow : Form
 
     // A client size whose window, frame included, fits the working area of the display it is on, or opens on.
     private Size Within(Size client) =>
-        Within(client, (IsHandleCreated ? Screen.FromHandle(Handle) : Screen.FromPoint(Cursor.Position)).WorkingArea, SizeFromClientSize(Size.Empty), Px(320));
+        Within(client, _workingArea?.Invoke() ?? (IsHandleCreated ? Screen.FromHandle(Handle) : Screen.FromPoint(Cursor.Position)).WorkingArea, SizeFromClientSize(Size.Empty), Px(320));
 
     /// <summary>
     /// <paramref name="client"/> cut so the window, its <paramref name="frame"/> included, fits <paramref name="working"/>; never below
@@ -1467,25 +1482,6 @@ public sealed class SetupWindow : Form
 
         [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SendMessageW")]
         private static extern nint SendWord(nint window, int message, nint wParam, nint lParam);
-    }
-
-    /// <summary>
-    /// The column between the top bar and the footer: it scrolls up and down when the step cannot fit, never sideways, and is drawn without
-    /// flicker. Sideways scrolling is switched off outright, since Windows Forms otherwise shows a sideways bar beside the upright one when the
-    /// upright one narrows the column, whatever is in it.
-    /// </summary>
-    private sealed class Column : Panel
-    {
-        public Column()
-        {
-            AutoScroll = false;
-            HorizontalScroll.Enabled = false;
-            HorizontalScroll.Visible = false;
-            HorizontalScroll.Maximum = 0;
-            AutoScroll = true;
-            TabStop = false;
-            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
-        }
     }
 
     /// <summary>

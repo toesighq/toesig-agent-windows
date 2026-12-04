@@ -631,6 +631,26 @@ internal sealed class WrappedText : Label
 }
 
 /// <summary>A rule: hairlines separate and identify nothing, so they do not owe 3:1 (design system section 2.1).</summary>
+/// <summary>
+/// What scrolls up and down when its words cannot fit, never sideways, drawn without flicker: setup's column between its top bar and footer,
+/// and the chat panel's body on a display too short for it. Sideways scrolling is switched off outright, since Windows Forms otherwise shows a
+/// sideways bar beside the upright one when the upright one narrows the column, whatever is in it.
+/// </summary>
+[SupportedOSPlatform("windows")]
+internal sealed class Column : Panel
+{
+    public Column()
+    {
+        AutoScroll = false;
+        HorizontalScroll.Enabled = false;
+        HorizontalScroll.Visible = false;
+        HorizontalScroll.Maximum = 0;
+        AutoScroll = true;
+        TabStop = false;
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+    }
+}
+
 [SupportedOSPlatform("windows")]
 internal sealed class Hairline : Control
 {

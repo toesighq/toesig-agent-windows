@@ -336,36 +336,48 @@ internal static class ChatTests
             h.Expect(held && changing.HasKeyboard, "and the keyboard, which the student was typing with, is in the remade panel");
         }
 
-        foreach (int text in new[] { 100, 175, 225 })
+        // On a display with room and on the least a family's laptop offers (1,366 by 768 at 125%, or 1,920 by 1,080 at 175%, less Windows 11's
+        // taskbar), given rather than read from the computer the tests run on.
+        foreach ((string display, Rectangle area) in new[] { ("a display with room", new Rectangle(0, 0, 1920, 1032)), ("a laptop's least", new Rectangle(0, 0, 1093, 566)) })
         {
-            using var small = new WindowsChatPanel(ui, _ => true, () => school, Faces, new IndicatorSettings(() => false, () => text));
-            small.Present(entries, StudentChatCopy.AwayNotice("Riverside Primary"), away: true);
-            ui.Run(() =>
+            foreach (int text in new[] { 100, 175, 225 })
             {
-                var form = (System.Windows.Forms.Form)System.Windows.Forms.Control.FromHandle(small.Handle)!;
-                form.Size = form.MinimumSize;
-            });
-            (List<(string Name, Rectangle Bounds)> placed, Rectangle client) = small.LayoutShown();
-            var faults = new List<string>();
-            for (int i = 0; i < placed.Count; i++)
-            {
-                if (!client.Contains(placed[i].Bounds))
+                using var small = new WindowsChatPanel(ui, _ => true, () => school, Faces, new IndicatorSettings(() => false, () => text), () => area);
+                small.Present(entries, StudentChatCopy.AwayNotice("Riverside Primary"), away: true);
+                Rectangle panel = ui.Run(() =>
                 {
-                    faults.Add($"{placed[i].Name} at {placed[i].Bounds} is outside {client}");
-                }
-
-                for (int j = i + 1; j < placed.Count; j++)
+                    var form = (System.Windows.Forms.Form)System.Windows.Forms.Control.FromHandle(small.Handle)!;
+                    form.Size = form.MinimumSize;
+                    return form.Bounds;
+                });
+                (List<(string Name, Rectangle Bounds)> placed, Rectangle client) = small.LayoutShown();
+                var faults = new List<string>();
+                for (int i = 0; i < placed.Count; i++)
                 {
-                    if (placed[i].Bounds.IntersectsWith(placed[j].Bounds))
+                    if (!client.Contains(placed[i].Bounds))
                     {
-                        faults.Add($"{placed[i].Name} and {placed[j].Name} overlap");
+                        faults.Add($"{placed[i].Name} at {placed[i].Bounds} is outside {client}");
+                    }
+
+                    for (int j = i + 1; j < placed.Count; j++)
+                    {
+                        if (placed[i].Bounds.IntersectsWith(placed[j].Bounds))
+                        {
+                            faults.Add($"{placed[i].Name} and {placed[j].Name} overlap");
+                        }
                     }
                 }
-            }
 
-            int line = System.Windows.Forms.TextRenderer.MeasureText("Ag", small.FacesShown()["body"], Size.Empty, System.Windows.Forms.TextFormatFlags.NoPadding).Height;
-            int conversation = placed.Single(p => p.Name == StudentChatCopy.Conversation).Bounds.Height;
-            h.Expect(faults.Count == 0 && conversation >= 2 * line && small.QuietFits().All(fit => fit.Width >= fit.Needed), $"made as small as it may be at {text}% text, with a notice showing: every control inside the panel and none over another, the conversation two lines high at least ({conversation} pixels), and every button as wide as its words, wrapped where it must be" + (faults.Count == 0 ? "" : ": " + string.Join("; ", faults.Take(3)) + " [" + string.Join(", ", placed.Select(p => $"{p.Name[..Math.Min(12, p.Name.Length)]} {p.Bounds}")) + $" in {client}]"));
+                int line = System.Windows.Forms.TextRenderer.MeasureText("Ag", small.FacesShown()["body"], Size.Empty, System.Windows.Forms.TextFormatFlags.NoPadding).Height;
+                int conversation = placed.Single(p => p.Name == StudentChatCopy.Conversation).Bounds.Height;
+
+                // The panel is never taller than the display it opens on, and where its parts need more than it shows, its body scrolls to
+                // them: on a laptop's least at a larger text size; never on a display with room at Windows' own.
+                bool scrolls = small.BodyScrolls, inside = panel.Height <= area.Height && panel.Width <= area.Width && area.Contains(panel);
+                bool needs = client.Height > ui.Run(() => System.Windows.Forms.Control.FromHandle(small.Handle)!.ClientSize.Height);
+                h.Expect(inside && scrolls == needs && (text == 100 && area.Height > 1000 ? !scrolls : true) && (area.Height < 600 && text == 225 ? scrolls : true), $"on {display} at {text}% text the panel at its smallest ({panel}) is inside the display's working area ({area}), its body {(scrolls ? "scrolling to the parts it cannot show" : "showing every part")} ({client.Height} high)");
+                h.Expect(faults.Count == 0 && conversation >= 2 * line && small.QuietFits().All(fit => fit.Width >= fit.Needed), $"made as small as it may be on {display} at {text}% text, with a notice showing: every control inside the panel and none over another, the conversation two lines high at least ({conversation} pixels), and every button as wide as its words, wrapped where it must be" + (faults.Count == 0 ? "" : ": " + string.Join("; ", faults.Take(3)) + " [" + string.Join(", ", placed.Select(p => $"{p.Name[..Math.Min(12, p.Name.Length)]} {p.Bounds}")) + $" in {client}]"));
+            }
         }
 
         using (var large = new WindowsChatPanel(ui, _ => true, () => school, Faces, new IndicatorSettings(() => false, () => 225)))
