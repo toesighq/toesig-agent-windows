@@ -100,35 +100,35 @@ public static class PointerDrawing
         switch (shape.Kind)
         {
             case PointerKind.Monochrome:
-            {
-                int at = (y * shape.Pitch) + (x / 8), bit = 0x80 >> (x % 8);
-                bool and = (shape.Bytes[at] & bit) != 0, xor = (shape.Bytes[at + (shape.Pitch * shape.Height)] & bit) != 0;
-
-                // AND 0, XOR 0: black; AND 0, XOR 1: white; AND 1, XOR 0: the screen; AND 1, XOR 1: the screen inverted.
-                return (and, xor) switch
                 {
-                    (false, false) => (255, 0, 0, 0, false),
-                    (false, true) => (255, 255, 255, 255, false),
-                    (true, false) => (0, 0, 0, 0, false),
-                    _ => (0, 0, 0, 0, true),
-                };
-            }
+                    int at = (y * shape.Pitch) + (x / 8), bit = 0x80 >> (x % 8);
+                    bool and = (shape.Bytes[at] & bit) != 0, xor = (shape.Bytes[at + (shape.Pitch * shape.Height)] & bit) != 0;
+
+                    // AND 0, XOR 0: black; AND 0, XOR 1: white; AND 1, XOR 0: the screen; AND 1, XOR 1: the screen inverted.
+                    return (and, xor) switch
+                    {
+                        (false, false) => (255, 0, 0, 0, false),
+                        (false, true) => (255, 255, 255, 255, false),
+                        (true, false) => (0, 0, 0, 0, false),
+                        _ => (0, 0, 0, 0, true),
+                    };
+                }
 
             case PointerKind.Colour:
-            {
-                int at = (y * shape.Pitch) + (x * 4);
-                return (shape.Bytes[at + 3], shape.Bytes[at + 2], shape.Bytes[at + 1], shape.Bytes[at], false);
-            }
+                {
+                    int at = (y * shape.Pitch) + (x * 4);
+                    return (shape.Bytes[at + 3], shape.Bytes[at + 2], shape.Bytes[at + 1], shape.Bytes[at], false);
+                }
 
             default:
-            {
-                int at = (y * shape.Pitch) + (x * 4);
-                bool xor = shape.Bytes[at + 3] == 0xFF;
-                int r = shape.Bytes[at + 2], g = shape.Bytes[at + 1], b = shape.Bytes[at];
+                {
+                    int at = (y * shape.Pitch) + (x * 4);
+                    bool xor = shape.Bytes[at + 3] == 0xFF;
+                    int r = shape.Bytes[at + 2], g = shape.Bytes[at + 1], b = shape.Bytes[at];
 
-                // Masked: a pixel XORed with black changes nothing, and one XORed with any colour is drawn as the screen inverted.
-                return xor ? (0, 0, 0, 0, (r | g | b) != 0) : (255, r, g, b, false);
-            }
+                    // Masked: a pixel XORed with black changes nothing, and one XORed with any colour is drawn as the screen inverted.
+                    return xor ? (0, 0, 0, 0, (r | g | b) != 0) : (255, r, g, b, false);
+                }
         }
     }
 
