@@ -233,7 +233,7 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
                 return null;
             }
 
-            int level = Nv12.Level(main.Info.WidthPx, maximumWidth);
+            int level = Nv12.Halving(main.Info.WidthPx, maximumWidth);
             return Nv12.SizeFor(Math.Max(1, main.Info.WidthPx >> level), Math.Max(1, main.Info.HeightPx >> level));
         }
     }
@@ -249,7 +249,7 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
             }
 
             Display main = _displays.FirstOrDefault(d => d.Info.Index == 0) ?? throw new CaptureInterruptedException("no display is attached now");
-            return main.Video(Nv12.Level(main.Info.WidthPx, maximumWidth));
+            return main.Video(Nv12.Halving(main.Info.WidthPx, maximumWidth));
         }
     }
 
@@ -502,9 +502,8 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
         // Frames copied to the card, counted, and the frame the stills' kept picture and live video's last picture were each made from,
         // so neither takes a change the other saw as no change (ADR-0089 decision 1).
         private long _frames;
-        private long _keptFrame = -1;
-        private long _videoFrame = -1;
-        private int _videoLevel = -1;
+        private TakenAccount _stillsTook;
+        private TakenAccount _videoTook;
         private IntPtr _videoStaging;
         private TextureDesc _videoStagingDesc;
         private Nv12Frame? _video;
@@ -529,7 +528,7 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
             ForgetVideo();
         }
 
-        public void ForgetVideo() => _videoFrame = -1;
+        public void ForgetVideo() => _videoTook.Forget();
 
         /// <summary>
         /// Live video's picture at the halving given, when the display changed since live video last took it; null when it did not. The
@@ -619,13 +618,13 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
                 // A picture is never wider than the frame, so a kept one is compared with the width it could be made at.
                 // A kept picture counts only while it is of the newest frame on the card: live video may have taken a newer one meanwhile.
                 int possible = _copied ? Math.Min(width, (int)_mipsDesc.Width) : width;
-                switch (Decide(result, frame.LastPresentTime, _copied, _keptFrame == _frames ? _kept?.Width : null, possible))
+                switch (Decide(result, frame.LastPresentTime, _copied, _kept is not null && _stillsTook.Current(_frames, _kept.Width) ? _kept.Width : null, possible))
                 {
                     case FrameAction.UseKept:
                         return new Surface(_kept!, unchanged: true);
                     case FrameAction.RereadCopy:
                         _kept = ReadBack(width);
-                        _keptFrame = _frames;
+                        _stillsTook.Took(_frames, _kept.Width);
                         return new Surface(_kept, unchanged: false);
                     case FrameAction.NoPictureYet:
                         throw new NoPictureYetException();
@@ -654,7 +653,7 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
                 }
 
                 _kept = ReadBack(width);
-                _keptFrame = _frames;
+                _stillsTook.Took(_frames, _kept.Width);
                 return new Surface(_kept, unchanged: false);
             }
             finally
@@ -677,7 +676,7 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
             try
             {
                 // Decide's "kept at this width" is live video's last picture being of the newest frame, at this halving.
-                bool current = _video is not null && _videoFrame == _frames && _videoLevel == level;
+                bool current = _video is not null && _videoTook.Current(_frames, level);
                 switch (Decide(result, frame.LastPresentTime, _copied, current ? 1 : null, 1))
                 {
                     case FrameAction.UseKept:
@@ -773,8 +772,7 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
                 ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, void>)Com.Slot(_context, 15))(_context, _videoStaging, 0);
             }
 
-            _videoFrame = _frames;
-            _videoLevel = level;
+            _videoTook.Took(_frames, level);
             return _video;
         }
 
@@ -835,7 +833,7 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
         {
             _kept = null;
             _copied = false;
-            _videoFrame = -1;
+            _videoTook.Forget();
             Com.Release(ref _videoStaging);
             _videoStagingDesc = default;
             Com.Release(ref _duplication);
@@ -1076,4 +1074,23 @@ public sealed class NoPictureYetException : Exception
         : base(message, inner)
     {
     }
+}
+
+/// <summary>
+/// What one of the two that take from a display, the stills or live video, last took (ADR-0089 decision 1): the frame on the card it was
+/// made from and its width, or halving. A picture it keeps counts as current only while it is of the newest frame on the card at the same
+/// width; once the other takes a newer frame it is not, and is made again, so neither takes a change the other saw as no change.
+/// </summary>
+internal struct TakenAccount
+{
+    private long _frame;
+    private int _width;
+    private bool _took;
+
+    /// <summary>Whether what was last taken is of frame <paramref name="frames"/>, the newest on the card, at <paramref name="width"/>.</summary>
+    public readonly bool Current(long frames, int width) => _took && _frame == frames && _width == width;
+
+    public void Took(long frames, int width) => (_frame, _width, _took) = (frames, width, true);
+
+    public void Forget() => _took = false;
 }

@@ -199,13 +199,15 @@ internal static class LiveVideoTests
         var store = new CredentialStore(Path.Combine(folder, "credential"));
         store.Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
         using var relay = new TestRelay(authority, TestRelay.Greeting("10", "300"), answer: text => Field(text, "type") == "hello" ? Admit(_membership) : null);
-        var connection = new RelayConnection(where, store, "0.1.0", null, relay.Connect, null) { ScreenPermission = () => "granted" };
+        var connection = new RelayConnection(where, store, "0.1.0", null, relay.Connect, null) { ScreenPermission = () => "granted", LiveVideo = true };
         var indicator = new LineIndicator();
         var encoder = new MadeUpEncoder();
         DisplayInfo[] displays = [new(0, "display", 1920, 1080, true)];
         using var session = new AgentSession(connection, where.Tenant, indicator, sink => new CaptureService(new NoSource(), () => displays, sink, where.Tenant, () => connection.Device ?? Guid.Empty, TimeProvider.System, TimeSpan.FromHours(1)), _ => { }, liveVideo: _ => encoder);
         using var stop = new CancellationTokenSource();
         Task<RelayResult> running = connection.RunAsync(stop.Token);
+        string? offered = Until(relay, "hello");
+        h.Expect(offered is not null && offered.Contains("\"capabilities\":[\"liveVideo\"]", StringComparison.Ordinal), "the connection's own hello offers live video, as this computer's encoder started (W35-S12-AC1)");
         h.Expect(Until(relay, "admitAck") is not null, "admitted, with the indicator shown and capture started");
 
         const string Span = "aabbccdd-0011-4223-8445-566778899aab";
@@ -245,8 +247,11 @@ internal static class LiveVideoTests
         h.Expect(running.Wait(TimeSpan.FromSeconds(10)) && !encoder.IsOn, "a lost connection stops it");
 
         using var again = new CancellationTokenSource();
+        connection.LiveVideo = false;
         running = connection.RunAsync(again.Token);
-        h.Expect(Until(relay, "hello") is not null && Until(relay, "admitAck") is not null, "connected again, the room released before refused again");
+        string? notOffered = Until(relay, "hello");
+        h.Expect(notOffered is not null && !notOffered.Contains("capabilities", StringComparison.Ordinal), "a connection whose computer's encoder did not start offers none");
+        h.Expect(Until(relay, "admitAck") is not null, "connected again, the room released before refused again");
         relay.Send(Admit(_second));
         h.Expect(Until(relay, "admitAck") is not null, "connected again and admitted again to the same room");
         relay.Send(Start(_second, Third));

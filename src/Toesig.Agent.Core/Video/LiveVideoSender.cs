@@ -4,14 +4,12 @@ using Toesig.Agent.Core.Protocol;
 namespace Toesig.Agent.Core.Video;
 
 /// <summary>
-/// Sends live video's pictures to the relay (ADR-0070, ADR-0089 decision 4), as the macOS agent's service does: each packed and checked,
-/// framed under the membership the span was started for (no frame is made once it is released), numbered from 1. The Mac's encoder keeps
-/// the ceiling; no Windows encoder does, so this keeps it: every frame sent is counted against an allowance that refills at 90% of the
-/// ceiling and holds three seconds of it, so no minute sends more than 14.25 MB at 2 Mbps. A picture that would overdraw it is not sent,
-/// and nor is anything after it until a keyframe, asked for at most once a second; the same after a picture dropped because three are
-/// already waiting to be written, or one the connection could not write. A picture the relay would refuse ends the span as a failure.
+/// The family's ceiling, kept by the agent (ADR-0089 decision 4): an allowance in bytes that refills at 90% of the ceiling and holds three
+/// seconds of it. One for the agent's whole run, shared by every span, so switching live video off and on again within a minute starts
+/// from what is left, never from full: at 2 Mbps no minute can send more than 14.25 MB however often it is started, which leaves the
+/// connection's own framing inside the 15 MB a family is told.
 /// </summary>
-public sealed class LiveVideoSender
+public sealed class LiveVideoAllowance(TimeProvider time)
 {
     /// <summary>The share of the ceiling the allowance refills at, the rest left for the connection's own framing.</summary>
     public const double Refill = 0.9;
@@ -19,6 +17,75 @@ public sealed class LiveVideoSender
     /// <summary>How many seconds of the ceiling the allowance holds.</summary>
     public const int Seconds = 3;
 
+    private readonly Lock _gate = new();
+    private double _rate, _depth, _bytes;
+    private long _refilledAt;
+    private bool _set;
+
+    /// <summary>The most the allowance ever holds, in bytes: a frame larger than this can never be sent.</summary>
+    public double Depth
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _depth;
+            }
+        }
+    }
+
+    /// <summary>Sets the ceiling a span was started with, in bits a second; what is left of the allowance is kept, within the new depth.</summary>
+    public void Configure(int ceiling)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(ceiling, 1);
+        lock (_gate)
+        {
+            Refresh();
+            _rate = ceiling / 8.0 * Refill;
+            _depth = ceiling / 8.0 * Seconds;
+            _bytes = _set ? Math.Min(_bytes, _depth) : _depth;
+            _set = true;
+        }
+    }
+
+    /// <summary>Takes <paramref name="bytes"/> from the allowance if it holds them: true when the frame may be sent.</summary>
+    public bool Take(int bytes)
+    {
+        lock (_gate)
+        {
+            Refresh();
+            if (!_set || _bytes < bytes)
+            {
+                return false;
+            }
+
+            _bytes -= bytes;
+            return true;
+        }
+    }
+
+    private void Refresh()
+    {
+        long now = time.GetTimestamp();
+        if (_set)
+        {
+            _bytes = Math.Min(_depth, _bytes + (time.GetElapsedTime(_refilledAt, now).TotalSeconds * _rate));
+        }
+
+        _refilledAt = now;
+    }
+}
+
+/// <summary>
+/// Sends live video's pictures to the relay (ADR-0070, ADR-0089 decision 4), as the macOS agent's service does: each packed and checked,
+/// framed under the membership the span was started for (no frame is made once it is released), numbered from 1. Every frame sent is taken
+/// from the family's allowance (<see cref="LiveVideoAllowance"/>); a picture it does not cover is not sent, and nor is anything after it
+/// until a keyframe, asked for at most once a second; the same after a picture dropped because three are already waiting to be written,
+/// or one the connection could not write. A keyframe larger than the whole allowance, or a picture the relay would refuse, ends the span as
+/// a failure. A frame is handed to the connection under the same lock as <see cref="End"/>, so none is handed over after it.
+/// </summary>
+public sealed class LiveVideoSender
+{
     /// <summary>How many frames may wait to be written before the next is dropped.</summary>
     public const int MostInFlight = 3;
 
@@ -30,11 +97,9 @@ public sealed class LiveVideoSender
     private readonly FrameIdentity _identity;
     private readonly Func<byte[], Task<bool>> _send;
     private readonly TimeProvider _time;
+    private readonly LiveVideoAllowance _allowance;
     private readonly Action _askKeyframe;
     private readonly Action<string> _failed;
-    private readonly double _rate, _depth;
-    private double _allowance;
-    private long _refilledAt;
     private long _askedAt = long.MinValue;
     private uint _sequence;
     private int _inFlight;
@@ -42,30 +107,55 @@ public sealed class LiveVideoSender
     private bool _ended;
 
     /// <param name="identity">The tenant, the device and the membership the span was started for.</param>
-    /// <param name="send">Writes one frame; completes true once it is written.</param>
-    /// <param name="ceiling">The span's ceiling in bits a second.</param>
-    /// <param name="askKeyframe">Asks the encoder for a keyframe.</param>
-    /// <param name="failed">Told, once, why the span cannot go on.</param>
-    public LiveVideoSender(VideoRules rules, FrameIdentity identity, Func<byte[], Task<bool>> send, TimeProvider time, int ceiling, Action askKeyframe, Action<string> failed)
+    /// <param name="send">Hands one frame to the connection, never waiting; completes true once it is written.</param>
+    /// <param name="allowance">The family's allowance, already set to the span's ceiling.</param>
+    /// <param name="askKeyframe">Asks the encoder for a keyframe; never waits.</param>
+    /// <param name="failed">Told, once and from the thread pool, why the span cannot go on.</param>
+    public LiveVideoSender(VideoRules rules, FrameIdentity identity, Func<byte[], Task<bool>> send, TimeProvider time, LiveVideoAllowance allowance, Action askKeyframe, Action<string> failed)
     {
         ArgumentNullException.ThrowIfNull(rules);
-        ArgumentOutOfRangeException.ThrowIfLessThan(ceiling, 1);
         _packer = new VideoPacker(rules);
-        (_identity, _send, _time, _askKeyframe, _failed) = (identity, send, time, askKeyframe, failed);
-        _rate = ceiling / 8.0 * Refill;
-        _depth = ceiling / 8.0 * Seconds;
-        _allowance = _depth;
-        _refilledAt = time.GetTimestamp();
+        (_identity, _send, _time, _allowance, _askKeyframe, _failed) = (identity, send, time, allowance, askKeyframe, failed);
     }
 
+    private int _sent, _dropped;
+    private long _bytes;
+
     /// <summary>Frames sent, for the tests and the agent's log.</summary>
-    public int Sent { get; private set; }
+    public int Sent
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _sent;
+            }
+        }
+    }
 
     /// <summary>Pictures not sent: over the allowance, behind three waiting, waiting for a keyframe or unwritten.</summary>
-    public int Dropped { get; private set; }
+    public int Dropped
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _dropped;
+            }
+        }
+    }
 
     /// <summary>Bytes sent, envelopes included.</summary>
-    public long Bytes { get; private set; }
+    public long Bytes
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _bytes;
+            }
+        }
+    }
 
     /// <summary>Frames handed to the connection and not yet written.</summary>
     public int InFlight
@@ -79,7 +169,7 @@ public sealed class LiveVideoSender
         }
     }
 
-    /// <summary>Ends it: nothing is sent after, whatever the encoder still hands over.</summary>
+    /// <summary>Ends it: no frame is handed to the connection after this returns, whatever the encoder still hands over.</summary>
     public void End()
     {
         lock (_gate)
@@ -93,8 +183,9 @@ public sealed class LiveVideoSender
     {
         ArgumentNullException.ThrowIfNull(annexB);
         PackedPicture packed = _packer.Pack(annexB);
-        byte[]? frame;
+        string? failure = null;
         bool ask = false;
+        Task<bool>? sending = null;
         lock (_gate)
         {
             if (_ended)
@@ -107,93 +198,80 @@ public sealed class LiveVideoSender
                 if (packed.NeedsKeyframe)
                 {
                     ask = Drop();
-                    frame = [];
                 }
                 else
                 {
-                    _ended = true;
-                    frame = null;
+                    failure = packed.Problem ?? "the encoder made a picture that cannot be sent";
                 }
             }
             else if (_awaitingKeyframe && !packed.IsKeyframe)
             {
-                Dropped++;
+                _dropped++;
                 ask = Due();
-                frame = [];
             }
             else if (_inFlight >= MostInFlight)
             {
                 ask = Drop();
-                frame = [];
+            }
+            else if (FrameEnvelope.Encode(FrameKind.Video, _identity, 0, _sequence + 1, capturedAtMs, packed.IsKeyframe, 0, packed.Payload) is not { } frame)
+            {
+                // Released, or larger than the relay takes: nothing is made under a released membership, and the controller stops.
+                if (!_identity.Membership.IsActive)
+                {
+                    return;
+                }
+
+                failure = "the encoder made a picture larger than the relay takes";
+            }
+            else if (packed.IsKeyframe && frame.Length > _allowance.Depth)
+            {
+                // Never sent at any rate the family's ceiling allows: said, rather than asked for again every second for ten minutes.
+                failure = "the encoder made a keyframe larger than the family's allowance";
+            }
+            else if (!_allowance.Take(frame.Length))
+            {
+                ask = Drop();
             }
             else
             {
-                frame = FrameEnvelope.Encode(FrameKind.Video, _identity, 0, _sequence + 1, capturedAtMs, packed.IsKeyframe, 0, packed.Payload);
-                if (frame is null)
-                {
-                    // Released, or larger than the relay takes: nothing is made under a released membership, and the controller stops.
-                    if (_identity.Membership.IsActive)
-                    {
-                        _ended = true;
-                    }
-                    else
-                    {
-                        return;
-                    }
-                }
-                else
-                {
-                    Refresh();
-                    if (_allowance < frame.Length)
-                    {
-                        ask = Drop();
-                        frame = [];
-                    }
-                }
-            }
-
-            // An empty frame stands for a picture not sent.
-            if (frame is { Length: > 0 })
-            {
-                _allowance -= frame.Length;
                 _sequence++;
                 _inFlight++;
-                Sent++;
-                Bytes += frame.Length;
+                _sent++;
+                _bytes += frame.Length;
                 _awaitingKeyframe &= !packed.IsKeyframe;
+                sending = Hand(frame);
             }
+
+            _ended |= failure is not null;
         }
 
-        // The encoder is asked, and the controller told, outside the gate: neither waits on it.
+        // The encoder is asked, and the controller told, outside the gate and from the thread pool: neither waits on it.
         if (ask)
         {
             _askKeyframe();
         }
 
-        if (frame is null)
+        if (failure is not null)
         {
-            _failed(packed.Problem ?? "the encoder made a picture larger than the relay takes");
-            return;
+            _ = ThreadPool.QueueUserWorkItem(_ => _failed(failure));
         }
 
-        if (frame.Length == 0)
-        {
-            return;
-        }
+        _ = sending?.ContinueWith(Written, TaskScheduler.Default);
+    }
 
-        Task<bool> sending;
+    // Under the gate: the frame handed to the connection, which only queues it.
+    private Task<bool> Hand(byte[] frame)
+    {
         try
         {
-            sending = _send(frame) ?? Task.FromResult(false);
+            return _send(frame) ?? Task.FromResult(false);
         }
 #pragma warning disable CA1031 // A send that throws is one that failed: the stream waits for a keyframe, as after any lost picture.
         catch (Exception)
 #pragma warning restore CA1031
         {
-            sending = Task.FromResult(false);
+            return Task.FromResult(false);
         }
-
-        _ = sending.ContinueWith(Written, TaskScheduler.Default);
     }
 
     private void Written(Task<bool> sending)
@@ -217,7 +295,7 @@ public sealed class LiveVideoSender
     // Under the gate: the stream waits for a keyframe; true when one is to be asked for.
     private bool Drop()
     {
-        Dropped++;
+        _dropped++;
         _awaitingKeyframe = true;
         return Due();
     }
@@ -233,12 +311,5 @@ public sealed class LiveVideoSender
 
         _askedAt = now;
         return true;
-    }
-
-    private void Refresh()
-    {
-        long now = _time.GetTimestamp();
-        _allowance = Math.Min(_depth, _allowance + (_time.GetElapsedTime(_refilledAt, now).TotalSeconds * _rate));
-        _refilledAt = now;
     }
 }

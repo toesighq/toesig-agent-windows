@@ -8,9 +8,10 @@ namespace Toesig.Agent.Tests;
 /// <summary>
 /// @ac(W35-S12-AC1) Windows' hardware H.264 encoder as live video uses it (ADR-0089 decision 3), fed frames these tests draw: nothing is
 /// captured. On a computer with a hardware encoder, every picture it makes packs into a payload the agent's copy of the relay's check
-/// passes, the first is a keyframe and so is the one asked for and no other, a still screen costs little, and closing it stops it. GitHub's
-/// runners have no Media Foundation (ADR-0089), so there the tests check that a computer without an encoder says so in words and nothing
-/// fails; the encoder's own checks need a computer with one.
+/// passes, the first is a keyframe and so is the one asked for and no other, a still screen costs little and closing it stops it. GitHub's
+/// runners have no Media Foundation (ADR-0089), so in CI the tests check that a computer without an encoder says so in words and nothing
+/// fails; the encoder's own checks need a computer with one. Off CI, an encoder that is listed and will not start fails here: it is how a
+/// setting the encoder refuses would show, and a computer with no encoder at all skips.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static class LiveVideoEncoderTests
@@ -21,12 +22,23 @@ internal static class LiveVideoEncoderTests
     {
         h.Section("Windows' hardware H.264 encoder, fed drawn frames: what it makes the relay accepts, keyframes only when asked (W35-S12-AC1)");
 
-        string? unavailable = MediaFoundationH264.Check();
+        string? unavailable = MediaFoundationH264.Check(Width, Height);
+        bool none = unavailable is "Media Foundation is not on this computer" or "this computer has no hardware H.264 encoder";
+        if (unavailable is not null && Ci())
+        {
+            h.Expect(none, $"this runner has no hardware encoder, and says why in words, without failing: {unavailable} (the encoder's own checks need a computer with one)");
+            return;
+        }
+
+        if (none)
+        {
+            h.Skip($"this computer has no hardware H.264 encoder ({unavailable}): the encoder's own checks need one");
+            return;
+        }
+
+        h.Expect(unavailable is null, $"the hardware encoder starts with live video's settings: {unavailable ?? "it does"}");
         if (unavailable is not null)
         {
-            h.Expect(
-                unavailable is "Media Foundation is not on this computer" or "this computer has no hardware H.264 encoder" || unavailable.StartsWith("no hardware H.264 encoder would start", StringComparison.Ordinal),
-                $"this computer has no hardware encoder that starts, and says why in words, without failing: {unavailable} (the encoder's own checks need a computer with one)");
             return;
         }
 
@@ -86,6 +98,24 @@ internal static class LiveVideoEncoderTests
 
         h.Expect(still < 9 * 1024, $"a screen that has not changed costs little: {still} bytes for nine of its pictures");
 
+        // Three seconds more of a moving screen, with no keyframe asked: an encoder left alone puts one in, this one must not.
+        for (int i = 0; i < 45; i++)
+        {
+            Nv12.Convert(Drawn(frames + 10 + i), Width, Height, Width * 4, frame);
+            encoder.Encode(frame, Time(frames + 10 + i), keyframe: false);
+            int had = Count(pictures);
+            _ = Eventually.Reaches(() => Count(pictures), had + 1);
+        }
+
+        int keyframesInAll;
+        lock (pictures)
+        {
+            var again = new VideoPacker(rules);
+            keyframesInAll = pictures.Count(p => again.Pack(p.Bytes).IsKeyframe);
+        }
+
+        h.Expect(keyframesInAll == 2, $"and in all {Count(pictures)} pictures, three seconds more of them moving, there are still only the two keyframes: an encoder left alone puts more in ({keyframesInAll})");
+
         encoder.Dispose();
         int closed = Count(pictures);
         encoder.Encode(frame, Time(100), keyframe: true);
@@ -113,6 +143,9 @@ internal static class LiveVideoEncoderTests
 
         h.Expect(MediaFoundationH264.Open(641, 360, Fps, 2_000_000, (_, _) => { }, _ => { }, out string? odd) is null && odd is not null, $"an odd size is refused before any encoder is asked: {odd}");
     }
+
+    // Where the harness also counts a skip as a failure: CI set to anything but "false" or "0".
+    private static bool Ci() => Environment.GetEnvironmentVariable("CI") is { Length: > 0 } ci && ci != "false" && ci != "0";
 
     private static int Count(List<(byte[] Bytes, long Time)> pictures)
     {

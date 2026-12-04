@@ -41,9 +41,10 @@ public static class Nv12
 {
     /// <summary>
     /// The halving of a display <paramref name="displayWidth"/> wide that live video is sent at: the largest no wider than
-    /// <paramref name="maximumWidth"/> (0 for the display itself), so the graphics card's own halving is the only scaling.
+    /// <paramref name="maximumWidth"/> (0 for the display itself), so the graphics card's own halving is the only scaling. The other way
+    /// round from the stills' halving, the smallest at least as wide as their picture, which they then scale down on the processor.
     /// </summary>
-    public static int Level(int displayWidth, int maximumWidth)
+    public static int Halving(int displayWidth, int maximumWidth)
     {
         int level = 0;
         while (level < 14 && (displayWidth >> level) > Math.Max(2, maximumWidth))
@@ -239,7 +240,7 @@ public static class Nv12
     }
 }
 
-/// <summary>How a picture is converted: the plain arithmetic, portable vectors, or x64's SSE4.1; all three give the same bytes.</summary>
+/// <summary>How a picture is converted: the plain arithmetic, portable vectors or x64's SSE4.1; all three give the same bytes.</summary>
 internal enum Nv12Path
 {
     Plain,

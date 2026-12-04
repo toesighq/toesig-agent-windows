@@ -3,9 +3,6 @@ using Toesig.Agent.Core.Protocol;
 
 namespace Toesig.Agent.Core.Video;
 
-/// <summary>One picture as an encoder gave it: H.264 units, each after a start code (Annex B), and when the frame it encodes was captured.</summary>
-public sealed record EncodedPicture(byte[] AnnexB, long CapturedAtMs);
-
 /// <summary>A picture packed for the relay: the payload, whether it is a keyframe (it holds an IDR picture), or why it cannot be sent.</summary>
 public sealed record PackedPicture(byte[]? Payload, bool IsKeyframe, string? Problem, bool NeedsKeyframe = false);
 

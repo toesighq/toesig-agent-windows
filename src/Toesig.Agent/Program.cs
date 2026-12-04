@@ -158,9 +158,13 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
     public ManualResetEventSlim UpdateReady { get; } = new();
     private PolicyController? _policy;
 
-    // Windows' hardware H.264 encoder at the size and limits live video asks for (ADR-0089 decision 3).
-    private static (ILiveVideoEncoding? Encoder, string? Why) OpenEncoder(int width, int height, int fps, int ceiling, Action<byte[], long> pictures, Action<string> failed) =>
-        (MediaFoundationH264.Open(width, height, fps, ceiling, pictures, failed, out string? why), why);
+    // Windows' hardware H.264 encoder at the size and limits live video asks for (ADR-0089 decision 3), named in the agent's log.
+    private static LiveVideoEncoders OpenEncoder(Action<string> log) => (width, height, fps, ceiling, pictures, failed) =>
+    {
+        MediaFoundationH264? encoder = MediaFoundationH264.Open(width, height, fps, ceiling, pictures, failed, out string? why);
+        log(encoder is null ? $"live video's encoder did not open: {why}" : $"live video's encoder: {encoder.Name}, {width} by {height}");
+        return (encoder, why);
+    };
 
     public void Attach(RelayConnection connection)
     {
@@ -196,7 +200,12 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
 
         // Live video (W35-S12, ADR-0089): offered in the hello only once a hardware H.264 encoder has started on this computer, asked
         // now at a small size with no picture given to it; its frames come from the stills' own duplication of the main display.
-        string? noVideo = MediaFoundationH264.Check();
+        (int Width, int Height) checkAt = source.SizeFor(LiveVideoController.WidestPixels) ?? (1280, 720);
+        string? noVideo = EncoderCheck.Run(
+            () => MediaFoundationH264.Check(checkAt.Width, checkAt.Height),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Toesig", "live-video-check"),
+            Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown",
+            ScreenLiveVideo.OpenPatience);
         log(noVideo is null ? "live video: a hardware H.264 encoder starts on this computer" : $"live video is not offered: {noVideo}");
         connection.LiveVideo = noVideo is null;
         _session = new AgentSession(
@@ -213,7 +222,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             extensions,
             policy,
             Exam(theme),
-            sink => new ScreenLiveVideo(source, OpenEncoder, sink, connection.Tenant, () => connection.Device, TimeProvider.System, noVideo));
+            sink => new ScreenLiveVideo(source, OpenEncoder(log), sink, connection.Tenant, () => connection.Device, TimeProvider.System, noVideo, log));
         OpenExtensionChannel(extensions, _session, policy);
         StartUpdates(connection, _session);
 

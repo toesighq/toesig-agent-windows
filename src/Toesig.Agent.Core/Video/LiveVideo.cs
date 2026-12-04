@@ -4,7 +4,7 @@ using Toesig.Agent.Core.Connection;
 
 namespace Toesig.Agent.Core.Video;
 
-/// <summary>The hardware encoder that sends the main display as H.264 (W35-S12-AC1, ADR-0089): WindowsLiveVideo, or a stand-in in the tests.</summary>
+/// <summary>The hardware encoder that sends the main display as H.264 (W35-S12-AC1, ADR-0089): ScreenLiveVideo, or a stand-in in the tests.</summary>
 public interface ILiveVideoEncoder
 {
     bool IsOn { get; }

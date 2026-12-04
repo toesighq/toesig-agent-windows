@@ -80,16 +80,17 @@ internal static class LiveVideoEncodingTests
         var random = new Random(35);
         Nv12Path[] paths = Nv12.Fastest == Nv12Path.Sse41 ? [Nv12Path.Portable, Nv12Path.Sse41] : [Nv12Path.Portable];
         string[] differ = [];
-        foreach (int width in new[] { 2, 6, 8, 10, 14, 16, 18, 22, 30, 64, 70 })
+        // Enough pixels that every rounding boundary of the colour arithmetic is met: two million and more across the widths.
+        foreach (int width in new[] { 2, 6, 8, 10, 14, 16, 18, 22, 30, 64, 70, 1920 })
         {
-            int stride = (width * 4) + 12, height = 6;
+            int stride = (width * 4) + 12, height = width == 1920 ? 1080 : 64;
             byte[] pixels = new byte[stride * height];
             random.NextBytes(pixels);
             byte[] plain = Converted(pixels, width, height, stride, width, height, Nv12Path.Plain).Bytes;
             differ = [.. differ, .. paths.Where(path => !Converted(pixels, width, height, stride, width, height, path).Bytes.AsSpan().SequenceEqual(plain)).Select(path => $"{path} at {width}")];
         }
 
-        h.Expect(differ.Length == 0, differ.Length == 0 ? $"random pictures of eleven widths, with padded rows, give the plain way's bytes by every other way this processor can run ({string.Join(" and ", paths)})" : "differ: " + string.Join(", ", differ));
+        h.Expect(differ.Length == 0, differ.Length == 0 ? $"random pictures of twelve widths, with padded rows, give the plain way's bytes by every other way this processor can run ({string.Join(" and ", paths)})" : "differ: " + string.Join(", ", differ));
         h.Expect(Nv12.Fastest != Nv12Path.Plain, $"and the agent uses the quickest of them, here {Nv12.Fastest}");
 
         bool Refuses(Action convert)
@@ -109,7 +110,7 @@ internal static class LiveVideoEncodingTests
         h.Expect(Refuses(() => Nv12.Convert(small, 4, 4, 16, new Nv12Frame(8, 4))) && Refuses(() => Nv12.Convert(small, 8, 4, 32, new Nv12Frame(4, 4))), "a source smaller than the picture, or more than a pixel larger, is refused: nothing is scaled here");
         h.Expect(Refuses(() => Nv12.Convert(small, 8, 4, 16, new Nv12Frame(8, 4))) && Refuses(() => Nv12.Convert(small.AsSpan(0, 64), 8, 4, 32, new Nv12Frame(8, 4))), "and so is a stride shorter than a row, or too few bytes for the rows");
         h.Expect(Refuses(() => _ = new Nv12Frame(3, 4)) && Refuses(() => _ = new Nv12Frame(4, 0)), "an NV12 picture of an odd or empty size is never made");
-        h.Expect(Nv12.Level(1920, 3840) == 0 && Nv12.Level(3840, 3840) == 0 && Nv12.Level(5120, 3840) == 1 && Nv12.Level(7680, 3840) == 1 && Nv12.Level(1920, 1280) == 1, "a display is sent at its own size up to 3,840 pixels, and wider ones at the largest halving that fits");
+        h.Expect(Nv12.Halving(1920, 3840) == 0 && Nv12.Halving(3840, 3840) == 0 && Nv12.Halving(5120, 3840) == 1 && Nv12.Halving(7680, 3840) == 1 && Nv12.Halving(1920, 1280) == 1, "a display is sent at its own size up to 3,840 pixels, and wider ones at the largest halving that fits");
     }
 
     private static Nv12Frame Converted(byte[] bgra, int width, int height, int stride, int toWidth, int toHeight, Nv12Path path)

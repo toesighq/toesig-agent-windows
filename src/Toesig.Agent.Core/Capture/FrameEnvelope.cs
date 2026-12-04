@@ -32,7 +32,7 @@ public static class FrameEnvelope
         kind == FrameKind.Video ? ProtocolSchema.Embedded.MaxVideoPayloadBytes : ProtocolSchema.Embedded.MaxPayloadBytes;
 
     /// <summary>
-    /// A still's envelope and its picture, or null when the membership has been released, the picture is empty or larger than the limit,
+    /// A still's envelope and its picture, or null when the membership has been released, the picture is empty or larger than the limit
     /// or a field is out of range.
     /// </summary>
     public static byte[]? Encode(FrameIdentity identity, int displayIndex, uint sequence, long capturedAtMs, bool isKeyframe, byte changeScore, ReadOnlySpan<byte> payload) =>
@@ -40,7 +40,7 @@ public static class FrameEnvelope
 
     /// <summary>
     /// The envelope of a frame of <paramref name="kind"/> and its payload, or null when the membership has been released, the payload is
-    /// empty or larger than that stream's limit, or a field is out of range.
+    /// empty or larger than that stream's limit or a field is out of range.
     /// </summary>
     public static byte[]? Encode(FrameKind kind, FrameIdentity identity, int displayIndex, uint sequence, long capturedAtMs, bool isKeyframe, byte changeScore, ReadOnlySpan<byte> payload)
     {

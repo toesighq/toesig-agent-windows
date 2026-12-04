@@ -32,7 +32,8 @@ public interface ILiveVideoEncoding : IDisposable
 /// the macOS agent's source gives them: a frame whenever the screen changed; on a still screen its last picture again once a second, so the
 /// proctor's view does not read a quiet screen as a dead stream; nothing while Windows shows what cannot be captured, so the view says there
 /// is no live picture rather than show a frozen one. A display that changes size is encoded again from a keyframe at its new size, by a new
-/// encoder. Three failures in a row end the span as a failure. Nothing is kept: each frame is the screen's own memory, reused.
+/// encoder. Three failures in a row, of the screen or of the encoder, end the span as a failure, said by which. Nothing is kept: each frame
+/// is the screen's own memory, reused.
 /// </summary>
 public sealed class LiveVideoPump : IDisposable
 {
@@ -54,7 +55,7 @@ public sealed class LiveVideoPump : IDisposable
     private Nv12Frame? _last;
     private long _lastTime = -1;
     private long _encodedAt;
-    private bool _keyframe;
+    private int _keyframe;
     private int _failures;
     private bool _ended;
 
@@ -100,14 +101,8 @@ public sealed class LiveVideoPump : IDisposable
         }
     }
 
-    /// <summary>The next frame given is encoded as a keyframe.</summary>
-    public void Keyframe()
-    {
-        lock (_gate)
-        {
-            _keyframe = true;
-        }
-    }
+    /// <summary>The next frame given is encoded as a keyframe. Never waits: the encoder's own thread asks it, and a stop may be waiting on that thread.</summary>
+    public void Keyframe() => Volatile.Write(ref _keyframe, 1);
 
     /// <summary>One turn: the screen asked once, and what it gives (or its last picture, once a second) encoded.</summary>
     public void Tick()
@@ -120,11 +115,13 @@ public sealed class LiveVideoPump : IDisposable
                 return;
             }
 
+            // What failed this turn, if anything: taking the screen, or the encoder taking the frame.
+            string? what = "the screen could not be captured";
             try
             {
                 Nv12Frame? frame = _screen.Take(_maximumWidth);
-                _failures = 0;
                 long now = _time.GetTimestamp();
+                what = "the encoder refused a frame";
                 if (frame is not null)
                 {
                     if ((frame.Width, frame.Height) != _size)
@@ -141,6 +138,9 @@ public sealed class LiveVideoPump : IDisposable
                 {
                     Encode(_last, now);
                 }
+
+                // Only a whole turn that worked resets the count: an encoder that refuses every frame ends the span too.
+                _failures = 0;
             }
             catch (CaptureInterruptedException)
             {
@@ -151,12 +151,12 @@ public sealed class LiveVideoPump : IDisposable
             {
                 _last = null;
             }
-            catch (Exception problem) when (problem is ComFailedException or NoStudyWindowException or InvalidOperationException)
+            catch (ComFailedException problem)
             {
                 _last = null;
                 if (++_failures >= MostFailures)
                 {
-                    failure = $"the screen could not be captured ({problem.GetType().Name})";
+                    failure = $"{what} ({problem.GetType().Name})";
                 }
             }
 
@@ -188,8 +188,7 @@ public sealed class LiveVideoPump : IDisposable
     {
         long time = Math.Max(_time.GetElapsedTime(_started, now).Ticks, _lastTime + 1);
         _lastTime = time;
-        _encoder!.Encode(frame, time, _keyframe);
-        _keyframe = false;
+        _encoder!.Encode(frame, time, Interlocked.Exchange(ref _keyframe, 0) == 1);
         _last = frame;
         _encodedAt = now;
     }

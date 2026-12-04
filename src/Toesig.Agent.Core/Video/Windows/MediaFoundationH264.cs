@@ -8,13 +8,13 @@ namespace Toesig.Agent.Core.Video.Windows;
 /// Windows' hardware H.264 encoder (ADR-0089 decision 3), as Media Foundation offers it: the graphics vendor's transform, called through
 /// COM's own tables with no package (ADR-0073), as the capture source calls DirectX. Each hardware encoder Windows lists is tried in turn
 /// until one starts, since a listed one may not (the probe found one that would not, on a card driving no display). It is set as the Mac's
-/// is: High profile at level 5.1, low latency with no B pictures, keyframes only when asked (a GOP size of 0), and peak-constrained rate
+/// is: High profile at level 5.1, low latency with no B pictures, keyframes only when asked (a GOP size of 0) and peak-constrained rate
 /// control at half the ceiling with a peak of 85% of it. Frames are NV12 in ordinary memory.
 /// </summary>
 /// <remarks>
 /// A hardware encoder works by events: it says when it can take a frame and when it has a picture. One thread waits on its events and
 /// does what each asks; a frame given while the encoder cannot take one waits in the one place there is, and a newer frame replaces it, so
-/// the picture sent is always the newest and nothing queues. Every call into the encoder is made under one lock. Closing ends the stream,
+/// the picture sent is always the newest and nothing queues. Every call into the encoder but the wait on its events is made under one lock. Closing ends the stream,
 /// shuts the encoder down (which ends the thread's wait) and releases everything; nothing is written anywhere, and pictures are handed on
 /// and dropped.
 /// </remarks>
@@ -162,10 +162,13 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
         }
     }
 
-    /// <summary>Why this computer cannot make live video, or null when an encoder started (and was closed again) at a small size.</summary>
-    public static string? Check()
+    /// <summary>
+    /// Why this computer cannot make live video, or null when an encoder started (and was closed again) at <paramref name="width"/> by
+    /// <paramref name="height"/>, the size live video sends its main display at.
+    /// </summary>
+    public static string? Check(int width, int height)
     {
-        using MediaFoundationH264? encoder = Open(1280, 720, LiveVideoController.MostFramesPerSecond, LiveVideoController.MostBitsPerSecond, (_, _) => { }, _ => { }, out string? why);
+        using MediaFoundationH264? encoder = Open(width, height, LiveVideoController.MostFramesPerSecond, LiveVideoController.MostBitsPerSecond, (_, _) => { }, _ => { }, out string? why);
         return why;
     }
 
@@ -199,15 +202,6 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
                 frame.Bytes.CopyTo(_spare, 0);
                 _waiting = time;
             }
-        }
-    }
-
-    /// <summary>The next frame given is encoded as a keyframe.</summary>
-    public void Keyframe()
-    {
-        lock (_gate)
-        {
-            _keyframeAsked = true;
         }
     }
 
@@ -348,7 +342,7 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
         }
     }
 
-    // A video type: its subtype, size, rate, square pixels, progressive, and BT.709 in video range, as the frames are converted.
+    // A video type: its subtype, size, rate, square pixels, progressive and BT.709 in video range, as the frames are converted.
     private static void Describe(IntPtr type, Guid subtype, int width, int height, int fps)
     {
         Com.Check(SetGuid(type, _majorType, _video), "major type");
@@ -450,10 +444,21 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
                 return;
             }
 
-            // Handed on outside the lock, so whatever takes it may ask for a keyframe, or close the encoder, without waiting on it.
+            // Handed on outside the lock, so whatever takes it may ask for a keyframe, or close the encoder, without waiting on it; nothing it
+            // throws may end this thread, and with it the process.
             if (made is { } picture)
             {
-                _output(picture.Picture, picture.Time);
+                try
+                {
+                    _output(picture.Picture, picture.Time);
+                }
+#pragma warning disable CA1031 // Whatever the taker throws is a failure of live video, said once; never a crash of the agent.
+                catch (Exception problem)
+#pragma warning restore CA1031
+                {
+                    Fail($"a picture could not be handed on ({problem.GetType().Name})");
+                    return;
+                }
             }
         }
     }
@@ -477,6 +482,12 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
             Com.Check(((delegate* unmanaged[Stdcall]<IntPtr, byte**, uint*, uint*, int>)Com.Slot(buffer, 3))(buffer, &at, &most, &current), "Lock");
             try
             {
+                // Never past what the buffer says it holds, whatever was asked of it.
+                if (most < frame.Length)
+                {
+                    throw new ComFailedException("the encoder's buffer is smaller than the frame");
+                }
+
                 frame.AsSpan().CopyTo(new Span<byte>(at, frame.Length));
             }
             finally
@@ -488,7 +499,13 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
             Com.Check(NativeMethods.MFCreateSample(&sample), "MFCreateSample");
             Com.Check(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)Com.Slot(sample, 42))(sample, buffer), "AddBuffer");
             Com.Check(((delegate* unmanaged[Stdcall]<IntPtr, long, int>)Com.Slot(sample, 36))(sample, time), "SetSampleTime");
-            Com.Check(((delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, uint, int>)Com.Slot(_encoder, 24))(_encoder, 0, sample, 0), "ProcessInput");
+            int taken = ((delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, uint, int>)Com.Slot(_encoder, 24))(_encoder, 0, sample, 0);
+            if (taken < 0)
+            {
+                // The encoder did not take it, so it still wants a frame: the credit is its again, or input would stop here.
+                _credits++;
+                throw new ComFailedException("ProcessInput", taken);
+            }
         }
         finally
         {
@@ -505,13 +522,20 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
         var data = new OutputBuffer();
         if ((info.Flags & ProvidesSamples) == 0)
         {
-            IntPtr buffer = IntPtr.Zero;
-            Com.Check(NativeMethods.MFCreateMemoryBuffer(Math.Max(info.Size, (uint)(_width * _height * 3 / 2)), &buffer), "MFCreateMemoryBuffer");
-            IntPtr made = IntPtr.Zero;
-            Com.Check(NativeMethods.MFCreateSample(&made), "MFCreateSample");
-            _ = ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)Com.Slot(made, 42))(made, buffer);
-            Com.Release(ref buffer);
-            data.Sample = made;
+            IntPtr buffer = IntPtr.Zero, made = IntPtr.Zero;
+            try
+            {
+                Com.Check(NativeMethods.MFCreateMemoryBuffer(Math.Max(info.Size, (uint)(_width * _height * 3 / 2)), &buffer), "MFCreateMemoryBuffer");
+                Com.Check(NativeMethods.MFCreateSample(&made), "MFCreateSample");
+                Com.Check(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)Com.Slot(made, 42))(made, buffer), "AddBuffer");
+                data.Sample = made;
+                made = IntPtr.Zero;
+            }
+            finally
+            {
+                Com.Release(ref made);
+                Com.Release(ref buffer);
+            }
         }
 
         uint status;
@@ -535,7 +559,7 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
             }
 
             Com.Check(result, "ProcessOutput");
-            long time;
+            long time = 0;
             _ = ((delegate* unmanaged[Stdcall]<IntPtr, long*, int>)Com.Slot(data.Sample, 35))(data.Sample, &time);
             IntPtr whole = IntPtr.Zero;
             Com.Check(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)Com.Slot(data.Sample, 41))(data.Sample, &whole), "ConvertToContiguousBuffer");
@@ -546,7 +570,8 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
                 Com.Check(((delegate* unmanaged[Stdcall]<IntPtr, byte**, uint*, uint*, int>)Com.Slot(whole, 3))(whole, &at, &most, &length), "Lock");
                 try
                 {
-                    return (new Span<byte>(at, (int)length).ToArray(), time);
+                    // Never past what the buffer says it holds.
+                    return (new Span<byte>(at, (int)Math.Min(length, most)).ToArray(), time);
                 }
                 finally
                 {
