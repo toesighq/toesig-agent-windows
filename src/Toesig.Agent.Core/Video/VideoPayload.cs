@@ -196,7 +196,7 @@ public static class AnnexB
     }
 }
 
-/// <summary>What a sequence parameter set says, as far as the picture's size (H.264 7.3.2.1.1): the part a decoder allocates for.</summary>
+/// <summary>What a sequence parameter set says, as far as the picture's size (H.264's seq_parameter_set_data): the part a decoder allocates for.</summary>
 internal sealed record SequenceParameters(int Profile, int Level, int ChromaFormat, int LumaDepthMinus8, int ChromaDepthMinus8, int WidthMacroblocks, int HeightMacroblocks)
 {
     // The profiles whose sequence parameter set carries the chroma format, the bit depths and the scaling matrices.
