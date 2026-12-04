@@ -11,7 +11,7 @@ using Toesig.Agent.Core.Surfaces;
 namespace Toesig.Agent.Tests;
 
 /// <summary>
-/// @ac(W35-S7-AC1) @ac(W35-S5-AC2) @ac(W35-S5-AC5) @ac(W35-S5-AC7) @ac(W35-S4-AC4) @ac(W35-S7-AC2) The session on a real connection to a relay inside the test: an
+/// @ac(W35-S7-AC1) @ac(W35-S5-AC2) @ac(W35-S5-AC5) @ac(W35-S5-AC7) @ac(W35-S4-AC4) @ac(W35-S7-AC2) @ac(W35-S7-AC3) The session on a real connection to a relay inside the test: an
 /// admission over the wire shows the indicator, starts capture and is acknowledged; the topology and frames in their envelope reach the
 /// relay as binary messages naming the membership; a release over the wire stops capture, clears the indicator and is acknowledged, and no
 /// frame follows its acknowledgement; and the hello reports the screen permission it is given. With an indicator and a capture source that
@@ -148,10 +148,11 @@ internal static class AgentSessionTests
         // The relay admits on the first hello and drops the connection once the admission is acknowledged; on the next hello the release the
         // proctor gave while the computer was away is the first thing it sends, with no admission before it.
         int hellos = 0, acks = 0;
+        string? standDown = null;
         using (var relay = new TestRelay(
             authority,
             TestRelay.Greeting("10", "300"),
-            answer: text => Kind(text) == "hello" ? (Interlocked.Increment(ref hellos) == 1 ? Admit() : Release()) : null,
+            answer: text => Kind(text) == "hello" ? (Interlocked.Increment(ref hellos) == 1 ? Admit() : Release("RELEASED")) : null,
             closeAfter: text => Kind(text) == "admitAck" && Interlocked.Increment(ref acks) == 1))
         {
             var connection = new RelayConnection(where, store, "0.1.0", null, relay.Connect, null) { ScreenPermission = () => "granted" };
@@ -177,7 +178,8 @@ internal static class AgentSessionTests
             }
 
             h.Expect(again is not null && Field(again, "activeMembershipId") == _membership.ToString("D"), "the hello on the new connection names the membership the computer still holds");
-            h.Expect(released is not null && Field(released, "membershipId") == _membership.ToString("D") && Applied(released).SequenceEqual(["CAPTURE_STOP", "INDICATOR_CLEAR"]) && Failed(released) == 0, "the owed release, the first thing the relay sends after the hello, is applied and acknowledged with nothing failed");
+            h.Expect(released is not null && Field(released, "membershipId") == _membership.ToString("D") && Applied(released).SequenceEqual(["CAPTURE_STOP", "INDICATOR_CLEAR"]) && Failed(released) == 0, "the owed release, the first thing the relay sends after the hello, is applied and acknowledged with nothing failed: here the stand-down of a membership the server no longer knows (RELEASED)");
+            standDown = released;
             h.Expect(!heard.Exists(text => Kind(text) == "admitAck") && indicator.Shown is null && !session.Capture.IsCapturing, "the student never admitted again: no admission acknowledged on the new connection, the indicator gone and capture stopped");
             while (relay.NextFrame(TimeSpan.Zero) is not null)
             {
@@ -207,13 +209,31 @@ internal static class AgentSessionTests
             stop.Cancel();
             _ = running.Wait(TimeSpan.FromSeconds(10));
         }
+
+        // A consent withdrawn while the student is supervised arrives as a release too, and takes the same path as the stand-down.
+        using (var relay = new TestRelay(authority, TestRelay.Greeting("10", "300"), answer: text => Kind(text) == "hello" ? Admit() : Kind(text) == "admitAck" ? Release("WITHDRAWN") : null))
+        {
+            var connection = new RelayConnection(where, store, "0.1.0", null, relay.Connect, null) { ScreenPermission = () => "granted" };
+            var indicator = new RecordingIndicator();
+            var source = new QuietSource();
+            using var session = new AgentSession(connection, where.Tenant, indicator, sink => new CaptureService(source, () => displays, sink, where.Tenant, () => connection.Device ?? Guid.Empty, TimeProvider.System, TimeSpan.FromHours(1)), _ => { });
+            using var stop = new CancellationTokenSource();
+            Task<RelayResult> running = connection.RunAsync(stop.Token);
+            string? admitted = Until(relay, "admitAck");
+            string? withdrawn = Until(relay, "releaseAck");
+            h.Expect(admitted is not null && withdrawn is not null && Failed(withdrawn) == 0 && standDown is not null && Applied(withdrawn).SequenceEqual(Applied(standDown)) && indicator.Shown is null && !session.Capture.IsCapturing, "a consent withdrawn mid-session (WITHDRAWN) takes the same path as the stand-down: the same effects applied, nothing failed, the indicator gone and capture stopped");
+            stop.Cancel();
+            _ = running.Wait(TimeSpan.FromSeconds(10));
+        }
     }
 
     private static string Admit() =>
         $$"""{"type":"admit","membershipId":"{{_membership:D}}","roomId":"room-1","roomName":"Grade 9 Mathematics","roomType":"SUPERVISED_STUDY","admittedAt":"2026-12-03T05:00:00.000Z","profile":{"captureScope":"FULL_DESKTOP","windowTitleDetail":"APP_AND_DOMAIN","recordingEligible":false},"effects":["INDICATOR_SHOW","CAPTURE_START"]}""";
 
-    private static string Release() =>
-        $$"""{"type":"release","membershipId":"{{_membership:D}}","releasedAt":"2026-12-03T05:10:00.000Z","reason":"proctor","effects":["CAPTURE_STOP","INDICATOR_CLEAR"]}""";
+    // A release as the server sends it: a proctor's ends with ENDED_BY_PROCTOR, a membership the server no longer knows is stood down with
+    // RELEASED and a consent withdrawn ends with WITHDRAWN.
+    private static string Release(string reason = "ENDED_BY_PROCTOR") =>
+        $$"""{"type":"release","membershipId":"{{_membership:D}}","releasedAt":"2026-12-03T05:10:00.000Z","reason":"{{reason}}","effects":["CAPTURE_STOP","INDICATOR_CLEAR"]}""";
 
     private static string? Until(TestRelay relay, string kind)
     {
