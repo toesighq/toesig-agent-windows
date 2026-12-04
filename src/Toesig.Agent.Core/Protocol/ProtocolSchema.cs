@@ -13,12 +13,15 @@ public sealed class ProtocolSchema
 
     private static readonly Lazy<ProtocolSchema> _embedded = new(() => Load(EmbeddedBytes()));
 
-    private ProtocolSchema(Dictionary<string, SchemaNode> messages, string protocolVersion, int headerBytes, int maxPayloadBytes)
+    private ProtocolSchema(Dictionary<string, SchemaNode> messages, string protocolVersion, int headerBytes, int maxPayloadBytes, Dictionary<string, byte> streamKinds, int maxVideoPayloadBytes, VideoRules video)
     {
         Messages = messages;
         ProtocolVersion = protocolVersion;
         HeaderBytes = headerBytes;
         MaxPayloadBytes = maxPayloadBytes;
+        StreamKinds = streamKinds;
+        MaxVideoPayloadBytes = maxVideoPayloadBytes;
+        Video = video;
     }
 
     /// <summary>The copy this build carries.</summary>
@@ -32,6 +35,15 @@ public sealed class ProtocolSchema
     public int HeaderBytes { get; }
 
     public int MaxPayloadBytes { get; }
+
+    /// <summary>The byte at the header's offset 73 for each stream a frame may carry (screen, camera, audio, video), from the copy.</summary>
+    public IReadOnlyDictionary<string, byte> StreamKinds { get; }
+
+    /// <summary>The largest payload a live video frame may carry, larger than a picture's.</summary>
+    public int MaxVideoPayloadBytes { get; }
+
+    /// <summary>Live video's payload, as the relay checks it before any decoder sees it (W35-S12).</summary>
+    public VideoRules Video { get; }
 
     /// <summary>The embedded copy's bytes, exactly as the refresh wrote them.</summary>
     public static byte[] EmbeddedBytes()
@@ -86,7 +98,109 @@ public sealed class ProtocolSchema
                 throw new SchemaLoadException("the protocol schema's $frame does not give the protocol version, header size and payload limit");
             }
 
-            return new ProtocolSchema(messages, version.GetString()!, headerBytes, maxPayloadBytes);
+            return new ProtocolSchema(messages, version.GetString()!, headerBytes, maxPayloadBytes, StreamKindsOf(f), Whole(f, "maxVideoPayloadBytes", 1, int.MaxValue), VideoOf(f));
         }
     }
+
+    // Each stream's byte: a name and a value from 0 to 255, no value twice, and the screen and video among them, which this agent sends.
+    private static Dictionary<string, byte> StreamKindsOf(JsonElement frame)
+    {
+        if (!frame.TryGetProperty("streamKinds", out JsonElement kinds) || kinds.ValueKind != JsonValueKind.Object)
+        {
+            throw new SchemaLoadException("the protocol schema's $frame does not give the stream kinds");
+        }
+
+        var named = new Dictionary<string, byte>(StringComparer.Ordinal);
+        foreach (JsonProperty kind in kinds.EnumerateObject())
+        {
+            if (!WholeNumber(kind.Value, out int value) || value is < 0 or > 255 || named.ContainsValue((byte)value))
+            {
+                throw new SchemaLoadException($"the protocol schema's stream kind {kind.Name} is not a byte of its own");
+            }
+
+            named[kind.Name] = (byte)value;
+        }
+
+        if (!named.ContainsKey("screen") || !named.ContainsKey("video"))
+        {
+            throw new SchemaLoadException("the protocol schema's stream kinds do not name the screen and video");
+        }
+
+        return named;
+    }
+
+    // Live video's payload rules, every one present and in range, or the schema does not load.
+    private static VideoRules VideoOf(JsonElement frame)
+    {
+        if (!frame.TryGetProperty("video", out JsonElement video) || video.ValueKind != JsonValueKind.Object)
+        {
+            throw new SchemaLoadException("the protocol schema's $frame does not give live video's payload rules");
+        }
+
+        return new VideoRules(
+            Whole(video, "payloadVersion", 0, 255),
+            Whole(video, "maxDescriptionBytes", 1, ushort.MaxValue),
+            Wholes(video, "unitTypes", 0, 31),
+            Wholes(video, "profiles", 1, 255),
+            Wholes(video, "avccExtensionProfiles", 1, 255),
+            Whole(video, "maxLevelIdc", 1, 255),
+            Whole(video, "maxFrameMacroblocks", 1, int.MaxValue),
+            Whole(video, "maxSideMacroblocks", 1, int.MaxValue),
+            Whole(video, "maxSeiBytes", 1, int.MaxValue),
+            Whole(video, "maxWidthPx", 1, int.MaxValue),
+            Whole(video, "maxFps", 1, int.MaxValue),
+            Whole(video, "maxBitsPerSecond", 1, int.MaxValue));
+    }
+
+    private static int Whole(JsonElement parent, string name, int least, int most) =>
+        parent.TryGetProperty(name, out JsonElement value) && WholeNumber(value, out int number) && number >= least && number <= most
+            ? number
+            : throw new SchemaLoadException($"the protocol schema's {name} is not a whole number from {least} to {most}");
+
+    private static int[] Wholes(JsonElement parent, string name, int least, int most)
+    {
+        if (!parent.TryGetProperty(name, out JsonElement list) || list.ValueKind != JsonValueKind.Array || list.GetArrayLength() == 0)
+        {
+            throw new SchemaLoadException($"the protocol schema's {name} is not a list");
+        }
+
+        var numbers = new List<int>();
+        foreach (JsonElement item in list.EnumerateArray())
+        {
+            if (!WholeNumber(item, out int number) || number < least || number > most || numbers.Contains(number))
+            {
+                throw new SchemaLoadException($"the protocol schema's {name} holds something other than whole numbers from {least} to {most}, each once");
+            }
+
+            numbers.Add(number);
+        }
+
+        return [.. numbers];
+    }
+
+    // A number with no fraction that fits an int; anything else (text, a fraction, a list) is not, rather than an exception of the wrong kind.
+    private static bool WholeNumber(JsonElement value, out int number)
+    {
+        number = 0;
+        return value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out number);
+    }
 }
+
+/// <summary>
+/// Live video's payload rules, from the schema copy's frame description: the protocol package exports them from the very constants the
+/// relay's check reads (packages/protocol/src/video.ts, parseVideoPayload), and its tests hold the two together. This repository may
+/// carry nothing else of the protocol (D115), so these are the only statement of the layout the agent has.
+/// </summary>
+public sealed record VideoRules(
+    int PayloadVersion,
+    int MaxDescriptionBytes,
+    IReadOnlyList<int> UnitTypes,
+    IReadOnlyList<int> Profiles,
+    IReadOnlyList<int> AvccExtensionProfiles,
+    int MaxLevelIdc,
+    int MaxFrameMacroblocks,
+    int MaxSideMacroblocks,
+    int MaxSeiBytes,
+    int MaxWidthPx,
+    int MaxFps,
+    int MaxBitsPerSecond);

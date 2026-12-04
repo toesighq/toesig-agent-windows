@@ -18,7 +18,8 @@ namespace Toesig.Agent.Tests;
 /// </summary>
 internal static class InboundMessagesTests
 {
-    private const string Frame = "\"$frame\": {\"protocolVersion\": \"1.16\", \"headerBytes\": 76, \"maxPayloadBytes\": 262144}";
+    // The copy's own frame description, whole, beside each planted message: a schema without one does not load.
+    private static readonly string _frame = "\"$frame\": " + EmbeddedFrame();
 
     public static void Run(Harness h)
     {
@@ -240,8 +241,14 @@ internal static class InboundMessagesTests
         h.Expect(built.Length == 0, built.Length == 0 ? "a received message holding a union, an object or array that declares nothing, or a value with no type refuses to build, since the check could not narrow it" : "built: " + string.Join(", ", built));
     }
 
+    private static string EmbeddedFrame()
+    {
+        using JsonDocument copy = JsonDocument.Parse(ProtocolSchema.EmbeddedBytes());
+        return copy.RootElement.GetProperty("$frame").GetRawText();
+    }
+
     private static ProtocolSchema PlantedSchema(string messages) =>
-        ProtocolSchema.Load(Encoding.UTF8.GetBytes($"{{{messages}, {Frame}}}"));
+        ProtocolSchema.Load(Encoding.UTF8.GetBytes($"{{{messages}, {_frame}}}"));
 
     private static bool BuildFails(ProtocolSchema schema, Dictionary<string, MessageRole> roles, string because)
     {
@@ -336,7 +343,7 @@ internal static class InboundMessagesTests
     }
 
     private static SchemaNode Planted(string messageSchema) =>
-        ProtocolSchema.Load(Encoding.UTF8.GetBytes($"{{\"M\": {messageSchema}, {Frame}}}")).Messages["M"];
+        ProtocolSchema.Load(Encoding.UTF8.GetBytes($"{{\"M\": {messageSchema}, {_frame}}}")).Messages["M"];
 
     private static JsonElement Value(string json) => JsonDocument.Parse(json).RootElement.Clone();
 

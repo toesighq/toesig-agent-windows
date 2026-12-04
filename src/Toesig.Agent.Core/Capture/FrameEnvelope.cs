@@ -5,14 +5,15 @@ using Toesig.Agent.Core.Protocol;
 namespace Toesig.Agent.Core.Capture;
 
 /// <summary>
-/// The binary envelope a screen frame travels in, as the schema copy's <c>$frame</c> describes it and the protocol package lays it
-/// out: 76 bytes, big-endian, then the JPEG. Every frame names its membership, so the relay checks the boundary before it reads a byte
-/// of the picture (ADR-0006). A payload over the copy's limit is refused here, never sent to be refused there.
+/// The binary envelope a frame travels in, as the schema copy's <c>$frame</c> describes it and the protocol package lays it out: 76
+/// bytes, big-endian, then the payload, a still's JPEG or a live video picture (W35-S12). Every frame names its membership, so the relay
+/// checks the boundary before it reads a byte of the picture (ADR-0006). A payload over the copy's limit for its stream is refused here,
+/// never sent to be refused there.
 /// </summary>
 /// <remarks>
 /// Offsets: 0 magic "TSG1"; 4 major; 5 minor; 6 flags (bit 0 a keyframe); 7 display index; 8 sequence (uint32); 12 captured at
 /// (int64 milliseconds since the epoch); 20 tenant; 36 device; 52 membership (each a UUID's 16 bytes); 68 payload length (uint32);
-/// 72 change score; 73 stream kind (0, the screen); 74 two zero bytes.
+/// 72 change score; 73 stream kind (the copy's byte for the screen or video); 74 two zero bytes.
 /// </remarks>
 public static class FrameEnvelope
 {
@@ -23,17 +24,29 @@ public static class FrameEnvelope
     /// <summary>The header's length, from the schema copy.</summary>
     public static int HeaderBytes => ProtocolSchema.Embedded.HeaderBytes;
 
-    /// <summary>The largest picture a frame may carry, from the schema copy.</summary>
+    /// <summary>The largest picture a still may carry, from the schema copy.</summary>
     public static int MaximumPayloadBytes => ProtocolSchema.Embedded.MaxPayloadBytes;
 
+    /// <summary>The largest payload a frame of <paramref name="kind"/> may carry, from the schema copy: live video's is larger.</summary>
+    public static int MaximumPayloadBytesFor(FrameKind kind) =>
+        kind == FrameKind.Video ? ProtocolSchema.Embedded.MaxVideoPayloadBytes : ProtocolSchema.Embedded.MaxPayloadBytes;
+
     /// <summary>
-    /// The envelope and its picture, or null when the membership has been released, the picture is empty or larger than the limit, or a
-    /// field is out of range.
+    /// A still's envelope and its picture, or null when the membership has been released, the picture is empty or larger than the limit,
+    /// or a field is out of range.
     /// </summary>
-    public static byte[]? Encode(FrameIdentity identity, int displayIndex, uint sequence, long capturedAtMs, bool isKeyframe, byte changeScore, ReadOnlySpan<byte> payload)
+    public static byte[]? Encode(FrameIdentity identity, int displayIndex, uint sequence, long capturedAtMs, bool isKeyframe, byte changeScore, ReadOnlySpan<byte> payload) =>
+        Encode(FrameKind.Screen, identity, displayIndex, sequence, capturedAtMs, isKeyframe, changeScore, payload);
+
+    /// <summary>
+    /// The envelope of a frame of <paramref name="kind"/> and its payload, or null when the membership has been released, the payload is
+    /// empty or larger than that stream's limit, or a field is out of range.
+    /// </summary>
+    public static byte[]? Encode(FrameKind kind, FrameIdentity identity, int displayIndex, uint sequence, long capturedAtMs, bool isKeyframe, byte changeScore, ReadOnlySpan<byte> payload)
     {
         ArgumentNullException.ThrowIfNull(identity);
-        if (!identity.Membership.IsActive || payload.IsEmpty || payload.Length > MaximumPayloadBytes || displayIndex is < 0 or >= MaximumDisplays || capturedAtMs < 0)
+        if (!identity.Membership.IsActive || payload.IsEmpty || payload.Length > MaximumPayloadBytesFor(kind) || displayIndex is < 0 or >= MaximumDisplays || capturedAtMs < 0
+            || !ProtocolSchema.Embedded.StreamKinds.TryGetValue(kind == FrameKind.Video ? "video" : "screen", out byte stream))
         {
             return null;
         }
@@ -54,7 +67,7 @@ public static class FrameEnvelope
         identity.Membership.Id.TryWriteBytes(span.Slice(52, 16), bigEndian: true, out _);
         BinaryPrimitives.WriteUInt32BigEndian(span[68..], (uint)payload.Length);
         span[72] = changeScore;
-        span[73] = 0;
+        span[73] = stream;
         payload.CopyTo(span[header..]);
         return frame;
     }
@@ -65,6 +78,13 @@ public static class FrameEnvelope
         string[] parts = ProtocolSchema.Embedded.ProtocolVersion.Split('.');
         return (byte.Parse(parts[0], CultureInfo.InvariantCulture), byte.Parse(parts[1], CultureInfo.InvariantCulture));
     }
+}
+
+/// <summary>The streams this agent sends: the screen's stills and live video (W35-S12). The camera and the microphone are Exam Mode's.</summary>
+public enum FrameKind
+{
+    Screen,
+    Video,
 }
 
 /// <summary>Who a frame belongs to: the tenant, the device and the membership that authorises it, which must still be held.</summary>
