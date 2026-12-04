@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Windows.Forms;
 using Toesig.Agent.Core.Surfaces;
 using Toesig.Agent.Surfaces;
 
@@ -20,6 +21,238 @@ internal static class BannerTests
     {
         Layout(h);
         Window(h);
+        Design(h);
+    }
+
+    private static void Design(Harness h)
+    {
+        h.Section("the banner drawn as the Mac's: the school's accent as the fill, centred lines in Windows' faces, the Mac's measures at each scale, a borderless size control, the window's shadow (ADR-0087)");
+
+        using var ui = new InterfaceThread();
+
+        // A working area inside any display the tests run on, and the scale Windows reports for the banner's window given too, so a scale
+        // can be tried as Windows makes one: the scale reported, then its message.
+        Rectangle area = new(0, 0, 1000, 700);
+        var content = new IndicatorContent("Ridge High", "#1a4d8f", "#ffffff", false, null, "Grade 9 Mathematics", "Ms Dube is watching");
+        int scale = 96;
+        using (var indicator = new WindowsIndicator(ui, new IndicatorSettings(() => false, () => 100), () => area, _ => scale))
+        {
+            indicator.Show(content);
+            int own = ui.Run(() => Control.FromHandle(indicator.Handle)!.DeviceDpi);
+            var faults = new List<string>();
+            foreach (int dpi in new[] { own, own * 5 / 4, own * 3 / 2, own * 2 })
+            {
+                scale = dpi;
+                ui.Run(() => SetupTests.ScaleChanged((Form)Control.FromHandle(indicator.Handle)!, dpi));
+                ui.Run(() => { });
+                faults.AddRange(DesignFaults(indicator.Drawing(), indicator.Picture(), dpi, own, plus: false).Select(f => $"{dpi} dots per inch: {f}"));
+            }
+
+            scale = own;
+            ui.Run(() => SetupTests.ScaleChanged((Form)Control.FromHandle(indicator.Handle)!, own));
+            ui.Run(() => { });
+            h.Expect(faults.Count == 0, "at its display's scale, a quarter and a half again and twice it: 16 pixels at the side and 7 above and below, each line that does not wrap 18 from the next, the room's line in Segoe UI Semibold and the rest in Segoe UI at the Mac's 13 pixels, every line's ink centred in it, and the size control 26 pixels square, 8 in from the right and 5 down, borderless, its minus in the words' colour on the school's accent" + (faults.Count == 0 ? "" : ": " + string.Join("; ", faults.Take(4))));
+
+            // At Windows' larger text sizes, everything grown with the words, the size control too.
+            foreach (int text in new[] { 150, 225 })
+            {
+                using var sized = new WindowsIndicator(ui, new IndicatorSettings(() => false, () => text), () => area, _ => own);
+                sized.Show(content);
+                faults.AddRange(DesignFaults(sized.Drawing(), sized.Picture(), own, own, plus: false, text).Select(f => $"{text}% text: {f}"));
+            }
+
+            h.Expect(faults.Count == 0, "and at 150% and 225% text, the words, their lines and the size control grown with them" + (faults.Count == 0 ? "" : ": " + string.Join("; ", faults.Take(3))));
+
+            indicator.PressSize();
+            BannerDrawing small = indicator.Drawing();
+            h.Expect(small.Plus && DesignFaults(small, indicator.Picture(), own, own, plus: true).Count == 0, "made smaller, its one line centred and its control a plus, drawn as the Mac's");
+            indicator.PressSize();
+
+            BannerDrawing drawn = indicator.Drawing();
+            Rectangle window = ui.Run(() => Control.FromHandle(indicator.Handle)!.Bounds);
+            h.Expect((drawn.ClassStyle & 0x00020000) != 0, "with Windows' drop shadow, so the bar is not lost over whatever the student has open");
+            h.Expect(window.Top == area.Top + Px(16, own) && Math.Abs(window.Left - (area.Left + ((area.Width - window.Width) / 2))) <= 1, $"opened at the top centre of the display, 16 pixels down ({window})");
+
+            // A message saying the window is at a scale Windows does not report: another program's, ignored.
+            float points = drawn.Lines[0].Points;
+            ui.Run(() => SetupTests.ScaleChanged((Form)Control.FromHandle(indicator.Handle)!, 40));
+            ui.Run(() => { });
+            BannerDrawing faked = indicator.Drawing();
+            h.Expect(Math.Abs(faked.Lines[0].Points - points) < 0.01f && faked.Unseen is null && indicator.IsShowing, $"told by a message it is at 40 dots per inch while Windows says {own}, its words keep their size ({faked.Lines[0].Points} points) and it is still seen");
+        }
+
+        // The school's logo, at the left of the words, 16 pixels in, the words 12 beyond it.
+        var branded = content with { HasLogo = true, Logo = Png(64, 32) };
+        using (var logo = new WindowsIndicator(ui, new IndicatorSettings(() => false, () => 100), () => area))
+        {
+            logo.Show(branded);
+            BannerDrawing drawn = logo.Drawing();
+            int dpi = drawn.Dpi;
+            h.Expect(drawn.Logo.Left == Px(16, dpi) && drawn.Logo.Height == Px(32, dpi) && drawn.Words.Left == drawn.Logo.Right + Px(12, dpi) && drawn.Logo.Top >= 0 && drawn.Logo.Bottom <= drawn.Client.Height, $"the school's logo at the left, 16 pixels in, and the words 12 pixels beyond it ({drawn.Logo}, words {drawn.Words})");
+        }
+
+        // A school name of 120 characters, the most the server accepts, on a narrow display: the sentence wraps and is whole.
+        string school = string.Join(" ", Enumerable.Repeat("Riverside Community", 8))[..120];
+        var named = new IndicatorContent(school, "#1a4d8f", "#ffffff", false, null, null, null);
+        using (var narrow = new WindowsIndicator(ui, new IndicatorSettings(() => false, () => 100), () => new Rectangle(0, 0, 600, 500)))
+        {
+            narrow.Show(named);
+            BannerDrawing drawn = narrow.Drawing();
+            BannerLineDrawn? sentence = drawn.Lines.FirstOrDefault(l => l.Text.EndsWith("is supervising this computer", StringComparison.Ordinal));
+            h.Expect(sentence is not null && sentence.Text == named.Lines.Single(l => l.StartsWith(school, StringComparison.Ordinal)) && sentence.Bounds.Height > Px(18, drawn.Dpi) && drawn.Client.Width <= 600 && drawn.Lines.All(l => new Rectangle(Point.Empty, drawn.Client).Contains(l.Bounds)), $"a 120-character school name wraps on a narrow display and the sentence is whole, never cut ({sentence?.Bounds} in {drawn.Client})");
+        }
+
+        // Every field at its protocol bound at Windows' largest text size on a short display: smaller, then smaller text, never a line cut
+        // away; and on a display too small for any of it, capture refused.
+        var vast = new IndicatorContent(new string('S', 120), "#1a4d8f", "#ffffff", false, null, string.Join(" ", Enumerable.Repeat("Room", 40)), string.Join(" ", Enumerable.Repeat("Watcher", 37)), LiveVideo: true);
+        using (var shortDisplay = new WindowsIndicator(ui, new IndicatorSettings(() => false, () => 225), () => new Rectangle(0, 0, 911, 300)))
+        {
+            shortDisplay.Show(vast);
+            BannerDrawing drawn = shortDisplay.Drawing();
+            var client = new Rectangle(Point.Empty, drawn.Client);
+            h.Expect(drawn.Size == IndicatorSize.Compact && drawn.Unseen is null && drawn.Client.Height <= 150 && drawn.Lines.All(l => client.Contains(l.Bounds)) && shortDisplay.IsShowing, $"every field at its bound at 225% text on a display 300 pixels high: drawn smaller rather than over half the display, every line whole inside it, and still seen ({drawn.Size}, {drawn.Client})");
+        }
+
+        using (var shorter = new WindowsIndicator(ui, new IndicatorSettings(() => false, () => 225), () => new Rectangle(0, 0, 911, 200)))
+        {
+            shorter.Show(vast);
+            BannerDrawing drawn = shorter.Drawing();
+            var client = new Rectangle(Point.Empty, drawn.Client);
+            h.Expect(drawn.Size == IndicatorSize.Compact && drawn.Lines.All(l => l.Points < 9.75f * 2.25f - 0.05f) && drawn.Unseen is null && drawn.Lines.All(l => client.Contains(l.Bounds)), $"and on one 200 pixels high, where not even the smaller banner fits at 225%, its words in a smaller text until it does, every line whole ({string.Join(", ", drawn.Lines.Select(l => l.Points))} points)");
+        }
+
+        using (var tiny = new WindowsIndicator(ui, new IndicatorSettings(() => false, () => 100), () => new Rectangle(0, 0, 150, 60)))
+        {
+            bool refused = false;
+            try
+            {
+                tiny.Show(vast);
+            }
+            catch (IndicatorException)
+            {
+                refused = true;
+            }
+
+            h.Expect(refused && !tiny.IsShowing && tiny.Drawing().Unseen == "its words do not fit the display's work area at any size", $"on a work area too small for its words at any size, it says so and capture is refused, rather than a line cut away ({tiny.Drawing().Unseen})");
+        }
+
+        // Made in a session at another scale from its display's, as when a person signs in at 150% and the display is at 100%: the faces
+        // scaled once, and each line's words fit the line drawn, before and after its words change.
+        foreach (int session in new[] { 144, 64 })
+        {
+            string fault = SetupTests.AtDpi(session, () =>
+            {
+                using var other = new WindowsIndicator(ui, new IndicatorSettings(() => false, () => 100));
+                other.Show(content);
+                string first = SessionFault(other.Drawing(), session);
+                other.Show(content with { Watchers = "Ms Dube and Mr Naidoo are watching" });
+                return first + SessionFault(other.Drawing(), session);
+            });
+            h.Expect(fault.Length == 0, $"made in a session at {session} dots per inch on its display's own scale: each face scaled once, to the display, and each line's words fit the line drawn, before and after its words change{fault}");
+        }
+
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
+    }
+
+    // What differs from the Mac's banner in what was drawn, at a scale: the measures exact, the faces, and in the picture each line's ink
+    // centred in it and the control's ink a bar or a cross clear of its edges, in the words' colour, on the fill.
+    private static List<string> DesignFaults(BannerDrawing drawn, Bitmap picture, int dpi, int own, bool plus, int text = 100)
+    {
+        var faults = new List<string>();
+        using (picture)
+        {
+            float points = 9.75f * text / 100 * dpi / own;
+            using var face = new Font("Segoe UI", points);
+            int line = Math.Max(Px(18 * text / 100, dpi), TextRenderer.MeasureText("Ag", face, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Height);
+            if (drawn.Words.Left != Px(16, dpi) || drawn.Words.Top != Px(7, dpi) || drawn.Lines.Any(l => l.Bounds.Height != line))
+            {
+                faults.Add($"the words at {drawn.Words} with lines {string.Join(", ", drawn.Lines.Select(l => l.Bounds.Height))}, where 16 and 7 in and lines {line} apart were wanted");
+            }
+
+            int side = Px(26 * text / 100, dpi);
+            if (drawn.Client.Height != Math.Max((2 * Px(7, dpi)) + drawn.Lines.Sum(l => l.Bounds.Height), side + Px(10, dpi)) || drawn.Control != new Rectangle(drawn.Client.Width - side - Px(8, dpi), Px(5, dpi), side, side) || drawn.Control.IntersectsWith(drawn.Words))
+            {
+                faults.Add($"the control at {drawn.Control} in {drawn.Client}");
+            }
+
+            bool roomFirst = drawn.Lines.Count > 1;
+            if (drawn.Lines.Select((l, i) => (l, i)).Any(x => Math.Abs(x.l.Points - points) > 0.05f || (x.i == 0 && roomFirst ? !(x.l.Face == "Segoe UI Semibold" || x.l.Bold) : x.l.Face != "Segoe UI" || x.l.Bold)))
+            {
+                faults.Add($"the faces {string.Join(", ", drawn.Lines.Select(l => $"{l.Face} {l.Points}"))}");
+            }
+
+            foreach (BannerLineDrawn l in drawn.Lines)
+            {
+                Rectangle? ink = Ink(picture, l.Bounds, drawn.Fill);
+                if (ink is not { } i || Math.Abs((i.Left + i.Right) - (l.Bounds.Left + l.Bounds.Right)) > Px(4, dpi))
+                {
+                    faults.Add($"{l.Text}'s ink at {ink} is not centred in {l.Bounds}");
+                }
+            }
+
+            Rectangle? mark = Ink(picture, drawn.Control, drawn.Fill);
+            int length = Math.Max(4, drawn.Control.Width * 2 / 5), thick = Math.Max(2, drawn.Control.Width / 13);
+            bool shaped = mark is { } m && m.Left > drawn.Control.Left && m.Right < drawn.Control.Right && m.Top > drawn.Control.Top && m.Bottom < drawn.Control.Bottom
+                && Math.Abs(m.Width - length) <= 1 && Math.Abs(m.Height - (plus ? length : thick)) <= 1;
+            if (!shaped || drawn.ControlBack != drawn.Fill || picture.GetPixel(drawn.Control.Left + 1, drawn.Control.Top + 1).ToArgb() != drawn.Fill.ToArgb() || drawn.Plus != plus)
+            {
+                faults.Add($"the control's ink at {mark} in {drawn.Control}, not a borderless {(plus ? "plus" : "minus")} {length} by {(plus ? length : thick)}");
+            }
+        }
+
+        return faults;
+    }
+
+    // Each face scaled once from the session's scale to the display's, and each line's words, measured in the face drawn, fitting it.
+    private static string SessionFault(BannerDrawing drawn, int session)
+    {
+        float wanted = 9.75f * drawn.Dpi / session;
+        string faults = "";
+        foreach (BannerLineDrawn l in drawn.Lines)
+        {
+            using var face = new Font(l.Face, l.Points, l.Bold ? FontStyle.Bold : FontStyle.Regular);
+            int needed = TextRenderer.MeasureText(l.Text, face, new Size(l.Bounds.Width, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.TextBoxControl).Height;
+            if (Math.Abs(l.Points - wanted) > 0.05f || needed > l.Bounds.Height)
+            {
+                faults += $"; {l.Text} at {l.Points} points where {wanted} were wanted, needing {needed} of {l.Bounds.Height}";
+            }
+        }
+
+        return faults;
+    }
+
+    // The smallest rectangle holding every pixel in box that is not the fill, or nothing.
+    private static Rectangle? Ink(Bitmap picture, Rectangle box, Color fill)
+    {
+        int left = int.MaxValue, top = int.MaxValue, right = -1, bottom = -1;
+        for (int y = Math.Max(0, box.Top); y < Math.Min(picture.Height, box.Bottom); y++)
+        {
+            for (int x = Math.Max(0, box.Left); x < Math.Min(picture.Width, box.Right); x++)
+            {
+                Color c = picture.GetPixel(x, y);
+                if (Math.Abs(c.R - fill.R) + Math.Abs(c.G - fill.G) + Math.Abs(c.B - fill.B) > 60)
+                {
+                    (left, top, right, bottom) = (Math.Min(left, x), Math.Min(top, y), Math.Max(right, x), Math.Max(bottom, y));
+                }
+            }
+        }
+
+        return right < 0 ? null : Rectangle.FromLTRB(left, top, right + 1, bottom + 1);
+    }
+
+    private static int Px(int logical, int dpi) => (int)Math.Round(logical * dpi / 96.0, MidpointRounding.AwayFromZero);
+
+    private static byte[] Png(int width, int height)
+    {
+        using var picture = new Bitmap(width, height);
+        using (Graphics g = Graphics.FromImage(picture))
+        {
+            g.Clear(Color.Orange);
+        }
+
+        using var stream = new MemoryStream();
+        picture.Save(stream, System.Drawing.Imaging.ImageFormat.Png);
+        return stream.ToArray();
     }
 
     private static void Layout(Harness h)

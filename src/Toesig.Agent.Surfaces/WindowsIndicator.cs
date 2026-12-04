@@ -2,6 +2,7 @@ using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Toesig.Agent.Core.Surfaces;
+using Toesig.Agent.Core.Theme;
 
 namespace Toesig.Agent.Surfaces;
 
@@ -29,6 +30,20 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
     {
         _settings = settings;
     }
+
+    /// <summary>
+    /// The banner with Windows' settings, the display's working area and, if they give one, what Windows says a window's scale is,
+    /// for the tests.
+    /// </summary>
+    internal WindowsIndicator(InterfaceThread ui, IndicatorSettings settings, Func<Rectangle> workingArea, Func<IntPtr, int>? scaleOf = null)
+        : this(ui, settings)
+    {
+        _workingArea = workingArea;
+        _scaleOf = scaleOf;
+    }
+
+    private readonly Func<Rectangle>? _workingArea;
+    private readonly Func<IntPtr, int>? _scaleOf;
     private IndicatorForm? _form;
 
     public bool IsShowing
@@ -51,6 +66,19 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
 
     /// <summary>The window's handle, for the tests that ask Windows about it directly.</summary>
     internal IntPtr Handle => _ui.Run(() => _form?.Handle ?? IntPtr.Zero);
+
+    /// <summary>What the banner drew, for the tests: each line's words, place in the banner, face, size and alignment; where the logo,
+    /// the words and the size control are; the control's colours and border; the banner's size and its window's class style.</summary>
+    internal BannerDrawing Drawing() => _ui.Run(() => _form?.Drawing() ?? new BannerDrawing([], Rectangle.Empty, Rectangle.Empty, Rectangle.Empty, Color.Empty, Color.Empty, false, Size.Empty, Color.Empty, 0, 0, IndicatorSize.Full, "no banner"));
+
+    /// <summary>The banner as Windows would put it on the screen, for the tests' look at what is really drawn.</summary>
+    internal Bitmap Picture() => _ui.Run(() =>
+    {
+        Form form = _form ?? throw new InvalidOperationException("no banner");
+        var picture = new Bitmap(form.Width, form.Height);
+        form.DrawToBitmap(picture, new Rectangle(Point.Empty, form.Size));
+        return picture;
+    });
 
     /// <summary>The colours the bar would be drawn in for <paramref name="content"/>, for the tests that measure them.</summary>
     internal static (Color Back, Color Fore) IndicatorFormPalette(IndicatorContent content, bool highContrast) => IndicatorForm.Palette(content, highContrast);
@@ -84,7 +112,7 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
         {
             unseen = _ui.Run(() =>
             {
-                _form ??= new IndicatorForm(_settings);
+                _form ??= new IndicatorForm(_settings, _workingArea, _scaleOf);
                 _form.Present(content);
                 return _form.Unseen();
             });
@@ -146,16 +174,34 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
 
     private sealed class IndicatorForm : Form
     {
-        private const int MaximumLines = 5;
-        private const int MaximumCharacters = 120;
-        private const int Inset = 8;
-        private const int Gap = 12;
-        private readonly FlowLayoutPanel _lines = new() { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
+        // The Mac's measures (IndicatorSurface.swift), in logical pixels: 13-pixel words 18 apart, 16 at each side and 7 above and below,
+        // the size control 8 in from the right and 5 down in a gutter of its own, 16 down from the display's top; and, ours alone, the
+        // logo 12 from the words.
+        private const float Words = 9.75f;
+        private const int LineHeight = 18;
+        private const int Side = 16;
+        private const int Above = 7;
+        private const int ControlRight = 8;
+        private const int ControlTop = 5;
+        private const int LogoGap = 12;
+        private const int EdgeInset = 16;
+
+        // The most of one line drawn: more than any field the protocol bounds the banner's words to (the watchers, 300), so no line the
+        // protocol bounds is cut. The banner itself is never more than half the display's work area high (Apply): where its words would
+        // be, it is drawn smaller, then in smaller text, and where not even that fits, capture is refused rather than a line cut away.
+        private const int MaximumCharacters = 300;
+        private readonly Panel _lines = new();
         private readonly System.Windows.Forms.Timer _watchdog = new() { Interval = 1000 };
         private readonly IndicatorSettings _settings;
-        private Font _bold = new("Segoe UI", 11f, FontStyle.Bold);
-        private Font _regular = new("Segoe UI", 9.5f, FontStyle.Regular);
-        private int _textScale = 100;
+        private readonly Func<Rectangle>? _workingArea;
+        private readonly Func<IntPtr, int> _scaleOf;
+        private readonly int _systemDpi;
+        private bool _fits = true;
+        private IndicatorSize _drawn = IndicatorSize.Full;
+        private Font _strong;
+        private Font _regular;
+        private int _textScale;
+        private int _scaledFor;
         private readonly PictureBox _logo = new() { SizeMode = PictureBoxSizeMode.Zoom, Visible = false, AccessibleRole = AccessibleRole.Graphic };
         private byte[]? _logoBytes;
         private bool _moving;
@@ -175,23 +221,31 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
         /// <summary>What the bar is, as a screen reader describes it.</summary>
         internal const string Description = "Toesig's indicator, shown while this computer is supervised.";
 
-        public IndicatorForm(IndicatorSettings settings)
+        public IndicatorForm(IndicatorSettings settings, Func<Rectangle>? workingArea, Func<IntPtr, int>? scaleOf)
         {
             _settings = settings;
+            _workingArea = workingArea;
+            _scaleOf = scaleOf ?? (window => (int)NativeMethods.GetDpiForWindow(window));
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             TopMost = true;
             StartPosition = FormStartPosition.Manual;
             ControlBox = false;
-            AutoSize = true;
-            AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            AutoScaleMode = AutoScaleMode.Dpi;
+
+            // Laid out by hand at its display's scale, as setup's window and the chat panel are (ADR-0086, ADR-0087): Windows Forms' own
+            // scaling scaled the empty window and never the size set after. The faces are Windows' own, as the Mac's banner carries its
+            // system's: the one panel that may not fail registers no font on its way to the screen.
+            AutoScaleMode = AutoScaleMode.None;
+            _systemDpi = DeviceDpi;
+            (_strong, _regular) = Faces(100, 1f);
+            _textScale = 100;
+            _scaledFor = DeviceDpi;
             AccessibleRole = AccessibleRole.Alert;
             Text = "Toesig";
             Controls.Add(_logo);
             Controls.Add(_lines);
             Controls.Add(_sizeControl);
-            _sizeControl.FlatAppearance.BorderSize = 1;
+            _sizeControl.RealDpi = Dpi;
             _sizeControl.Click += (_, _) =>
             {
                 // Any press: the mouse's, and Narrator's, Voice Access's, a switch's or the on-screen keyboard's through accessibility, so
@@ -217,6 +271,21 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
 
         /// <summary>The size control's name, size and whether it is a tab stop, for the tests.</summary>
         public (string Name, Size Size, bool TabStop) SizeControl() => (_sizeControl.AccessibleName ?? "", _sizeControl.Size, _sizeControl.TabStop);
+
+        public BannerDrawing Drawing() => new(
+            [.. _lines.Controls.OfType<BannerLine>().Select(l => new BannerLineDrawn(l.Text, new Rectangle(_lines.Left + l.Left, _lines.Top + l.Top, l.Width, l.Height), l.Font.Name, l.Font.Bold, l.Font.SizeInPoints))],
+            _lines.Bounds,
+            _logo.Visible ? _logo.Bounds : Rectangle.Empty,
+            _sizeControl.Bounds,
+            _sizeControl.BackColor,
+            _sizeControl.ForeColor,
+            _sizeControl.Plus,
+            ClientSize,
+            BackColor,
+            IsHandleCreated ? (int)NativeMethods.GetClassLongPtrW(Handle, NativeMethods.ClassStyleIndex) : 0,
+            Dpi(),
+            _drawn,
+            Unseen());
 
         /// <summary>The student pressed the size control: the same banner at the other size, from where it is; it closes nothing.</summary>
         public void ToggleSize()
@@ -325,7 +394,7 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
 
         // The primary display's work area: the only place the banner may be, so a student cannot drag it to a display they never look at
         // (a dummy plug, a projector turned away) while every other check still passes.
-        private static Rectangle PrimaryArea() => Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1024, 768);
+        private Rectangle PrimaryArea() => _workingArea?.Invoke() ?? Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1024, 768);
 
         public bool Meant { get; private set; }
 
@@ -340,8 +409,39 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
                 // A tool window that never takes activation and stays above others: it does not steal the keyboard or sit in Alt+Tab.
                 CreateParams parameters = base.CreateParams;
                 parameters.ExStyle |= (int)(NativeMethods.ToolWindow | NativeMethods.NoActivate | NativeMethods.Topmost);
+
+                // Windows' drop shadow, as the Mac keeps its own: the bar floats over whatever the student has open, and nothing may make
+                // it easier to miss.
+                parameters.ClassStyle |= NativeMethods.DropShadow;
                 return parameters;
             }
+        }
+
+        // Made at a scale other than its display's: laid out again once Windows has made the window and everything in it, since Windows
+        // Forms rescales each part's face as it makes that part (setup's window and the chat panel, ADR-0086).
+        protected override void OnCreateControl()
+        {
+            base.OnCreateControl();
+            if (Dpi() != _scaledFor)
+            {
+                Relayout();
+            }
+        }
+
+        // The window's scale as Windows reports it, never as a message says it is, within what any display has.
+        internal int Dpi() => Math.Clamp(IsHandleCreated ? _scaleOf(Handle) : DeviceDpi, 48, 480);
+
+        // Logical pixels at the window's scale, rounded as Windows Forms rounds them.
+        private int Px(int logical) => (int)Math.Round(logical * Dpi() / 96.0, MidpointRounding.AwayFromZero);
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+
+            // Windows 11's small round corners, its nearest to the design system's 3 pixels; Windows 10 refuses the attribute and draws
+            // them square, which is no fault.
+            int round = NativeMethods.RoundSmall;
+            _ = NativeMethods.DwmSetWindowAttribute(Handle, NativeMethods.CornerPreference, ref round, sizeof(int));
         }
 
         public void Present(IndicatorContent content)
@@ -427,10 +527,34 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
                 NativeMethods.DeleteObject(region);
             }
 
+            if (!_fits)
+            {
+                return "its words do not fit the display's work area at any size";
+            }
+
             Rectangle bounds = Bounds;
             if (bounds.Width < 40 || bounds.Height < 16 || !PrimaryArea().Contains(bounds))
             {
                 return $"too small, or not wholly inside the main display's work area ({bounds} in {PrimaryArea()})";
+            }
+
+            // Every word the banner says drawn whole inside it, at a size a person can read, in a colour that can be told from its fill: a
+            // banner whose words fit the display at no size, or that something has made too small or the colour of its ground, tells the
+            // student nothing whatever its window does.
+            var inside = new Rectangle(Point.Empty, ClientSize);
+            if (!inside.Contains(_lines.Bounds) || _lines.Controls.Cast<Control>().Any(line => !new Rectangle(Point.Empty, _lines.Size).Contains(line.Bounds)))
+            {
+                return "its words are not wholly inside it";
+            }
+
+            if (TextRenderer.MeasureText("Ag", _regular, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Height < Px(10))
+            {
+                return "its words are too small to read";
+            }
+
+            if (ThemeBranding.Contrast(Hex(BackColor), Hex(ForeColor)) is not >= 3)
+            {
+                return "its words cannot be told from its fill";
             }
 
             if (NativeMethods.SHQueryUserNotificationState(out int state) == 0 && state == 3)
@@ -492,6 +616,10 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
                     style.New = (int)((style.New | NativeMethods.ToolWindow | NativeMethods.NoActivate | NativeMethods.Topmost) & ~(NativeMethods.Layered | NativeMethods.Transparent));
                     Marshal.StructureToPtr(style, m.LParam, false);
                     break;
+                case NativeMethods.DpiChanged when (m.WParam.ToInt64() & 0xFFFF) != Dpi():
+                    // A scale message that is not the window's scale, as Windows reports it: another program's, sent to make the words too
+                    // small to read or large enough to cover the screen. Ignored, so the words keep the window's real scale.
+                    return;
                 case NativeMethods.DisplayChange or NativeMethods.SettingChange or NativeMethods.DpiChanged when Meant:
                     // Windows' own resizing for a new scale is let through, then the bar is laid out and placed again for the new screen.
                     _moving = true;
@@ -534,7 +662,7 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
             base.Dispose(disposing);
             if (disposing)
             {
-                _bold.Dispose();
+                _strong.Dispose();
                 _regular.Dispose();
             }
         }
@@ -671,14 +799,100 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
         private void Apply(IndicatorContent content)
         {
             (Color accent, Color foreground) = Palette(content, _settings.HighContrast());
-            Scale(_settings.TextScale());
+            Rectangle area = PrimaryArea();
 
-            Rectangle area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1024, 768);
-            // The school's logo, which is not on the macOS indicator: at most 32 by 96 logical pixels beside the lines, decoded once for
-            // each logo and kept at the size drawn; one that will not decode is left out, never a fault.
-            int logoHeight = LogicalToDeviceUnits(32), logoWidest = LogicalToDeviceUnits(96);
+            // The banner at the student's size and Windows' text size; where its whole will not fit half the display's work area, the
+            // smaller banner, then smaller text, down to Windows' own size; and where not even that fits, it says so, and capture is refused
+            // (Unseen): a line is never cut away and the banner never covers the screen.
+            IndicatorSize size = _size;
+            int percent = Math.Clamp(_settings.TextScale(), 100, 225);
+            Planned plan;
+            while (true)
+            {
+                Scale(percent);
+                plan = Plan(content, size, area);
+                if (plan.Fits)
+                {
+                    break;
+                }
+
+                if (size == IndicatorSize.Full)
+                {
+                    size = IndicatorSize.Compact;
+                }
+                else if (percent > 100)
+                {
+                    percent = Math.Max(100, percent - 25);
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            _fits = plan.Fits;
+            _drawn = size;
+            BackColor = accent;
+            ForeColor = foreground;
+            _lines.SuspendLayout();
+            DisposeLabels();
+            int top = 0;
+            for (int i = 0; i < plan.Lines.Count; i++)
+            {
+                // The face set once the line is Windows', since Windows Forms rescales a line's face as it makes the line at a display's
+                // scale other than the computer's, which the face already carries.
+                var label = new BannerLine { ForeColor = foreground, BackColor = accent, RealDpi = Dpi };
+                _lines.Controls.Add(label);
+                label.Font = plan.Lines[i].Font;
+                label.Text = plan.Lines[i].Text;
+                label.Bounds = new Rectangle(0, top, plan.WordsWide, plan.Heights[i]);
+                Hook(label);
+                top += plan.Heights[i];
+            }
+
+            _lines.BackColor = accent;
+            _lines.Bounds = new Rectangle(plan.LogoArea + plan.Side, plan.Above, plan.WordsWide, plan.Heights.Sum());
+            _lines.ResumeLayout();
+
+            if (_logo.Image is { } image)
+            {
+                _logo.Bounds = new Rectangle(plan.Side, (plan.Height - image.Height) / 2, image.Width, image.Height);
+                _logo.AccessibleName = $"{content.DisplayName} logo";
+                _logo.BackColor = accent;
+                _logo.Visible = true;
+            }
+            else
+            {
+                _logo.Visible = false;
+            }
+
+            // The one control a student has: smaller, or larger again. A borderless minus or plus in the words' own colour, as the Mac's,
+            // 26 logical pixels square at the top right, grown with Windows' text size, named for which way it goes.
+            _sizeControl.Plus = size != IndicatorSize.Full;
+            _sizeControl.Text = "";
+            _sizeControl.AccessibleName = IndicatorLayout.ControlLabel(size);
+            _sizeControl.BackColor = accent;
+            _sizeControl.ForeColor = foreground;
+            _sizeControl.Bounds = new Rectangle(plan.Width - plan.ControlSide - Px(ControlRight), Px(ControlTop), plan.ControlSide, plan.ControlSide);
+
+            Size = new Size(plan.Width, plan.Height);
+            // What Narrator reads: the bar's own words as its name, and what the bar is as its description (W35-S6-AC5).
+            AccessibleName = Message(content, size);
+            AccessibleDescription = Description;
+        }
+
+        // One way of laying the banner out, at a size and the faces as they are now, and whether it fits half the display's work area.
+        private sealed record Planned(
+            List<(string Text, Font Font)> Lines, List<int> Heights, int WordsWide, int LogoArea, int Side, int Above, int ControlSide, int Width, int Height, bool Fits);
+
+        private Planned Plan(IndicatorContent content, IndicatorSize size, Rectangle area)
+        {
+            // The school's logo, which is not on the macOS indicator (ADR-0002 asks it of the native agents, ADR-0087 keeps it): at most 32
+            // by 96 logical pixels at the left of the words, decoded once for each logo and kept at the size drawn; one that will not
+            // decode is left out, never a fault.
+            int logoHeight = Px(32), logoWidest = Px(96);
             bool same = content.Logo is null ? _logoBytes is null : _logoBytes is not null && content.Logo.AsSpan().SequenceEqual(_logoBytes);
-            if (!same)
+            if (!same || _logo.Image is { } stale && stale.Height != logoHeight)
             {
                 // A logo that will not decode is remembered as such too, so it is not decoded again at every repair.
                 Image? previous = _logo.Image;
@@ -687,73 +901,36 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
                 _logoBytes = content.Logo;
             }
 
-            int left = Gap;
-            if (_logo.Image is { } image)
-            {
-                _logo.Bounds = new Rectangle(Gap, Gap / 2, image.Width, image.Height);
-                _logo.AccessibleName = $"{content.DisplayName} logo";
-                _logo.Visible = true;
-                left += image.Width + Gap;
-            }
-            else
-            {
-                _logo.Visible = false;
-            }
+            int logoArea = _logo.Image is { } logo ? logo.Width + Px(LogoGap) : 0;
 
-            int side = Math.Max(LogicalToDeviceUnits(IndicatorLayout.ControlSide), _bold.Height + LogicalToDeviceUnits(6));
-            int widest = Math.Max(200, area.Width - (4 * Gap) - (2 * Inset) - (left - Gap) - side - (Gap / 2));
-            BackColor = accent;
-            ForeColor = foreground;
-            _lines.SuspendLayout();
-            DisposeLabels();
-            bool roomFirst = !string.IsNullOrWhiteSpace(content.RoomName);
-            int index = 0;
-            foreach (string line in Drawn(content, _size))
-            {
-                Font font = index == 0 && roomFirst ? _bold : _regular;
-                var label = new Label
-                {
-                    Text = line,
-                    AutoSize = true,
-                    MaximumSize = new Size(widest, font.Height * 2),
-                    ForeColor = foreground,
-                    BackColor = accent,
-                    Font = font,
-                    Margin = new Padding(0, 2, 0, 2),
-                    UseMnemonic = false,
-                };
-                Hook(label);
-                _lines.Controls.Add(label);
-                index++;
-            }
-
-            _lines.Location = new Point(left, Gap / 2);
-            _lines.ResumeLayout();
-
-            // The one control a student has: smaller, or larger again. At least 24 logical pixels, named for which way it goes, drawn in
-            // the bar's own colours the other way round, so it is as readable as the text.
-            _sizeControl.Text = _size == IndicatorSize.Full ? "-" : "+";
-            _sizeControl.AccessibleName = IndicatorLayout.ControlLabel(_size);
-            _sizeControl.Font = _bold;
-            _sizeControl.BackColor = foreground;
-            _sizeControl.ForeColor = accent;
-            _sizeControl.FlatAppearance.BorderColor = accent;
-            _sizeControl.Bounds = new Rectangle(_lines.Right + (Gap / 2), Gap / 2, side, side);
-            Padding = new Padding(0, 0, Gap, Gap / 2);
-            // Never wider or taller than the display's work area allows, however the lines lay out: a bar that does not fit is a bar
-            // the student cannot wholly see, and capture would be refused for it.
-            MaximumSize = new Size(Math.Max(200, area.Width - (2 * Inset)), Math.Max(60, area.Height / 2));
-            // What Narrator reads: the bar's own words as its name, and what the bar is as its description (W35-S6-AC5).
-            AccessibleName = Message(content, _size);
-            AccessibleDescription = Description;
+            // As the Mac lays it out: the words as wide as the widest line, up to what the display allows less the sides, the gutter for
+            // the size control and the logo; a line wider than that wraps at it and the banner grows down by it.
+            int side = Px(Side), above = Px(Above), controlSide = Px(IndicatorLayout.ControlSide * _textScale / 100);
+            int gutter = controlSide + Px(ControlRight);
+            // One line's height measured as one line: measured wrapping at no width, "Ag" broke into two and every line stood twice apart.
+            int line = Math.Max(Px(LineHeight * _textScale / 100), TextRenderer.MeasureText("Ag", _regular, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Height);
+            int widestAllowed = Math.Max(Px(200), area.Width - (2 * Px(EdgeInset)));
+            int available = Math.Max(Px(120), widestAllowed - (2 * side) - gutter - logoArea);
+            bool roomFirst = !string.IsNullOrWhiteSpace(content.RoomName) && size == IndicatorSize.Full;
+            List<(string Text, Font Font)> lines = [.. Drawn(content, size).Select((text, index) => (text, index == 0 && roomFirst ? _strong : _regular))];
+            int natural = lines.Count == 0 ? 0 : lines.Max(l => TextRenderer.MeasureText(l.Text, l.Font, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width);
+            int wordsWide = Math.Min(natural, available);
+            List<int> heights = [.. lines.Select(l => Math.Max(line, BannerLine.HeightFor(l.Text, l.Font, wordsWide)))];
+            int height = Math.Max(Math.Max((2 * above) + heights.Sum(), controlSide + Px(10)), logoArea > 0 ? logoHeight + (2 * above) : 0);
+            int width = logoArea + wordsWide + (2 * side) + gutter;
+            bool fits = width <= area.Width - (2 * Px(EdgeInset)) && height <= area.Height / 2;
+            return new Planned(lines, heights, wordsWide, logoArea, side, above, controlSide, width, height, fits);
         }
 
         public (Color Back, Color Fore)[] DrawnColours() =>
-            [.. _lines.Controls.Cast<Control>().Select(line => (line.BackColor, line.ForeColor)), (BackColor, ForeColor)];
+            [.. _lines.Controls.Cast<Control>().Select(line => (line.BackColor, line.ForeColor)), (BackColor, ForeColor), (_sizeControl.BackColor, _sizeControl.ForeColor)];
 
-        /// <summary>The lines as the bar draws them at a size: at most five, each cut to 120 characters with an ellipsis.</summary>
+        /// <summary>
+        /// The lines as the bar draws them at a size: every one, each whole, a line wider than the bar wrapping (W30-S8-AC1); only a line of
+        /// more than 300 characters, more than the protocol lets any of the banner's words be, is cut, with an ellipsis.
+        /// </summary>
         internal static IReadOnlyList<string> Drawn(IndicatorContent content, IndicatorSize size = IndicatorSize.Full) =>
-            [.. IndicatorLayout.Lines(content, size).Take(MaximumLines).Select(line => line.Length > MaximumCharacters ? string.Concat(line.AsSpan(0, MaximumCharacters - 1), "\u2026") : line)];
+            [.. IndicatorLayout.Lines(content, size).Select(line => line.Length > MaximumCharacters ? string.Concat(line.AsSpan(0, MaximumCharacters - 1), "\u2026") : line)];
 
         /// <summary>
         /// What the bar says, read as its name and announced: exactly the lines it draws, one sentence after another, so a student using
@@ -762,22 +939,39 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
         internal static string Message(IndicatorContent content, IndicatorSize size = IndicatorSize.Full) =>
             string.Join(" ", Drawn(content, size).Select(line => line.Length > 0 && ".?!:;\u2026".Contains(line[^1], StringComparison.Ordinal) ? line : line + "."));
 
-        // The fonts at the size the student chose for text in Windows' settings, from 100% to 225%.
+        // The faces at the size the student chose for text in Windows' settings, from 100% to 225%, and at the display's scale over the
+        // computer's own, which Windows Forms' text drawing counts points in.
         private void Scale(int percent)
         {
             percent = Math.Clamp(percent, 100, 225);
-            if (percent == _textScale)
+            if (percent == _textScale && Dpi() == _scaledFor)
             {
                 return;
             }
 
-            Font bold = _bold, regular = _regular;
-            _bold = new Font("Segoe UI", 11f * percent / 100, FontStyle.Bold);
-            _regular = new Font("Segoe UI", 9.5f * percent / 100, FontStyle.Regular);
+            Font strong = _strong, regular = _regular;
+            (_strong, _regular) = Faces(percent, Scaling.FontFactor(Dpi(), _systemDpi));
             _textScale = percent;
+            _scaledFor = Dpi();
             DisposeLabels();
-            bold.Dispose();
+            strong.Dispose();
             regular.Dispose();
+        }
+
+        // Segoe UI for the words and Segoe UI Semibold for the room's line, the Mac's medium and semibold in Windows' own faces; Segoe UI
+        // in bold where Semibold is not installed.
+        private static (Font Strong, Font Regular) Faces(int percent, float factor)
+        {
+            float size = Words * percent / 100f * factor;
+            var regular = new Font("Segoe UI", size, FontStyle.Regular);
+            var strong = new Font("Segoe UI Semibold", size, FontStyle.Regular);
+            if (!string.Equals(strong.Name, "Segoe UI Semibold", StringComparison.Ordinal))
+            {
+                strong.Dispose();
+                strong = new Font("Segoe UI", size, FontStyle.Bold);
+            }
+
+            return (strong, regular);
         }
 
         public float[] DrawnFontSizes() => [.. _lines.Controls.Cast<Control>().Select(line => line.Font.SizeInPoints)];
@@ -795,6 +989,8 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
             _announced = message;
             AccessibilityNotifyClients(AccessibleEvents.SystemAlert, -1);
         }
+
+        private static string Hex(Color colour) => $"#{colour.R:x2}{colour.G:x2}{colour.B:x2}";
 
         private static Bitmap? Drawn(byte[]? logo, int height, int widest)
         {
@@ -848,15 +1044,103 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
                 return;
             }
 
-            Rectangle area = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1024, 768);
-            Location = new Point(area.Left + Math.Max(0, (area.Width - Width) / 2), area.Top + Inset);
+            Rectangle area = PrimaryArea();
+            Location = IndicatorLayout.Clamp(new Point(area.Left + Math.Max(0, (area.Width - Width) / 2), area.Top + Px(EdgeInset)), Size, area);
         }
     }
 
-    // The size control: never focused, so no keystroke the student types elsewhere reaches it.
+    // The size control: never focused, so no keystroke the student types elsewhere reaches it; a borderless minus or plus in its words'
+    // colour on the banner's own fill, as the Mac's.
     private sealed class SizeButton : Button
     {
         public SizeButton() => SetStyle(ControlStyles.Selectable, false);
+
+        /// <summary>Whether it shows a plus, the banner made smaller, rather than a minus.</summary>
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public bool Plus { get; set; }
+
+        /// <summary>The window's scale as Windows reports it, against which a scale message is checked.</summary>
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public Func<int>? RealDpi { get; set; }
+
+        // A child's scale message whose scale is not the window's, as Windows reports it: another program's, sent to have Windows Forms
+        // rescale this part's face. Refused, as the window refuses its own (WindowsIndicator.WndProc).
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x02E2 && RealDpi is { } real && (m.WParam.ToInt64() & 0xFFFF) != real())
+            {
+                return;
+            }
+
+            base.WndProc(ref m);
+        }
+
+        protected override void OnPaint(PaintEventArgs pevent)
+        {
+            ArgumentNullException.ThrowIfNull(pevent);
+            using (var ground = new SolidBrush(BackColor))
+            {
+                pevent.Graphics.FillRectangle(ground, ClientRectangle);
+            }
+
+            // Two fifths of the control wide and a thirteenth of it thick (2 pixels at 100%), centred.
+            int length = Math.Max(4, Width * 2 / 5), thick = Math.Max(2, Width / 13);
+            using var ink = new SolidBrush(ForeColor);
+            pevent.Graphics.FillRectangle(ink, (Width - length) / 2, (Height - thick) / 2, length, thick);
+            if (Plus)
+            {
+                pevent.Graphics.FillRectangle(ink, (Width - thick) / 2, (Height - length) / 2, thick, length);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A line of the banner, centred, drawn with the flags it was measured with, so a line measured to fit is drawn whole: a label's own
+    /// padding drew a line that fitted its measurement exactly one character short on the Mac (W26-S3-AC1).
+    /// </summary>
+    private sealed class BannerLine : Label
+    {
+        private const TextFormatFlags Flags = TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.TextBoxControl | TextFormatFlags.HorizontalCenter;
+
+        public BannerLine()
+        {
+            AutoSize = false;
+            UseMnemonic = false;
+            Margin = Padding.Empty;
+            Padding = Padding.Empty;
+            TextAlign = ContentAlignment.TopCenter;
+        }
+
+        /// <summary>The window's scale as Windows reports it, against which a scale message is checked.</summary>
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public Func<int>? RealDpi { get; set; }
+
+        // A child's scale message whose scale is not the window's, as Windows reports it: another program's, sent to have Windows Forms
+        // rescale this part's face. Refused, as the window refuses its own (WindowsIndicator.WndProc).
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x02E2 && RealDpi is { } real && (m.WParam.ToInt64() & 0xFFFF) != real())
+            {
+                return;
+            }
+
+            base.WndProc(ref m);
+        }
+
+        /// <summary>How tall <paramref name="text"/> is in <paramref name="font"/> wrapped at <paramref name="width"/>.</summary>
+        public static int HeightFor(string text, Font font, int width) =>
+            TextRenderer.MeasureText(text, font, new Size(Math.Max(1, width), int.MaxValue), Flags).Height;
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            ArgumentNullException.ThrowIfNull(e);
+            using (var ground = new SolidBrush(BackColor))
+            {
+                e.Graphics.FillRectangle(ground, ClientRectangle);
+            }
+
+            TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, ForeColor, BackColor, Flags);
+        }
     }
 
     private static class NativeMethods
@@ -879,6 +1163,21 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
         public static extern bool GetCurrentInputMessageSource(out InputSource source);
 
         public const int ExtendedStyle = -20;
+        public const int DropShadow = 0x00020000;
+        public const int CornerPreference = 33;
+        public const int RoundSmall = 3;
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+
+        public const int ClassStyleIndex = -26;
+
+        [DllImport("user32.dll")]
+        public static extern uint GetDpiForWindow(IntPtr window);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetClassLongPtrW(IntPtr window, int index);
+
         public const long Topmost = 0x8;
         public const long Transparent = 0x20;
         public const long ToolWindow = 0x80;
@@ -1037,3 +1336,22 @@ internal sealed record IndicatorSettings(Func<bool> HighContrast, Func<int> Text
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SystemParametersInfoW(uint action, uint param, ref int value, uint flags);
 }
+
+/// <summary>One line of the banner as drawn, for the tests.</summary>
+internal sealed record BannerLineDrawn(string Text, Rectangle Bounds, string Face, bool Bold, float Points);
+
+/// <summary>The banner as drawn, for the tests.</summary>
+internal sealed record BannerDrawing(
+    IReadOnlyList<BannerLineDrawn> Lines,
+    Rectangle Words,
+    Rectangle Logo,
+    Rectangle Control,
+    Color ControlBack,
+    Color ControlFore,
+    bool Plus,
+    Size Client,
+    Color Fill,
+    int ClassStyle,
+    int Dpi,
+    IndicatorSize Size,
+    string? Unseen);

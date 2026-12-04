@@ -12,7 +12,7 @@ namespace Toesig.Agent.Tests;
 /// <summary>
 /// @ac(W35-S6-AC5) The student-facing surfaces asserted for accessibility, as W13-S5-AC5 asserts the macOS agent's: on the real indicator
 /// window, read through Windows' own accessibility interface as Narrator reads it, never from a model of what it ought to expose. Its
-/// name is exactly the lines it draws, cut where they are cut, and every line is reachable as text; the logo is named for the school;
+/// name is exactly the lines it draws, whole (a line too long for the bar wraps), and every line is reachable as text; the logo is named for the school;
 /// Narrator is told, as one alert heard through Windows' own event hook, when the bar appears and when what it says changes, and not
 /// again for the same words; every line's text is given colours at least 4.5 to 1 apart, whatever colours the school sends; a
 /// high-contrast theme's highlight colours are used while one is on and a larger text size draws larger text, both asked of Windows
@@ -83,8 +83,12 @@ internal static class AccessibilityTests
         indicator.Show(new IndicatorContent("Ridge High", "#ffff00", "#ffffff", false, null, "Grade 9 Mathematics"));
         h.Expect(indicator.DrawnColours.All(c => ThemeBranding.Contrast(Hex(c.Back), Hex(c.Fore)) is >= ThemeBranding.MinimumContrast), "and so with colours it cannot be read on, which are never drawn");
 
-        indicator.Show(IndicatorContent.Unbranded(new string('a', 119) + "b and then words no one sees"));
-        h.Expect(Client(window).get_accName(0) is string spoken && spoken.Contains(new string('a', 119), StringComparison.Ordinal) && !spoken.Contains("no one sees", StringComparison.Ordinal), "a line too long for the bar is read as the bar draws it, cut where it is cut: Narrator says nothing the bar does not show");
+        string longRoom = new string('a', 119) + "b and then words everyone sees";
+        indicator.Show(IndicatorContent.Unbranded(longRoom));
+        h.Expect(Client(window).get_accName(0) is string spoken && spoken.Contains(longRoom, StringComparison.Ordinal), "a line too long for the bar's width wraps rather than being cut, and Narrator reads it whole (W30-S8-AC1)");
+        string vast = new string('a', 299) + "b and then words no one sees";
+        indicator.Show(IndicatorContent.Unbranded(vast));
+        h.Expect(Client(window).get_accName(0) is string cut && cut.Contains(new string('a', 299), StringComparison.Ordinal) && !cut.Contains("no one sees", StringComparison.Ordinal), "only a line longer than any the protocol lets the banner say (300 characters) is cut, and Narrator says nothing the bar does not show");
 
         h.Section("Narrator is told when the bar appears and when what it says changes, once each time (W35-S6-AC5)");
         indicator.Clear();

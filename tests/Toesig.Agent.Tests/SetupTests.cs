@@ -740,7 +740,7 @@ internal static class SetupTests
 
     // A display at another scale, as Windows Forms reads one for a window not yet made: every control's scale is the system's at the process's
     // start until Windows gives it a window of its own. Put back afterwards, whatever the test meets.
-    private static T AtDpi<T>(int dpi, Func<T> act)
+    internal static T AtDpi<T>(int dpi, Func<T> act)
     {
         // Windows Forms keeps the type in one of its own assemblies, which one depending on its version: whichever has loaded it.
         System.Reflection.PropertyInfo initial = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("System.Windows.Forms.ScaleHelper")).First(t => t is not null)!
@@ -1179,7 +1179,7 @@ internal static class SetupTests
 
     // WM_DPICHANGED as Windows sends it when a window moves to a display at another scale: the new scale in both halves of the first argument
     // and, in the second, the size Windows suggests, which is the old one grown by the displays' ratio.
-    private static void ScaleChanged(Form form, int dpi)
+    internal static void ScaleChanged(Form form, int dpi)
     {
         Rectangle bounds = form.Bounds;
         float ratio = dpi / (float)form.DeviceDpi;
