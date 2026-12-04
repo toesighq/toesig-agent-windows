@@ -108,7 +108,7 @@ internal static class ExamTests
         var builtNone = new NotYetBuilt();
         var today = new ExamController(builtNone, builtNone, builtNone, builtNone, () => (PrivacyState.Allowed, PrivacyState.Allowed), () => null);
         var windowsToday = today.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
-        h.Expect(windowsToday is { Grant: { Camera: GrantState.Unavailable, Mic: GrantState.Unavailable } } && windowsToday.Outcome.Applied.Count == 0 && windowsToday.Outcome.Failed.Count == 2, "this Windows build, with no camera, microphone or notice yet, says so: every effect failed with its reason, the grant unavailable");
+        h.Expect(windowsToday is { Grant: { Camera: GrantState.Unavailable, Mic: GrantState.Unavailable } } && windowsToday.Outcome.Applied.Count == 0 && windowsToday.Outcome.Failed.Count == 2, "the stand-in for what this Windows build has not built (the camera, the microphone and the question; the notice too, before ADR-0091) says so: every effect failed with its reason, the grant unavailable");
     }
 
     private static void Listening(Harness h)
