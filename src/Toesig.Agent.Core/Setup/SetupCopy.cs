@@ -28,6 +28,15 @@ public static class SetupCopy
 
     public const string ScrollToEnd = "Scroll to the end of the notice to continue.";
 
+    /// <summary>Said once, when the accept opens because the notice's end was reached (W18-S6-AC2, the macOS agent's words).</summary>
+    public const string AcceptAvailable = "You have reached the end of the notice. You can now accept.";
+
+    /// <summary>
+    /// Beside the accept, and said once, when a screen reader opens it with nothing scrolled (W18-S6-AC3, the macOS agent's words): the
+    /// sentence above would be false then, and this one tells nobody they may skip the notice.
+    /// </summary>
+    public const string AcceptAvailableAssistive = "Accept is available. The notice is above. Read it before you accept.";
+
     /// <summary>The label over the code's cells.</summary>
     public const string CodeFieldLabel = "Enrolment code";
 

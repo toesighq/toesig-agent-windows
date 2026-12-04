@@ -186,9 +186,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
             school = null;
         }
 
-        return school is not null
-            ? new IndicatorContent(school.DisplayName, school.AccentColour, school.ForegroundColour, school.HasLogo, null, admission.RoomName, admission.Watchers, Logo: school.Logo)
-            : IndicatorContent.Unbranded(admission.RoomName, admission.Watchers);
+        return IndicatorContent.ForSchool(school, admission.RoomName, admission.Watchers);
     }
 
     private static Guid? Id(JsonElement body, string name) =>

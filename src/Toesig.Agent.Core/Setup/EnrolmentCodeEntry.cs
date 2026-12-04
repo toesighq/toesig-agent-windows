@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Runtime.Versioning;
 using System.Text;
@@ -13,8 +14,8 @@ namespace Toesig.Agent.Core.Setup;
 /// The alphabet is the server's (<see cref="EnrolmentClient.Alphabet"/>): no O, 0, I, 1 or L, the characters a person misreads off a phone.
 /// So a letter or digit outside it is always a mistake, never another spelling of a right answer, and it is refused with a reason rather
 /// than dropped, which would hide the mistake, or kept, which would send the server something it can only turn away. Anything that is not
-/// a letter or a digit (a dash, a space, a full stop at the end of a pasted sentence) carries nothing and is ignored, as the server ignores
-/// it.
+/// a letter or a digit (a dash, a space, a full stop at the end of a pasted sentence, an emoji, half of a character Windows sent in two
+/// halves) carries nothing and is ignored, as the server ignores it.
 /// </para>
 /// </summary>
 [SupportedOSPlatform("windows")]
@@ -28,6 +29,15 @@ public sealed class EnrolmentCodeEntry
 
     /// <summary>The letters and digits the alphabet leaves out.</summary>
     public static readonly IReadOnlyList<char> Excluded = ['O', '0', 'I', '1', 'L'];
+
+    /// <summary>
+    /// The longest text a keystroke or a paste is read from. A code is eight characters, so anything longer than this is refused as too long
+    /// without being read through: a paste of millions of characters must not hold the window.
+    /// </summary>
+    public const int LongestInput = 1024;
+
+    /// <summary>The longest character a refusal names whole; a longer one (a letter carrying a heap of marks) is named by its first letter.</summary>
+    public const int LongestNamed = 16;
 
     private readonly char?[] _cells = new char?[Length];
 
@@ -73,6 +83,11 @@ public sealed class EnrolmentCodeEntry
     public (RefusalKind Kind, string Character)? Type(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
+        if (text.Length > LongestInput)
+        {
+            return (RefusalKind.TooLong, "");
+        }
+
         (RefusalKind, string)? first = null;
         foreach (string raw in Characters(text))
         {
@@ -115,6 +130,11 @@ public sealed class EnrolmentCodeEntry
     public (RefusalKind Kind, string Character)? Paste(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
+        if (text.Length > LongestInput)
+        {
+            return (RefusalKind.TooLong, "");
+        }
+
         var collected = new List<char>();
         foreach (string raw in Characters(text))
         {
@@ -219,18 +239,21 @@ public sealed class EnrolmentCodeEntry
     {
         cell = '\0';
         refusal = null;
-        Rune first = Rune.GetRuneAt(raw, 0);
-        if (!Rune.IsLetter(first) && !Rune.IsNumber(first))
+
+        // Half of a character, which Windows sends in two halves when it is typed and a paste or Narrator can hand over alone, is no letter
+        // and carries nothing; reading it as one would throw.
+        if (Rune.DecodeFromUtf16(raw, out Rune first, out _) != OperationStatus.Done || (!Rune.IsLetter(first) && !Rune.IsNumber(first)))
         {
             return Kind.Ignorable;
         }
 
-        // A letter whose capital is more than one character (the German sharp s becomes SS) cannot fill one cell, and is not in the alphabet
-        // either way.
+        // A letter whose capital is more than one character cannot fill one cell, and is not in the alphabet either way: a letter typed with
+        // a separate accent stays two characters in capitals, and one outside the first plane is two halves. (The German sharp s keeps its
+        // own capital here, one character, and the alphabet refuses it below.)
         string upper = raw.ToUpperInvariant();
         if (upper.Length != 1)
         {
-            refusal = (RefusalKind.Unused, raw);
+            refusal = (RefusalKind.Unused, Named(raw, first));
             return Kind.Refused;
         }
 
@@ -244,4 +267,8 @@ public sealed class EnrolmentCodeEntry
         refusal = (Excluded.Contains(character) ? RefusalKind.Excluded : RefusalKind.Unused, upper);
         return Kind.Refused;
     }
+
+    // What a refusal calls the character: the whole of it, unless it carries more marks than a person types, when its first letter alone,
+    // so a pasted letter under thousands of marks is not drawn as a sentence taller than the window.
+    private static string Named(string raw, Rune first) => raw.Length <= LongestNamed ? raw : first.ToString();
 }

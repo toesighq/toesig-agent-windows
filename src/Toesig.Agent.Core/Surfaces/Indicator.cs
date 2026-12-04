@@ -1,4 +1,5 @@
 using System.Globalization;
+using Toesig.Agent.Core.Theme;
 
 namespace Toesig.Agent.Core.Surfaces;
 
@@ -70,6 +71,14 @@ public sealed record IndicatorContent(
         string kept = new([.. text.Where(c => char.GetUnicodeCategory(c) is not (UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator))]);
         return string.IsNullOrWhiteSpace(kept) ? null : kept.Trim();
     }
+
+    /// <summary>
+    /// The content for <paramref name="school"/>'s branding as kept, or Toesig's own saying the school's is unavailable when none is kept:
+    /// one rule for the running agent's indicator and setup's preview of it, so neither names a school the other would not.
+    /// </summary>
+    public static IndicatorContent ForSchool(ThemeTokens? school, string? roomName, string? watchers = null) => school is not null
+        ? new IndicatorContent(school.DisplayName, school.AccentColour, school.ForegroundColour, school.HasLogo, null, roomName, watchers, Logo: school.Logo)
+        : Unbranded(roomName, watchers);
 
     /// <summary>The content when the school's theme is not to hand: Toesig's own name and colours, saying the branding is unavailable.</summary>
     public static IndicatorContent Unbranded(string? roomName = null, string? watchers = null, bool liveVideo = false) =>

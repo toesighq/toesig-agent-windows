@@ -69,21 +69,26 @@ internal static class SetupMode
         }
 
         using var http = new HttpClient(AgentConnections.Handler(where, log.Write));
-        var steps = new WindowsSetupSteps(where, new CredentialStore(CredentialStore.DefaultPath, log.Write), http, version, AppContext.BaseDirectory, log.Write);
+
+        // One cache for the school's branding: setup's steps write it once the code is redeemed (and on a resume), and the window and the
+        // indicator's preview read it, as the running agent's indicator will (ADR-0086 decision 6).
+        var branding = new ThemeCache(ThemeCache.DefaultFolder, where.Tenant);
+        var steps = new WindowsSetupSteps(where, new CredentialStore(CredentialStore.DefaultPath, log.Write), http, version, AppContext.BaseDirectory, branding, log.Write);
         var flow = new SetupFlow(steps);
         using var ui = new InterfaceThread();
         using var indicator = new WindowsIndicator(ui);
         using var closed = new ManualResetEventSlim();
-        IndicatorContent preview = IndicatorContent.Unbranded("Preview: nothing is being captured");
 
-        // The preview, on the window's own thread and in its order; whatever showing or taking it down meets is said and never ends setup.
+        // The preview, on the window's own thread and in its order, in the school's branding as kept by then (the step comes after the code),
+        // or Toesig's own saying the school's is unavailable, as the real bar would; whatever showing or taking it down meets is said and
+        // never ends setup.
         void Preview(bool show)
         {
             try
             {
                 if (show && !indicator.IsShowing)
                 {
-                    indicator.Show(preview);
+                    indicator.Show(IndicatorContent.ForSchool(branding.Read(), "Preview: nothing is being captured"));
                 }
                 else if (!show)
                 {
@@ -101,8 +106,7 @@ internal static class SetupMode
         ui.Run(() =>
         {
             // In the website's typefaces, and after the code in the school's colours from the cache the indicator draws from (ADR-0086).
-            var theme = new ThemeCache(ThemeCache.DefaultFolder, where.Tenant);
-            var window = new SetupWindow(flow, Preview, theme.Read, log.Write);
+            var window = new SetupWindow(flow, Preview, branding.Read, log.Write);
             window.FormClosed += (_, _) => closed.Set();
             window.Show();
         });

@@ -20,12 +20,22 @@ internal static class TypefacesTests
     {
         h.Section("the website's typefaces: the Mac's files, checked before Windows reads them, from the bytes checked (ADR-0086)");
 
+        // Loaded afresh from the program, with this test's own log: the process's faces may already have been loaded by another suite's
+        // window with a log that keeps nothing, which would let "nothing said" pass whatever was said.
         var said = new List<string>();
-        Typefaces faces = Typefaces.ForProcess(said.Add);
-        h.Expect(faces.Complete && faces.Sans?.Name == "Plus Jakarta Sans" && faces.Mono?.Name == "JetBrains Mono" && said.Count == 0, "both faces load from the program, nothing said");
-        h.Expect(ReferenceEquals(faces, Typefaces.ForProcess(said.Add)), "and are registered once for the process, by whichever window asks first");
+        using (Typefaces fresh = Typefaces.FromProgram(said.Add))
+        {
+            h.Expect(fresh.Complete && fresh.Sans?.Name == "Plus Jakarta Sans" && fresh.Mono?.Name == "JetBrains Mono" && said.Count == 0, "both faces load from the program, nothing said");
+        }
+
+        Typefaces faces = Typefaces.ForProcess(_ => { });
+        h.Expect(faces.Complete && ReferenceEquals(faces, Typefaces.ForProcess(_ => { })), "and the process's are registered once, by whichever window asks first");
         h.Expect(Digest(Typefaces.SansResource) == Typefaces.SansDigest && Digest(Typefaces.MonoResource) == Typefaces.MonoDigest, "the files compiled in are the ones whose digests are compiled in");
-        h.Expect(Typefaces.SansDigest == "3c9102733d96af218ea12aab89fd2c04a6d3c2bee9acf37057fc9b29139b451b" && Typefaces.MonoDigest == "662a196d58f1183bf2d77428b6d5283fe3f45161ab021bea4036bc98e5cac016", "and they are the Mac's files byte for byte, Plus Jakarta Sans 2.7.1 and JetBrains Mono 2.304");
+        h.Expect(Typefaces.SansDigest == "3c9102733d96af218ea12aab89fd2c04a6d3c2bee9acf37057fc9b29139b451b" && Typefaces.MonoDigest == "662a196d58f1183bf2d77428b6d5283fe3f45161ab021bea4036bc98e5cac016", "and the digests are pinned here to those recorded when the Mac's files were copied in, so a file changed along with its digest fails here too; that they equal the Mac's own is checked in the private record, which can see both");
+        using (Font sansFace = faces.SansFont(11.25f), segoe = Typefaces.SystemSansFont(11.25f))
+        {
+            h.Expect(Typefaces.Covers(sansFace, "Toesig captures this computer's screen.") && !Typefaces.Covers(sansFace, "Toesig i \u1E13o\u1E13a") && Typefaces.Covers(segoe, "Toesig i \u1E13o\u1E13a") && !Typefaces.Covers(segoe, "\U0001D400"), "Windows is asked whether a face has each letter of a text: the sans has English and lacks Tshivenda's letters with a dot below, which Segoe UI has; a letter beyond the first plane counts as missing");
+        }
         h.Expect(GdiFace("Plus Jakarta Sans") == "Plus Jakarta Sans" && GdiFace("JetBrains Mono") == "JetBrains Mono", "GDI draws in them too, so Windows' own text boxes do");
 
         using (Font semi = faces.SansFont(12, Typefaces.Weight.SemiBold), medium = faces.MonoFont(12, Typefaces.Weight.Medium), bold = faces.SansFont(12, Typefaces.Weight.Bold))
@@ -57,23 +67,28 @@ internal static class TypefacesTests
 
             using Typefaces broken = Typefaces.From(Resource, heard.Add);
             using Font title = broken.SansFont(12, Typefaces.Weight.Bold);
-            h.Expect(broken.Sans is null && broken.Mono?.Name == "JetBrains Mono" && title.FontFamily.Name == Typefaces.SystemSans && heard.Count == 1 && heard[0].Contains(reason, StringComparison.Ordinal) && reads == 2, $"the sans {what}: refused before Windows reads it, said, and drawn in Segoe UI, while the mono still loads, each file read once");
+            h.Expect(broken.Sans is null && broken.Mono?.Name == "JetBrains Mono" && title.FontFamily.Name == Typefaces.SystemSans && heard.Count == 1 && heard[0].Contains(reason, StringComparison.Ordinal) && reads == 2, $"the sans {what}: refused before Windows reads it, said and drawn in Segoe UI, while the mono still loads, each file read once");
         }
 
         var fine = new List<string>();
         int each = 0;
         using (Typefaces again = Typefaces.From(name => { each++; return name == Typefaces.SansResource ? sans : mono; }, fine.Add))
         {
-            h.Expect(again.Complete && each == 2 && fine.Count == 0, "the bytes registered are the bytes checked: each face's resource is read once, and never again for Windows");
+            h.Expect(again.Complete && each == 2 && fine.Count == 0, $"the bytes registered are the bytes checked: each face's resource is read once, and never again for Windows (complete {again.Complete}, read {each}, said: {string.Join(" | ", fine)})");
         }
 
         using (Typefaces thrown = Typefaces.From(_ => throw new IOException("planted"), fine.Add))
         {
-            h.Expect(!thrown.Complete && fine.Count == 2, "a resource that cannot be read is said and costs only its face, never the window");
+            h.Expect(!thrown.Complete && fine.Count == 2, $"a resource that cannot be read is said and costs only its face, never the window (said: {string.Join(" | ", fine)})");
         }
 
-        h.Section("only the setup window and the chat panel refer to the typefaces, never what guards the student (ADR-0086 decision 3)");
         string root = Repository.Root();
+        string folder = Path.Combine(root, "src", "Toesig.Agent.Surfaces", "Fonts");
+        string notice = File.ReadAllText(Path.Combine(folder, "README.md"));
+        string[] listed = [.. Directory.EnumerateFiles(folder).Where(file => !file.EndsWith("README.md", StringComparison.Ordinal)).Select(file => $"{Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(file)))}  {Path.GetFileName(file)}")];
+        h.Expect(listed.Length == 4 && listed.All(line => notice.Contains(line, StringComparison.Ordinal)) && notice.Contains("tokotype/PlusJakartaSans", StringComparison.Ordinal) && notice.Contains("JetBrains/JetBrainsMono", StringComparison.Ordinal), "the folder's notice says where each file comes from and gives each file's digest as it is in the folder, so the notice and the files cannot drift apart (ADR-0086 decision 1)");
+
+        h.Section("only the setup window and the chat panel refer to the typefaces, never what guards the student (ADR-0086 decision 3)");
         string[] allowed = ["src/Toesig.Agent.Surfaces/Typefaces.cs", "src/Toesig.Agent.Surfaces/SetupWindow.cs", "src/Toesig.Agent.Surfaces/WindowsChatPanel.cs"];
         string[] referring = [.. Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories)
             .Where(file => !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal))

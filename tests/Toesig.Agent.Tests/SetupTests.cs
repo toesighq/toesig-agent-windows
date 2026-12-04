@@ -1,12 +1,15 @@
 using System.Buffers.Text;
+using System.Diagnostics;
 using System.Drawing;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using Toesig.Agent.Core.Chat;
 using Toesig.Agent.Core.Configuration;
 using Toesig.Agent.Core.Enrolment;
 using Toesig.Agent.Core.Extension;
@@ -30,8 +33,12 @@ internal static class SetupTests
     private static readonly Disclosure _notice = new(7, "Toesig captures this computer's screen only during a supervised school session.", false);
 
     // The parts of setup's window set in each of the website's two faces (design-system.md section 3).
-    private static readonly string[] _sansParts = ["title", "lede", "field", "hint", "notice"];
+    private static readonly string[] _sansParts = ["title", "lede", "field", "hint", "notice", "document", "refusal"];
     private static readonly string[] _monoParts = ["eyebrow", "field label", "action", "cells", "wordmark"];
+
+    // The display scales and Windows' text sizes the layout is held to: 100%, 125%, 150% and 200%; and Windows' own steps to its largest.
+    private static readonly int[] _scales = [96, 120, 144, 192];
+    private static readonly int[] _textSizes = [100, 150, 175, 200, 225];
 
     public static void Run(Harness h)
     {
@@ -41,6 +48,16 @@ internal static class SetupTests
         Startup(h);
         Window(h);
         Look(h);
+        Layout(h);
+        Waiting(h);
+        Gate(h);
+        Focus(h);
+        Keys(h);
+        NoticeText(h);
+        Returning(h);
+        Rescaled(h);
+        Segments(h);
+        Rings(h);
         Arguments(h);
         Steps(h);
 #if TOESIG_DEVELOPMENT
@@ -67,10 +84,11 @@ internal static class SetupTests
         h.Expect(flow.Begin() && flow.Step == SetupStep.Code, "then the code");
         steps.Enrolment = new EnrolmentResult(EnrolmentOutcome.NotAccepted);
         string? refused = flow.SubmitCodeAsync("ABCD-EFGH").GetAwaiter().GetResult();
-        h.Expect(refused is not null && refused.Contains("not accepted", StringComparison.Ordinal) && flow.Step == SetupStep.Code, "a code not accepted is said, and setup stays at the code");
+        h.Expect(refused is not null && refused.Contains("not accepted", StringComparison.Ordinal) && flow.Step == SetupStep.Code && steps.BrandingAsks == 0, "a code not accepted is said, and setup stays at the code, the school's branding not asked for with no credential to ask with");
         steps.Enrolment = new EnrolmentResult(EnrolmentOutcome.Enrolled);
         steps.Kept = true;
         h.Expect(flow.SubmitCodeAsync("ABCD-EFGH").GetAwaiter().GetResult() is null && flow.Step == SetupStep.Disclosure && flow.Shown == _notice, "an accepted code goes straight to the disclosure, the server's own, read now");
+        h.Expect(steps.BrandingAsks == 1, "and the school's branding is asked for once the code is redeemed, before the notice is drawn, so the window wears the school's colours from there (ADR-0086 decision 6, as the Mac's SetupRunner)");
 
         h.Expect(flow.AcceptAsync("Thandi Mokoena", "Mother", readToEnd: null).GetAwaiter().GetResult() == SetupCopy.ScrollToEnd && steps.Accepted.Count == 0, "accepting before the notice is read to its end is refused, and nothing is sent");
         h.Expect(flow.AcceptAsync(" ", "Mother", readToEnd: 7).GetAwaiter().GetResult() == SetupCopy.NameAndRelationship && steps.Accepted.Count == 0, "and so is accepting with no name");
@@ -146,8 +164,12 @@ internal static class SetupTests
         var forgotten = new SetupFlow(unknown);
         h.Expect(forgotten.ResumeAsync().GetAwaiter().GetResult() is { } once && once.Contains("does not recognise", StringComparison.Ordinal) && forgotten.Step == SetupStep.Welcome && unknown.Forgotten == 0 && !forgotten.Begin(), "a credential the server says once it does not know is kept, and the parent told to check again: one passing mistake never wipes it");
         h.Expect(forgotten.ResumeAsync().GetAwaiter().GetResult() is not null && unknown.Forgotten == 1 && forgotten.Begin(), "said a second time, on a second ask, it is forgotten, and the welcome goes on to a new code");
-        var unread = new SetupFlow(new MadeUpSteps { Kept = true, Notice = _notice });
-        h.Expect(unread.ResumeAsync().GetAwaiter().GetResult() is null && unread.Step == SetupStep.Disclosure && unread.Shown == _notice, "known, the notice not accepted: the notice");
+        var unreadSteps = new MadeUpSteps { Kept = true, Notice = _notice };
+        var unread = new SetupFlow(unreadSteps);
+        h.Expect(unread.ResumeAsync().GetAwaiter().GetResult() is null && unread.Step == SetupStep.Disclosure && unread.Shown == _notice && unreadSteps.BrandingAsks == 1, "known, the notice not accepted: the notice, the school's branding asked for, as after a code");
+        var refusing = new MadeUpSteps { Kept = true, Notice = _notice, BrandingThrows = true };
+        var plainColours = new SetupFlow(refusing);
+        h.Expect(plainColours.ResumeAsync().GetAwaiter().GetResult() is null && plainColours.Step == SetupStep.Disclosure && refusing.BrandingAsks == 1, "and branding that cannot be fetched costs the parent the school's colours and nothing else: setup goes on as though it had been");
         var accepted = new SetupFlow(new MadeUpSteps { Kept = true, Notice = _notice with { Accepted = true } });
         h.Expect(accepted.ResumeAsync().GetAwaiter().GetResult() is null && accepted.Step == SetupStep.Browsers, "known and accepted: the browsers, never past them, so the browsers and the indicator are always seen again");
         var reads = new MadeUpSteps { Kept = true, Notice = _notice with { Accepted = true } };
@@ -218,15 +240,19 @@ internal static class SetupTests
         var steps = new MadeUpSteps { Notice = new Disclosure(9, string.Join(System.Environment.NewLine, Enumerable.Repeat("Toesig captures this computer's screen only during a supervised school session.", 80)), false) };
         var flow = new SetupFlow(steps);
         var previews = new List<bool>();
+        long clock = 0;
         SetupWindow window = ui.Run(() =>
         {
-            var made = new SetupWindow(flow, show =>
-            {
-                lock (previews)
+            var made = new SetupWindow(
+                flow,
+                show =>
                 {
-                    previews.Add(show);
-                }
-            });
+                    lock (previews)
+                    {
+                        previews.Add(show);
+                    }
+                },
+                () => clock += 1000);
             made.Show();
             return made;
         });
@@ -266,7 +292,7 @@ internal static class SetupTests
         var offline = new MadeUpSteps { Kept = true, Status = DeviceAnswer.Unreachable };
         SetupWindow waiting = ui.Run(() =>
         {
-            var made = new SetupWindow(new SetupFlow(offline), _ => { });
+            var made = new SetupWindow(new SetupFlow(offline), _ => { }, () => Environment.TickCount64);
             made.Show();
             return made;
         });
@@ -321,7 +347,7 @@ internal static class SetupTests
                 ?? throw new InvalidOperationException("the test's configuration is refused");
             using var http = new HttpClient();
             var store = new CredentialStore(Path.Combine(folder, "credential"));
-            var steps = new WindowsSetupSteps(where, store, http, "0.1.0", folder, Path.Combine(folder, "native"), root, _ => { });
+            var steps = new WindowsSetupSteps(where, store, http, "0.1.0", folder, Path.Combine(folder, "native"), root, new Toesig.Agent.Core.Theme.ThemeCache(Path.Combine(folder, "theme"), where.Tenant), _ => { });
             h.Expect(!steps.CredentialKept(), "no credential is kept before the code");
             store.Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
             h.Expect(steps.CredentialKept(), "one saved is read as kept");
@@ -402,9 +428,14 @@ internal static class SetupTests
             h.Expect(ui.Run(() => window.Eyebrow) == ("STEP 2 OF 5  //  ENROLMENT CODE", "Step 2 of 5, Enrolment code"), "the eyebrow says where the parent is in capitals, and Narrator hears it in words, without the separator");
             h.Expect(!ui.Run(() => window.ActionEnabled), "the code is eight cells, and Continue stays closed while any is empty (W18-S4-AC6)");
             ui.Run(() => window.Cells.TypeText("abc0"));
-            h.Expect(ui.Run(() => window.Problem) == SetupCopy.CodeExcluded && ui.Run(() => window.ProblemKind) == NoticeKind.Error && ui.Run(() => window.Cells.Entry.Value) == "ABC", "a character a code never has is refused and said as a mistake, and the others kept");
+            h.Expect(ui.Run(() => window.Refusal) == SetupCopy.CodeExcluded && ui.Run(() => window.RefusalShown.ForeColor) == ToesigPalette.Danger && ui.Run(() => window.Cells.Entry.Value) == "ABC" && ui.Run(() => window.Problem).Length == 0, "a character a code never has is refused and said as a mistake, in danger, and the others kept");
+            (List<(Control Control, Rectangle Bounds, bool InColumn)> placed, _, _) = ui.Run(window.LayoutShown);
+            Rectangle cells = placed.Single(p => p.Control is CodeCells).Bounds, refusal = placed.Single(p => p.Control is RefusalLine).Bounds;
+            h.Expect(refusal.Top >= cells.Bottom && refusal.Top - cells.Bottom <= 16 && !placed.Any(p => p.InColumn && p.Bounds.Top >= cells.Bottom && p.Bounds.Bottom <= refusal.Top && p.Control is not RefusalLine), "directly under the cells, so it is read with them, as the Mac sets it");
+            IReadOnlyList<(string Text, Font Font)> pieces = ui.Run(() => window.RefusalShown.PiecesShown);
+            h.Expect(pieces.Where(p => p.Text.Length == 1 && EnrolmentCodeEntry.Excluded.Contains(p.Text[0])).Select(p => p.Text).SequenceEqual(["O", "0", "I", "1", "L"]) && pieces.All(p => (p.Text.Length == 1 && EnrolmentCodeEntry.Excluded.Contains(p.Text[0])) == (p.Font.FontFamily.Name == "JetBrains Mono")), "with O, 0, I, 1 and L in the mono face, which tells them apart, and the rest of the sentence in the sans");
             ui.Run(() => window.Cells.TypeText("defgh"));
-            h.Expect(ui.Run(() => window.ActionEnabled) && ui.Run(() => window.Problem).Length == 0, "typing on to a whole code opens Continue, and the refusal goes");
+            h.Expect(ui.Run(() => window.ActionEnabled) && ui.Run(() => window.Refusal).Length == 0, "typing on to a whole code opens Continue, and the refusal goes");
             h.Expect(ui.Run(() => window.Cells.CellBounds(4).Left - window.Cells.CellBounds(3).Right) > ui.Run(() => window.Cells.CellBounds(3).Left - window.Cells.CellBounds(2).Right), "in two groups of four, with room for the dash between them");
             Press(ui, window);
             h.Expect(ui.Run(() => window.StepShown) == SetupStep.Disclosure && ui.Run(() => window.ThemeShown) == new SetupTheme(ToesigPalette.Parse("#2f6f4e")!.Value, ToesigPalette.Parse("#ffffff")!.Value, "Riverside Primary"), "once the code is redeemed it wears the school's accent, with the server's text colour on it");
@@ -459,6 +490,698 @@ internal static class SetupTests
         h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
     }
 
+    private static void Layout(Harness h)
+    {
+        h.Section("nothing in setup's window is outside it or over anything else, at four display scales and five text sizes, opened and at its smallest (W35-S8-AC1, as W18-S6-AC1 and AC5)");
+
+        using var ui = new InterfaceThread();
+        Typefaces faces = Typefaces.ForProcess(_ => { });
+        string notice = string.Join(" ", Enumerable.Repeat("Toesig captures this computer's screen only during a supervised school session.", 60));
+        var faults = new List<string>();
+        var arrangements = new Dictionary<(int Dpi, bool Website), List<string>>();
+        var titles = new Dictionary<(int Dpi, int Text, bool Website), int>();
+        int looked = 0;
+        foreach (int dpi in _scales)
+        {
+            foreach (int text in _textSizes)
+            {
+                foreach (Typefaces? withFaces in new[] { faces, null })
+                {
+                    (List<string> found, List<string> arrangement, int steps, int title) = AtDpi(dpi, () => Walk(ui, dpi, text, withFaces, notice));
+                    faults.AddRange(found);
+                    looked += steps;
+                    titles[(dpi, text, withFaces is not null)] = title;
+                    if (text == 100)
+                    {
+                        arrangements[(dpi, withFaces is not null)] = arrangement;
+                    }
+                }
+            }
+        }
+
+
+        h.Expect(looked == 4 * 5 * 2 * 8 * 2 && faults.Count == 0, $"every step, opened and at the window's smallest, in both faces: each control inside the window or inside the column it scrolls in, none over another and the notice's box never taller than the column shows at once ({looked} looked at){(faults.Count == 0 ? "" : ": " + string.Join("; ", faults.Take(6)))}");
+        string[] differing = [.. _scales.SelectMany(dpi => arrangements[(dpi, true)].Zip(arrangements[(dpi, false)]).Where(pair => pair.First != pair.Second).Select(pair => $"{dpi}: {pair.First} | {pair.Second}"))];
+        h.Expect(differing.Length == 0 && _scales.All(dpi => arrangements[(dpi, true)].Count == arrangements[(dpi, false)].Count), "and in Windows' own faces the same controls are in the same order and arrangement on every step as in the website's (W18-S4-AC2)" + (differing.Length == 0 ? "" : ": " + string.Join("; ", differing.Take(3))));
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
+    }
+
+    // One window walked through every step at a display scale and text size, each step looked at as it opens and at the window's smallest;
+    // with a screen reader, so the notice opens without the window being on the screen.
+    private static (List<string> Faults, List<string> Arrangement, int Steps, int TitleHeight) Walk(InterfaceThread ui, int dpi, int text, Typefaces? faces, string notice)
+    {
+        var found = new List<string>();
+        var arrangement = new List<string>();
+        int steps = 0, titleHeight = 0;
+        long clock = 0;
+        var made = new MadeUpSteps { Notice = new Disclosure(4, notice, false) };
+        var settings = new IndicatorSettings(() => false, () => text, () => true);
+        SetupWindow window = ui.Run(() => new SetupWindow(new SetupFlow(made), _ => { }, faces, () => null, settings, () => clock += 1000));
+        string where = $"{dpi} dots per inch, {text}% text, {(faces is null ? "Windows'" : "the website's")} faces";
+        void Look(string step)
+        {
+            ui.Run(() =>
+            {
+                Size opening = window.ClientSize;
+                found.AddRange(LayoutFaults(window).Select(fault => $"{where}, {step}: {fault} [{window.Measures}]"));
+
+                if (step == "the welcome")
+                {
+                    titleHeight = TextRenderer.MeasureText("Ag", window.FacesShown["title"], Size.Empty, TextFormatFlags.NoPadding).Height;
+                }
+
+                // At Windows' own text size every step fits the window it opens in, as on the Mac, so the column never needs to scroll: wherever the
+                // display has room for the window at its full size, that is (a 200% display one 1,080 pixels high cannot hold it, and scrolls).
+                bool full = Math.Abs(opening.Width - (640 * dpi / 96)) <= 1 && Math.Abs(opening.Height - (700 * dpi / 96)) <= 1;
+                if (text == 100 && full && window.ColumnShown.AutoScrollMinSize.Height > window.ColumnShown.ClientSize.Height)
+                {
+                    found.Add($"{where}, {step}: the column holds {window.ColumnShown.AutoScrollMinSize.Height} where it shows {window.ColumnShown.ClientSize.Height}, so it would scroll at Windows' own text size [{window.Measures}]");
+                }
+
+                // At Windows' own text size the arrangement is the Mac's: the two fields side by side, the hint beside the action.
+                if (text == 100 && step == "the notice with a sentence")
+                {
+                    (List<(Control Control, Rectangle Bounds, bool InColumn)> placed, _, _) = window.LayoutShown();
+                    Rectangle name = placed.Single(p => p.Control is ToesigField && p.Control.Controls.OfType<TextBox>().Single() == window.Fields.Name).Bounds;
+                    Rectangle relationship = placed.Single(p => p.Control is ToesigField && p.Control.Controls.OfType<TextBox>().Single() == window.Fields.Relationship).Bounds;
+                    Rectangle action = placed.Single(p => p.Control == window.Action).Bounds;
+                    Rectangle? hint = placed.FirstOrDefault(p => p.Control.Text == window.Hint && !p.InColumn && p.Control != window.Action).Bounds;
+                    if (name.Top != relationship.Top || relationship.Left <= name.Right || hint is not { } beside || beside.Left <= action.Right)
+                    {
+                        found.Add($"{where}: the fields ({name}, {relationship}) are not side by side, or the hint ({hint}) is not beside the action ({action}) [{window.Measures}]");
+                    }
+                }
+                arrangement.Add(step + ": " + Arranged(window));
+                window.Size = window.MinimumSize;
+                found.AddRange(LayoutFaults(window).Select(fault => $"{where}, {step}, smallest: {fault} [{window.Measures}]"));
+                window.ClientSize = opening;
+            });
+            steps += 2;
+        }
+
+        try
+        {
+            if (!ui.Run(window.StartAsync).Wait(TimeSpan.FromSeconds(10)))
+            {
+                throw new TimeoutException("the setup window did not start");
+            }
+
+            Look("the welcome");
+            Press(ui, window);
+            Look("the code");
+            ui.Run(() => window.Cells.TypeText("abc0"));
+            Look("the code refused");
+            ui.Run(() => window.Cells.TypeText("defgh"));
+            made.Kept = true;
+            Press(ui, window);
+            Look("the notice");
+            Press(ui, window);
+            Look("the notice with a sentence");
+            ui.Run(() => window.Type("Thandi Mokoena", "Mother"));
+            Press(ui, window);
+            Look("the browsers");
+            Press(ui, window);
+            Look("the indicator");
+            Press(ui, window);
+            Look("the end");
+        }
+        finally
+        {
+            ui.Run(window.Close);
+        }
+
+        return (found, arrangement, steps, titleHeight);
+    }
+
+    // What is wrong with where the step's controls are: anything outside the window or outside the column it is in, the column not between
+    // the rules, two controls over each other or the notice's box taller than the column shows at once or shorter than its floor allows.
+    private static List<string> LayoutFaults(SetupWindow window)
+    {
+        var found = new List<string>();
+        (List<(Control Control, Rectangle Bounds, bool InColumn)> placed, Rectangle column, int content) = window.LayoutShown();
+        Size client = window.ClientSize;
+        if (column.Left != 0 || column.Width != client.Width || column.Top < 0 || column.Bottom > client.Height || column.Height <= 0)
+        {
+            found.Add($"the column at {column} is not between the rules in the window's {client.Width} by {client.Height}");
+        }
+
+        foreach ((Control control, Rectangle bounds, bool inColumn) in placed)
+        {
+            string name = Named(control);
+            if (bounds.Width <= 0 || bounds.Height <= 0)
+            {
+                found.Add($"{name} has no size");
+            }
+            else if (inColumn ? bounds.Left < 0 || bounds.Right > column.Width || bounds.Top < 0 || bounds.Bottom > content
+                : bounds.Left < 0 || bounds.Right > client.Width || bounds.Top < 0 || bounds.Bottom > client.Height)
+            {
+                found.Add($"{name} at {bounds} is outside {(inColumn ? $"the column's {column.Width} by {content}" : $"the window's {client.Width} by {client.Height}")}");
+            }
+            else if (!inColumn && bounds.IntersectsWith(column))
+            {
+                found.Add($"{name} at {bounds} lies over the column at {column}");
+            }
+
+            if (control.Controls.OfType<RichTextBox>().Any() && (bounds.Height > column.Height || bounds.Height < Math.Min(window.DocumentLeast, column.Height - (8 * window.DeviceDpi / 96) - 1)))
+            {
+                found.Add($"the notice's box is {bounds.Height} high where the column shows {column.Height} and its floor is {window.DocumentLeast}");
+            }
+        }
+
+        for (int i = 0; i < placed.Count; i++)
+        {
+            for (int j = i + 1; j < placed.Count; j++)
+            {
+                if (placed[i].InColumn == placed[j].InColumn && placed[i].Bounds.IntersectsWith(placed[j].Bounds))
+                {
+                    found.Add($"{Named(placed[i].Control)} at {placed[i].Bounds} and {Named(placed[j].Control)} at {placed[j].Bounds} overlap");
+                }
+            }
+        }
+
+        return found;
+    }
+
+    // The order the step's controls come in, the top bar and footer first, then the column: row by row, a row being controls whose heights
+    // overlap (the hint and the action centred beside each other are one row whichever is taller), and within a row from the left.
+    private static string Arranged(SetupWindow window)
+    {
+        var rows = new List<string>();
+        foreach (IGrouping<bool, (Control Control, Rectangle Bounds, bool InColumn)> region in window.LayoutShown().Placed.GroupBy(p => p.InColumn).OrderBy(g => g.Key))
+        {
+            var row = new List<(Control Control, Rectangle Bounds, bool InColumn)>();
+            int bottom = int.MinValue;
+            foreach ((Control Control, Rectangle Bounds, bool InColumn) placed in region.OrderBy(p => p.Bounds.Top))
+            {
+                if (row.Count > 0 && placed.Bounds.Top >= bottom)
+                {
+                    rows.Add(string.Join(" ", row.OrderBy(p => p.Bounds.Left).Select(p => Named(p.Control))));
+                    row.Clear();
+                    bottom = int.MinValue;
+                }
+
+                row.Add(placed);
+                bottom = Math.Max(bottom, placed.Bounds.Bottom);
+            }
+
+            rows.Add(string.Join(" ", row.OrderBy(p => p.Bounds.Left).Select(p => Named(p.Control))));
+        }
+
+        return string.Join(" / ", rows);
+    }
+
+    private static string Named(Control control) =>
+        !string.IsNullOrEmpty(control.AccessibleName) ? control.AccessibleName : control.Text.Length > 0 ? control.Text[..Math.Min(24, control.Text.Length)] : control.GetType().Name;
+
+    // A display at another scale, as Windows Forms reads one for a window not yet made: every control's scale is the system's at the process's
+    // start until Windows gives it a window of its own. Put back afterwards, whatever the test meets.
+    private static T AtDpi<T>(int dpi, Func<T> act)
+    {
+        // Windows Forms keeps the type in one of its own assemblies, which one depending on its version: whichever has loaded it.
+        System.Reflection.PropertyInfo initial = AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType("System.Windows.Forms.ScaleHelper")).First(t => t is not null)!
+            .GetProperty("InitialSystemDpi", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        object was = initial.GetValue(null)!;
+        initial.SetValue(null, dpi);
+        FlushFaces();
+        try
+        {
+            return act();
+        }
+        finally
+        {
+            initial.SetValue(null, was);
+            FlushFaces();
+        }
+    }
+
+    // Windows Forms keeps each face's Windows font, made at the computer's scale when first used, in a cache of forty matched by the face's
+    // size and style, never the scale. A computer's scale never changes while a program runs, but the emulation above does, so the cache is
+    // emptied each time it does by asking for more faces than it keeps, each used once; otherwise a face first measured at one scale would
+    // be measured at that scale ever after.
+    private static void FlushFaces()
+    {
+        for (int i = 0; i < 48; i++)
+        {
+            using var face = new Font(Typefaces.SystemSans, 40f + (i * 0.25f), FontStyle.Regular, GraphicsUnit.Point);
+            _ = TextRenderer.MeasureText("x", face);
+        }
+    }
+
+    private static void Waiting(Harness h)
+    {
+        h.Section("opened while the school has not answered, setup's window shows the welcome and nothing of any other step (W35-S8-AC2)");
+
+        using var ui = new InterfaceThread();
+        var steps = new MadeUpSteps { Kept = true, StatusHold = new TaskCompletionSource<DeviceAnswer>() };
+        SetupWindow window = ui.Run(() =>
+        {
+            var made = new SetupWindow(new SetupFlow(steps), _ => { }, () => Environment.TickCount64);
+            made.Show();
+            return made;
+        });
+        try
+        {
+            h.Expect(Eventually.Reaches(() => ui.Run(() => window.Visible) ? 1 : 0, 1) && !ui.Run(() => window.Ready), "the window is on the screen at once, the school not yet answered");
+            string[] seen = ui.Run(() => window.ColumnShown.Controls.Cast<Control>().Where(c => c.Visible && !window.ControlsShown.Contains(c)).Select(Named).ToArray());
+            h.Expect(seen.Length == 0 && !ui.Run(() => window.Cells.Visible) && !ui.Run(() => window.NoticeDocument.Visible) && !ui.Run(() => window.Fields.Name.Visible), "and what is on it is the welcome's, by each control's own visibility: no code cells, no notice and no fields piled at its top" + (seen.Length == 0 ? "" : ": " + string.Join(", ", seen)));
+            steps.StatusHold.SetResult(DeviceAnswer.Ok);
+            h.Expect(Eventually.Reaches(() => ui.Run(() => window.Ready) ? 1 : 0, 1) && ui.Run(() => window.StepShown) == SetupStep.Disclosure && ui.Run(() => window.NoticeDocument.Visible), "once the school answers, the step it says is drawn, and only then its controls");
+        }
+        finally
+        {
+            ui.Run(window.Close);
+        }
+    }
+
+    private static void Gate(Harness h)
+    {
+        h.Section("the notice's accept opens only once its last line is on the screen, the column's edge included, and at once for a screen reader, told to read it first (W35-S8-AC3, as W18-S6-AC2 and AC3)");
+
+        // The rule itself, on rectangles: what is seen of the box is the box cut to the column, the window and the working area.
+        var box = new Rectangle(100, 100, 400, 300);
+        var everywhere = new Rectangle(0, 0, 2000, 2000);
+        const int Line = 20;
+        h.Expect(SetupWindow.LastLineSeen(box, everywhere, everywhere, everywhere, 370, Line), "the last line inside the box, with nothing else in the way, has been seen");
+        h.Expect(!SetupWindow.LastLineSeen(box, new Rectangle(0, 0, 2000, 300), everywhere, everywhere, 370, Line), "but not when the column's edge cuts the box above it, the box scrolled to its end inside a column that shows only its top");
+        h.Expect(!SetupWindow.LastLineSeen(box, everywhere, new Rectangle(0, 0, 2000, 350), everywhere, 370, Line), "nor when the window's edge does, a box placed past the window's bottom");
+        h.Expect(!SetupWindow.LastLineSeen(box, everywhere, everywhere, new Rectangle(0, 0, 2000, 360), 370, Line), "nor when the display's working area ends above it, the window partly off the screen or under the taskbar");
+        h.Expect(!SetupWindow.LastLineSeen(box, new Rectangle(0, 365, 2000, 1000), everywhere, everywhere, 370, Line), "nor when less than two lines of the box can be seen, the last line on a sliver at the column's edge");
+        h.Expect(SetupWindow.LastLineSeen(box, new Rectangle(0, 340, 2000, 1000), everywhere, everywhere, 370, Line) && !SetupWindow.LastLineSeen(box, everywhere, everywhere, everywhere, 395, Line), "two lines showing are enough; a last line whose middle is past the box's edge is not seen");
+
+        using var ui = new InterfaceThread();
+        string text = string.Join(" ", Enumerable.Repeat("Toesig captures this computer's screen only during a supervised school session.", 60));
+        var steps = new MadeUpSteps { Kept = true, Notice = new Disclosure(5, text, false) };
+        SetupWindow window = ui.Run(() =>
+        {
+            var made = new SetupWindow(new SetupFlow(steps), _ => { }, null, () => null, new IndicatorSettings(() => false, () => 100, () => false), () => Environment.TickCount64);
+            made.Show();
+            return made;
+        });
+        try
+        {
+            h.Expect(Eventually.Reaches(() => ui.Run(() => window.Ready) ? 1 : 0, 1) && ui.Run(() => window.StepShown) == SetupStep.Disclosure && !ui.Run(() => window.ActionEnabled), "a notice too long to fit starts with its accept closed");
+            Rectangle working = ui.Run(() => Screen.FromControl(window).WorkingArea);
+            Point placed = ui.Run(() => window.Location);
+            ui.Run(() =>
+            {
+                // The window moved down until its lower half is below the working area, then the box scrolled to its end.
+                window.Location = new Point(placed.X, working.Bottom - (window.Height / 2));
+                window.NoticeDocument.SelectionStart = window.NoticeDocument.TextLength;
+                window.NoticeDocument.ScrollToCaret();
+            });
+            h.Expect(!ui.Run(() => window.ActionEnabled) && ui.Run(() => window.Hint) == SetupCopy.ScrollToEnd && ui.Run(() => window.Action.AccessibleDescription) == SetupCopy.ScrollToEnd, "the box at its end while that end is below the screen's working area does not open the accept, and the button's description says why");
+            ui.Run(() => window.Location = placed);
+            h.Expect(Eventually.Reaches(() => ui.Run(() => window.ActionEnabled) ? 1 : 0, 1) && ui.Run(() => window.Announced[^1]) == SetupCopy.AcceptAvailable && ui.Run(() => window.Hint).Length == 0, "the window moved back so the end is on the screen: the accept opens, and Narrator is told so once, in the Mac's words");
+            ui.Run(() => window.NoticeDocument.SelectionStart = 0);
+            ui.Run(() => window.NoticeDocument.ScrollToCaret());
+            h.Expect(ui.Run(() => window.ActionEnabled) && ui.Run(() => window.Announced.Count(said => said == SetupCopy.AcceptAvailable)) == 1, "and it stays open when the notice is scrolled back to its top: a notice once read is not un-read");
+        }
+        finally
+        {
+            ui.Run(window.Close);
+        }
+
+        bool reader = false;
+        var later = new MadeUpSteps { Kept = true, Notice = new Disclosure(6, text, false) };
+        SetupWindow told = ui.Run(() =>
+        {
+            var made = new SetupWindow(new SetupFlow(later), _ => { }, null, () => null, new IndicatorSettings(() => false, () => 100, () => reader), () => Environment.TickCount64);
+            made.Show();
+            return made;
+        });
+        try
+        {
+            h.Expect(Eventually.Reaches(() => ui.Run(() => told.Ready) ? 1 : 0, 1) && !ui.Run(() => told.ActionEnabled), "with no screen reader running the accept starts closed");
+            reader = true;
+            ui.Run(() => WindowMessages.Send(told.Handle, 0x001A, 0, 0, 2000));
+            h.Expect(ui.Run(() => told.ActionEnabled) && ui.Run(() => told.Hint) == SetupCopy.AcceptAvailableAssistive && ui.Run(() => told.Action.AccessibleDescription) == SetupCopy.AcceptAvailableAssistive && ui.Run(() => told.Announced[^1]) == SetupCopy.AcceptAvailableAssistive, "a screen reader started while the notice is shown opens it, nothing scrolled, and the hint beside it and the words said say Accept is available and the notice is to be read first, never that it was");
+        }
+        finally
+        {
+            ui.Run(told.Close);
+        }
+
+        var first = new MadeUpSteps { Kept = true, Notice = new Disclosure(7, text, false) };
+        SetupWindow open = ui.Run(() => new SetupWindow(new SetupFlow(first), _ => { }, null, () => null, new IndicatorSettings(() => false, () => 100, () => true), () => Environment.TickCount64));
+        try
+        {
+            if (!ui.Run(open.StartAsync).Wait(TimeSpan.FromSeconds(10)))
+            {
+                throw new TimeoutException("the setup window did not start");
+            }
+
+            h.Expect(ui.Run(() => open.ActionEnabled) && ui.Run(() => open.Hint) == SetupCopy.AcceptAvailableAssistive && !ui.Run(() => open.Announced.Contains(SetupCopy.AcceptAvailableAssistive)), "a screen reader running from the start opens it on the first look, its hint beside it, and says nothing then: there is nothing to announce that was ever closed");
+        }
+        finally
+        {
+            ui.Run(open.Close);
+        }
+
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
+    }
+
+    private static void Focus(Harness h)
+    {
+        h.Section("where the keyboard starts on each step, and 'I have seen it' kept from a key or a click meant for the step before (as W18-S8-AC12)");
+
+        using var ui = new InterfaceThread();
+        long clock = 0;
+        var steps = new MadeUpSteps { Notice = new Disclosure(8, string.Join(" ", Enumerable.Repeat("Toesig captures this computer's screen only during a supervised school session.", 60)), false) };
+        SetupWindow window = ui.Run(() =>
+        {
+            var made = new SetupWindow(new SetupFlow(steps), _ => { }, () => clock);
+            made.Show();
+            made.Activate();
+            return made;
+        });
+        try
+        {
+            h.Expect(Eventually.Reaches(() => ui.Run(() => window.Ready) ? 1 : 0, 1) && ui.Run(() => window.KeyboardOn) == ui.Run(() => window.Action) && ui.Run(() => window.ReturnPresses), "the welcome starts on its action, which Return presses");
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.KeyboardOn) == ui.Run(() => window.Cells) && ui.Run(() => window.Announced[^1]) == "Step 2 of 5, Enrolment code. " + SetupCopy.CodeTitle, "the code starts on the cells, so a parent can paste at once, and Narrator is told the step in the words on the screen");
+            steps.Kept = true;
+            ui.Run(() => window.Type("ABCD-EFGH"));
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.StepShown) == SetupStep.Disclosure && ui.Run(() => window.KeyboardOn) == ui.Run(() => window.NoticeDocument), "the notice's step starts on the notice, so Space and the arrows scroll it");
+            ui.Run(window.ScrollToEnd);
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.Problem) == SetupCopy.NameAndRelationship && ui.Run(() => window.KeyboardOn) == ui.Run(() => window.Fields.Name), "drawn again after an accept with no name, it starts on the first field still empty, not on the notice, which is read and takes no typing");
+            ui.Run(() => window.Type("Thandi Mokoena", "Mother"));
+            Press(ui, window);
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.StepShown) == SetupStep.Indicator && ui.Run(() => window.KeyboardOn) != ui.Run(() => window.Action) && !ui.Run(() => window.Action.Focused) && !ui.Run(() => window.ReturnPresses), "the indicator's step starts nowhere, and Return does not press 'I have seen it', so a key held from the step before cannot say it");
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.StepShown) == SetupStep.Indicator && steps.StartupWrites == 0, "pressed within a double-click of the step appearing, it is the press before's second click, and ignored");
+            clock += 10_000;
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.StepShown) == SetupStep.Done && steps.StartupWrites == 1, "pressed a moment later, it is the parent's, and setup is done");
+        }
+        finally
+        {
+            ui.Run(window.Close);
+        }
+
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
+    }
+
+    private static void Keys(Harness h)
+    {
+        h.Section("the code's cells through Windows' own key messages: a character in two halves, half of one alone, and Backspace; and Paste on a right-click");
+
+        using var ui = new InterfaceThread();
+        var steps = new MadeUpSteps();
+        SetupWindow window = ui.Run(() =>
+        {
+            var made = new SetupWindow(new SetupFlow(steps), _ => { }, () => Environment.TickCount64);
+            made.Show();
+            return made;
+        });
+        try
+        {
+            h.Expect(Eventually.Reaches(() => ui.Run(() => window.Ready) ? 1 : 0, 1), "the window is ready");
+            Press(ui, window);
+            nint cells = ui.Run(() => window.Cells.Handle);
+            void Typed(params char[] each)
+            {
+                foreach (char c in each)
+                {
+                    _ = WindowMessages.Send(cells, 0x0102, c, 0, 2000);
+                }
+            }
+
+            Typed('a', 'b');
+            h.Expect(ui.Run(() => window.Cells.Entry.Value) == "AB", "a key's character message fills a cell");
+            Typed('\uD83D', '\uDE00');
+            h.Expect(ui.Run(() => window.Cells.Entry.Value) == "AB" && ui.Run(() => window.Refusal).Length == 0 && ui.Faults == 0, "an emoji from Windows' emoji panel, which arrives in two halves, carries nothing and is ignored as a dash is, nothing thrown");
+            Typed('\uD835', '\uDC00');
+            h.Expect(ui.Run(() => window.Refusal) == SetupCopy.CodeUnused("\U0001D400") && ui.Run(() => window.Cells.Entry.Value) == "AB", "a letter beyond the first plane, in its two halves, is one character, refused by name");
+            Typed('\uDC00', 'c');
+            h.Expect(ui.Run(() => window.Cells.Entry.Value) == "ABC" && ui.Faults == 0, "half of a character alone is ignored, and the next key still fills its cell");
+            _ = WindowMessages.Send(cells, 0x0100, 0x08, 0, 2000);
+            h.Expect(ui.Run(() => window.Cells.Entry.Value) == "AB", "Backspace through Windows' own key message clears the last character");
+            h.Expect(ui.Run(() => window.Cells.ContextMenuStrip?.Items.OfType<ToolStripMenuItem>().Select(item => item.Text).ToArray()) is ["Paste"], "a right-click in the cells offers Paste, as a text box would, for a parent copying the code from a message");
+        }
+        finally
+        {
+            ui.Run(window.Close);
+        }
+    }
+
+    private static void NoticeText(Harness h)
+    {
+        h.Section("a notice in letters the sans lacks is set in Segoe UI, and one with Windows' line endings is not read again after a sentence (W35-S8-AC3)");
+
+        using var ui = new InterfaceThread();
+        Typefaces faces = Typefaces.ForProcess(_ => { });
+        string Document(string text)
+        {
+            var steps = new MadeUpSteps { Kept = true, Notice = new Disclosure(6, text, false) };
+            SetupWindow window = ui.Run(() => new SetupWindow(new SetupFlow(steps), _ => { }, faces, () => null, new IndicatorSettings(() => false, () => 100, () => true), () => Environment.TickCount64));
+            try
+            {
+                if (!ui.Run(window.StartAsync).Wait(TimeSpan.FromSeconds(10)))
+                {
+                    throw new TimeoutException("the setup window did not start");
+                }
+
+                return ui.Run(() => window.FacesShown["document"].FontFamily.Name);
+            }
+            finally
+            {
+                ui.Run(window.Close);
+            }
+        }
+
+        h.Expect(Document("Toesig captures this computer's screen only during a supervised school session.") == "Plus Jakarta Sans", "an English notice is in the website's sans");
+        h.Expect(Document("Toesig i \u1E13o\u1E13a u vhona tshikirini tsha khomphiyutha heyi fhedzi musi hu na tshikolo, na u \u1E3Dalela \u1E71hogomelo.") == Typefaces.SystemSans, "a Tshivenda notice, whose letters with a dot or a line below the sans lacks, is in Segoe UI, never drawn as boxes");
+
+        var crlf = new MadeUpSteps { Kept = true, Notice = new Disclosure(9, string.Join("\r\n", Enumerable.Repeat("Toesig captures this computer's screen only during a supervised school session.", 60)), false) };
+        SetupWindow window = ui.Run(() =>
+        {
+            var made = new SetupWindow(new SetupFlow(crlf), _ => { }, () => Environment.TickCount64);
+            made.Show();
+            return made;
+        });
+        try
+        {
+            h.Expect(Eventually.Reaches(() => ui.Run(() => window.Ready) ? 1 : 0, 1), "a notice with Windows' line endings is shown");
+            ui.Run(window.ScrollToEnd);
+            h.Expect(ui.Run(() => window.ActionEnabled), "and read to its end opens the accept");
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.Problem) == SetupCopy.NameAndRelationship && ui.Run(() => window.ActionEnabled) && ui.Run(() => window.Hint).Length == 0, "an accept with no name says so and the notice stays read: the box hands its text back with its line endings changed, so what was given is what is compared");
+        }
+        finally
+        {
+            ui.Run(window.Close);
+        }
+
+        const string HeadingFirst = "WHAT TOESIG DOES";
+        var headed = new MadeUpSteps { Kept = true, Notice = new Disclosure(10, HeadingFirst + "\n\nToesig captures this computer's screen only during a supervised school session.\n\nWHAT IT COSTS YOU\n\nAbout sixty megabytes a school day.", false) };
+        SetupWindow styled = ui.Run(() =>
+        {
+            var made = new SetupWindow(new SetupFlow(headed), _ => { }, faces, () => null, new IndicatorSettings(() => false, () => 100, () => false), () => Environment.TickCount64);
+            made.Show();
+            return made;
+        });
+        try
+        {
+            h.Expect(Eventually.Reaches(() => ui.Run(() => styled.Ready) ? 1 : 0, 1), "a notice with section headings is shown");
+            (string Face, Color Colour) heading = ui.Run(() => Styled(styled.NoticeDocument, 0)), body = ui.Run(() => Styled(styled.NoticeDocument, HeadingFirst.Length + 2));
+            h.Expect(heading.Face == "JetBrains Mono" && heading.Colour.ToArgb() == ToesigPalette.Muted.ToArgb() && body.Face == "Plus Jakarta Sans" && body.Colour.ToArgb() == ToesigPalette.Ink.ToArgb(), $"its headings are set as the Mac sets them, in the mono face and muted, and its paragraphs in the sans and ink (the heading {heading}, a paragraph {body})");
+            h.Expect(SetupWindow.IsHeading("WHAT IT COSTS YOU") && !SetupWindow.IsHeading("Toesig captures this computer's screen.") && !SetupWindow.IsHeading("2026") && !SetupWindow.IsHeading(new string('A', 81)), "a heading judged as the Mac judges one: a line of capitals, never a sentence, a line with no letters or a capital paragraph too long for a heading");
+        }
+        finally
+        {
+            ui.Run(styled.Close);
+        }
+
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
+    }
+
+    private static void Returning(Harness h)
+    {
+        h.Section("back at the code, the cells start empty: the code typed before is spent or was refused");
+
+        using var ui = new InterfaceThread();
+        var steps = new MadeUpSteps { Notice = new Disclosure(3, "Toesig captures this computer's screen only during a supervised school session.", false) };
+        SetupWindow window = ui.Run(() => new SetupWindow(new SetupFlow(steps), _ => { }, null, () => null, new IndicatorSettings(() => false, () => 100, () => true), () => Environment.TickCount64));
+        try
+        {
+            if (!ui.Run(window.StartAsync).Wait(TimeSpan.FromSeconds(10)))
+            {
+                throw new TimeoutException("the setup window did not start");
+            }
+
+            Press(ui, window);
+            ui.Run(() => window.Type("ABCD-EFGH"));
+            steps.Enrolment = new EnrolmentResult(EnrolmentOutcome.NotAccepted);
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.StepShown) == SetupStep.Code && ui.Run(() => window.Cells.Entry.Value) == "ABCDEFGH", "a code refused keeps what was typed, so one character can be put right");
+            steps.Enrolment = new EnrolmentResult(EnrolmentOutcome.Enrolled);
+            steps.Kept = true;
+            Press(ui, window);
+            ui.Run(() => window.Type("Thandi Mokoena", "Mother"));
+            steps.AcceptAnswer = DeviceAnswer.Withdrawn;
+            Press(ui, window);
+            steps.Kept = false;
+            h.Expect(ui.Run(() => window.StepShown) == SetupStep.Welcome, "a consent withdrawn takes setup back to the start");
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.StepShown) == SetupStep.Code && ui.Run(() => window.Cells.Entry.Value).Length == 0 && !ui.Run(() => window.ActionEnabled), "and the code's step is reached again with its cells empty, Continue closed");
+        }
+        finally
+        {
+            ui.Run(window.Close);
+        }
+    }
+
+    private static void Rescaled(Harness h)
+    {
+        h.Section("moved to a display at another scale, setup's window and the chat panel are drawn again at that display's scale, faces and all, as Windows tells a window it has moved");
+
+        using var ui = new InterfaceThread();
+        Typefaces faces = Typefaces.ForProcess(_ => { });
+        var steps = new MadeUpSteps { Kept = true, Notice = new Disclosure(11, string.Join(" ", Enumerable.Repeat("Toesig captures this computer's screen only during a supervised school session.", 30)), false) };
+        SetupWindow window = ui.Run(() =>
+        {
+            var made = new SetupWindow(new SetupFlow(steps), _ => { }, faces, () => null, new IndicatorSettings(() => false, () => 100, () => false), () => Environment.TickCount64);
+            made.Show();
+            return made;
+        });
+        try
+        {
+            h.Expect(Eventually.Reaches(() => ui.Run(() => window.Ready) ? 1 : 0, 1), "the window is on its step");
+            int own = ui.Run(() => window.DeviceDpi), larger = own * 3 / 2;
+            float before = ui.Run(() => window.FacesShown["title"].SizeInPoints);
+            ui.Run(() => ScaleChanged(window, larger));
+            float after = ui.Run(() => window.FacesShown["title"].SizeInPoints);
+            List<string> faults = ui.Run(() => LayoutFaults(window));
+            h.Expect(ui.Run(() => window.DeviceDpi) == larger && Math.Abs(after - (before * larger / own)) < 0.05f, $"told it is on a display half as large again, its faces are made again half as large again, from the computer's own scale ({before} to {after} points)");
+            h.Expect(faults.Count == 0, "and it is laid out again at that scale, nothing outside it or over anything else" + (faults.Count == 0 ? "" : ": " + string.Join("; ", faults.Take(3))));
+            ui.Run(() => ScaleChanged(window, own));
+            h.Expect(Math.Abs(ui.Run(() => window.FacesShown["title"].SizeInPoints) - before) < 0.05f && ui.Run(() => LayoutFaults(window)).Count == 0, "and moved back, it is at the computer's own scale again");
+        }
+        finally
+        {
+            ui.Run(window.Close);
+        }
+
+        using var panel = new WindowsChatPanel(ui, _ => true, () => null, () => faces, new IndicatorSettings(() => false, () => 100));
+        panel.Present([new ChatEntry("m1", ChatAuthor.Teacher, "Ms Dube", "Please start on question 4.", false, true)], null, away: false);
+        float body = panel.FacesShown()["body"].SizeInPoints;
+        int panelOwn = ui.Run(() => Control.FromHandle(panel.Handle)!.DeviceDpi);
+        ui.Run(() => ScaleChanged((Form)Control.FromHandle(panel.Handle)!, panelOwn * 3 / 2));
+        h.Expect(Math.Abs(panel.FacesShown()["body"].SizeInPoints - (body * 1.5f)) < 0.05f && panel.QuietFits().All(fit => fit.Width >= fit.Needed), "and the chat panel, told the same, makes its faces again at that scale and fits its buttons to them");
+        ui.Run(() => ScaleChanged((Form)Control.FromHandle(panel.Handle)!, panelOwn));
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
+    }
+
+    // WM_DPICHANGED as Windows sends it when a window moves to a display at another scale: the new scale in both halves of the first argument
+    // and, in the second, the size Windows suggests, which is the old one grown by the displays' ratio.
+    private static void ScaleChanged(Form form, int dpi)
+    {
+        Rectangle bounds = form.Bounds;
+        float ratio = dpi / (float)form.DeviceDpi;
+        var suggested = new Rect { Left = bounds.Left, Top = bounds.Top, Right = bounds.Left + (int)(bounds.Width * ratio), Bottom = bounds.Top + (int)(bounds.Height * ratio) };
+        nint memory = Marshal.AllocHGlobal(Marshal.SizeOf<Rect>());
+        try
+        {
+            Marshal.StructureToPtr(suggested, memory, fDeleteOld: false);
+            _ = SendPointer(form.Handle, 0x02E0, (dpi << 16) | dpi, memory);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(memory);
+        }
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern nint SendPointer(nint window, int message, nint wParam, nint lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    private static void Segments(Harness h)
+    {
+        h.Section("the steps' segments: filled in ink up to where the parent is, and under high contrast the steps to come outlined, since there both colours are one");
+
+        foreach ((string what, SetupColours colours) in new[] { ("the design's palette", SetupColours.Toesig), ("Windows' high contrast", SetupColours.FromSystem()) })
+        {
+            using var picture = new Bitmap(200, 20);
+            using (Graphics g = Graphics.FromImage(picture))
+            {
+                g.Clear(colours.Ground);
+                StepProgress.Paint(g, new Rectangle(0, 4, 136, 8), 2, 5, colours, px => px);
+            }
+
+            // Segment 0 is done and segment 4 is to come; each 24 wide with gaps of 4, so their middles are at 12 and 124, their top edges at 4.
+            Color done = picture.GetPixel(12, 8), middle = picture.GetPixel(124, 8), edge = picture.GetPixel(124, 4);
+            bool apart = colours.HighContrast
+                ? done.ToArgb() == colours.Ink.ToArgb() && middle.ToArgb() == colours.Ground.ToArgb() && edge.ToArgb() == colours.Ink.ToArgb()
+                : done.ToArgb() == colours.Ink.ToArgb() && middle.ToArgb() == colours.Hairline.ToArgb();
+            h.Expect(apart, $"in {what} the steps done and the steps to come are told apart (done {done}, to come {middle}, its edge {edge})");
+        }
+    }
+
+    private static void Rings(Harness h)
+    {
+        h.Section("the keyboard's ring on a primary button reads on any school's accent, and under high contrast in Windows' own colours");
+
+        using var ui = new InterfaceThread();
+        foreach ((string what, SetupTheme theme, bool contrast) in new[]
+        {
+            ("the product's coral", SetupTheme.ProductDefault, false),
+            ("a navy school with white words", new SetupTheme(ToesigPalette.Parse("#1a237e")!.Value, ToesigPalette.Parse("#ffffff")!.Value, "Navy School"), false),
+            ("a pale school with ink words", new SetupTheme(ToesigPalette.Parse("#ffe082")!.Value, ToesigPalette.Parse("#13110b")!.Value, "Pale School"), false),
+            ("Windows' high contrast", SetupTheme.FromSystem(), true),
+        })
+        {
+            (Color ring, Color fill) = ui.Run(() =>
+            {
+                using var font = Typefaces.SystemMonoFont(10.5f);
+                using var button = new ToesigButton(ButtonKind.Primary, theme, font, SetupColours.For(contrast));
+                return (button.FocusRing, theme.Accent);
+            });
+            // Under high contrast the colours are the person's own, whatever they measure, so the ring is held to being theirs, not to a ratio.
+            h.Expect(contrast ? ring == SystemColors.HighlightText : ToesigPalette.Contrast(ring, fill) >= 4.5, contrast ? $"on {what} the ring is Windows' highlight text, the person's own colour for words on the highlight" : $"on {what} the ring is the button's own text colour, at {ToesigPalette.Contrast(ring, fill):0.0}:1 against the fill");
+        }
+    }
+
+    // The face and colour a rich text box holds at a character, asked of the box itself: Windows Forms' own answer names a face only as one it
+    // can make, and a face loaded for the process alone is not one, so it would say Microsoft Sans Serif whatever the box draws.
+    private static (string Face, Color Colour) Styled(RichTextBox box, int index)
+    {
+        box.Select(index, 1);
+        var format = new CharFormat { Size = (uint)Marshal.SizeOf<CharFormat>(), Mask = 0x20000000 | 0x40000000 };
+        _ = SendCharFormat(box.Handle, 0x043A, 1, ref format);
+        box.Select(0, 0);
+        return (format.Face, Color.FromArgb(format.TextColour & 0xff, (format.TextColour >> 8) & 0xff, (format.TextColour >> 16) & 0xff));
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageW", CharSet = CharSet.Unicode)]
+    private static extern nint SendCharFormat(nint window, int message, nint which, ref CharFormat format);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct CharFormat
+    {
+        public uint Size;
+        public uint Mask;
+        public uint Effects;
+        public int Height;
+        public int Offset;
+        public int TextColour;
+        public byte CharacterSet;
+        public byte PitchAndFamily;
+
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string Face;
+    }
+
     private static void Press(InterfaceThread ui, SetupWindow window)
     {
         Task pressed = ui.Run(window.PressAsync);
@@ -511,6 +1234,8 @@ internal static class SetupTests
             ("/api/device/consent", "empty") => new ServedAnswer(201, ""),
             ("/api/device/consent", "other") => new ServedAnswer(201, "{\"consent\":{\"id\":\"c1\",\"acceptedAt\":\"2026-12-03T05:00:00.000Z\",\"disclosureVersion\":6}}"),
             ("/api/device/consent", _) => new ServedAnswer(201, "{\"consent\":{\"id\":\"c1\",\"acceptedAt\":\"2026-12-03T05:00:00.000Z\",\"disclosureVersion\":7}}"),
+            ("/api/agent/theme", "held") => new ServedAnswer(0),
+            ("/api/agent/theme", _) => new ServedAnswer(200, "{\"displayName\":\"Riverside Primary\",\"accentColour\":\"#2f6f4e\",\"foregroundColour\":\"#ffffff\",\"hasLogo\":false,\"version\":3}", ETag: "W/\"riverside-3\""),
             _ => new ServedAnswer(404),
         });
         LaunchConfiguration where = LaunchConfiguration.Create("https://" + TestAuthority.Host, "wss://" + TestAuthority.Host + "/ws", Guid.NewGuid().ToString("D"), [TestAuthority.PinOf(authority.Server)], authority.WriteRoot(folder)).Configuration
@@ -557,6 +1282,27 @@ internal static class SetupTests
         h.Expect(client.AcceptAsync("Thandi Mokoena", "Mother", 7).GetAwaiter().GetResult() == DeviceAnswer.Failed, "an answer recording another version is not taken as this acceptance");
         int before = server.Requests.Count;
         h.Expect(client.AcceptAsync("   ", "Mother", 7).GetAwaiter().GetResult() == DeviceAnswer.Failed && client.AcceptAsync(new string('n', 201), "Mother", 7).GetAwaiter().GetResult() == DeviceAnswer.Failed && server.Requests.Count == before, "and a name empty or longer than the server takes is never sent");
+
+        h.Section("setup asks the school for its branding with the credential just kept, keeps it where the window and the indicator read it, and waits three seconds at most (ADR-0086 decision 6, development build)");
+        string keyName = @"Software\Toesig\Tests\" + Guid.NewGuid().ToString("N");
+        try
+        {
+            using RegistryKey root = Registry.CurrentUser.CreateSubKey(keyName);
+            var branding = new Toesig.Agent.Core.Theme.ThemeCache(Path.Combine(folder, "branding"), where.Tenant);
+            var steps = new WindowsSetupSteps(where, store, http, "0.1.0", folder, Path.Combine(folder, "native"), root, branding, _ => { });
+            answer = "status";
+            steps.RefreshBrandingAsync().GetAwaiter().GetResult();
+            h.Expect(branding.Read() is { DisplayName: "Riverside Primary", AccentColour: "#2f6f4e", ForegroundColour: "#ffffff" } && server.Requests[^1].Path == "/api/agent/theme", "the school's branding is fetched with the credential and kept in the cache the window reads after the code");
+            h.Expect(SetupTheme.For(SetupStep.Disclosure, branding.Read) == new SetupTheme(ToesigPalette.Parse("#2f6f4e")!.Value, ToesigPalette.Parse("#ffffff")!.Value, "Riverside Primary"), "so the step after the code wears the school's colours, on a first install as on any other");
+            answer = "held";
+            var waited = Stopwatch.StartNew();
+            steps.RefreshBrandingAsync().GetAwaiter().GetResult();
+            h.Expect(waited.Elapsed < TimeSpan.FromSeconds(8) && waited.Elapsed >= TimeSpan.FromSeconds(2.5) && branding.Read() is { DisplayName: "Riverside Primary" }, $"a school that does not answer is given up after three seconds, cancelled rather than left to write later, and the branding kept stays ({waited.Elapsed.TotalSeconds:0.0} seconds)");
+        }
+        finally
+        {
+            Registry.CurrentUser.DeleteSubKeyTree(keyName, throwOnMissingSubKey: false);
+        }
     }
 #endif
 
@@ -607,7 +1353,19 @@ internal static class SetupTests
 
         public Task<EnrolmentResult> RedeemAsync(string code) => Enrolment is null ? throw new InvalidOperationException("the test's enrolment throws") : Task.FromResult(Enrolment);
 
-        public Task<DeviceAnswer> StatusAsync() => Task.FromResult(Status);
+        public TaskCompletionSource<DeviceAnswer>? StatusHold { get; set; }
+
+        public int BrandingAsks { get; private set; }
+
+        public bool BrandingThrows { get; set; }
+
+        public Task<DeviceAnswer> StatusAsync() => StatusHold?.Task ?? Task.FromResult(Status);
+
+        public Task RefreshBrandingAsync()
+        {
+            BrandingAsks++;
+            return BrandingThrows ? throw new HttpRequestException("the test's branding refuses") : Task.CompletedTask;
+        }
 
         public Task<(DeviceAnswer Answer, Disclosure? Disclosure)> DisclosureAsync()
         {

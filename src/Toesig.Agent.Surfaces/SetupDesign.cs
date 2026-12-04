@@ -62,7 +62,10 @@ internal static class ToesigPalette
     }
 }
 
-/// <summary>The setup window's measures, in pixels at 96 dots per inch, as the macOS agent's SetupLayout sets them.</summary>
+/// <summary>
+/// The setup window's measures, in pixels at 96 dots per inch, as the macOS agent's SetupLayout and its column's spacing set them. Windows
+/// stacks what the Mac sets side by side only when Windows' text size leaves no room, and scrolls the column only when the step cannot fit.
+/// </summary>
 internal static class SetupLayout
 {
     public static readonly Size WindowSize = new(640, 700);
@@ -76,6 +79,62 @@ internal static class SetupLayout
 
     /// <summary>Roughly 62 characters of the lede: the website's measure.</summary>
     public const int LedeMeasure = 520;
+
+    /// <summary>The column's top below the top bar's rule and the least space kept above the footer's rule.</summary>
+    public const int ColumnTop = 32;
+
+    public const int ColumnFloor = 24;
+
+    /// <summary>The gaps after the eyebrow, the title, the lede and each thing the step asks for (the Mac's 14, 16, 28 and 16).</summary>
+    public const int AfterEyebrow = 14;
+
+    public const int AfterTitle = 16;
+
+    public const int AfterLede = 28;
+
+    public const int AfterThing = 16;
+
+    /// <summary>Between the two fields set side by side and between a field's label and the field.</summary>
+    public const int FieldGap = 16;
+
+    public const int LabelGap = 8;
+
+    /// <summary>Between the action and the hint beside it in the footer; the hint's widest and narrowest there.</summary>
+    public const int FooterGap = 12;
+
+    public const int HintMeasure = 240;
+
+    public const int HintNarrowest = 160;
+
+    /// <summary>The notice's document is never shorter than this, so a useful part of it shows beside the title (the Mac's 140).</summary>
+    public const int DocumentFloor = 140;
+
+    /// <summary>The space inside the document's frame.</summary>
+    public const int DocumentPad = 14;
+}
+
+/// <summary>
+/// How the program's hand-laid-out windows scale (ADR-0086): every length is in pixels at 96 dots per inch and scaled to the display's own,
+/// and every face by the display's dots per inch over the computer's own, which Windows Forms' text drawing counts a face's points in, so a
+/// window on a display at a scale other than the one the computer started with is still drawn at its own. A window reads the computer's
+/// own as its scale before Windows makes it, when it is that. Windows Forms' own scaling is off for these windows: it scales a window the
+/// moment it is asked to, before anything is in it, and never the size set after.
+/// </summary>
+[SupportedOSPlatform("windows")]
+internal static class Scaling
+{
+    /// <summary>What a face's size is multiplied by on a display at <paramref name="deviceDpi"/> on a computer at <paramref name="systemDpi"/>.</summary>
+    public static float FontFactor(int deviceDpi, int systemDpi) => deviceDpi / (float)Math.Max(1, systemDpi);
+
+    /// <summary>A face's ascent in pixels as Windows' text drawing sets it, for putting two faces on one baseline.</summary>
+    public static float Ascent(Font font)
+    {
+        ArgumentNullException.ThrowIfNull(font);
+        FontFamily family = font.FontFamily;
+        int ascent = family.GetCellAscent(font.Style), descent = family.GetCellDescent(font.Style);
+        int height = TextRenderer.MeasureText("Ag", font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Height;
+        return ascent + descent == 0 ? height : height * ascent / (float)(ascent + descent);
+    }
 }
 
 /// <summary>
@@ -158,13 +217,16 @@ internal interface IDeclaresContrast
 /// it as one. Primary: the school's accent as a fill with the server's text colour on it, square, the label in the mono face; hover is a ring
 /// inside its edge, never a change of fill, because the text colour was derived against the full accent. Secondary: outlined in ink,
 /// inverted on hover. Quiet: a word, underlined so it reads as pressable without colour. Disabled is the website's 45%. Keyboard focus is
-/// ink, never the accent, which a school with a pale colour would make invisible.
+/// a ring in the colour of the button's own words, which reads against what is under it: on a primary button the server's text colour
+/// for the accent, held to 4.5:1 against it, so neither a pale school colour nor a dark one hides it; elsewhere ink. Under Windows' high
+/// contrast every colour is Windows' own, a disabled button in its grey text. A label too long for the width it is given wraps.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal sealed class ToesigButton : Button, IDeclaresContrast
 {
     private const double DisabledStrength = 0.45;
     private const int LabelPadding = 24;
+    private const int VerticalPadding = 12;
     private SetupTheme _theme;
     private bool _hovering;
     private bool _pressed;
@@ -215,14 +277,30 @@ internal sealed class ToesigButton : Button, IDeclaresContrast
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public int HorizontalPadding { get; set; } = LabelPadding;
 
+    /// <summary>The widest it may be, in pixels, nought for no limit: a label wider than this wraps rather than leaving the window.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int MaximumWidth { get; set; }
+
     public (Color Foreground, Color Background)? DeclaredContrast => !Enabled ? null
         : Kind == ButtonKind.Primary ? (_theme.OnAccent, _theme.Accent)
         : (Colours.Ink, Backdrop);
 
+    /// <summary>The colour of the keyboard's ring as it is drawn now, for the tests.</summary>
+    internal Color FocusRing => Kind == ButtonKind.Primary ? _theme.OnAccent : Colours.Ink;
+
     public override Size GetPreferredSize(Size proposedSize)
     {
-        int width = TextRenderer.MeasureText(Text, Font).Width + LogicalToDeviceUnits(HorizontalPadding * 2);
-        return new Size(Kind == ButtonKind.Quiet ? width : Math.Max(width, LogicalToDeviceUnits(96)), LogicalToDeviceUnits(TargetHeight));
+        int pad = LogicalToDeviceUnits(HorizontalPadding);
+        Size line = TextRenderer.MeasureText(Text, Font, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+        int width = line.Width + (pad * 2), words = line.Height;
+        if (MaximumWidth > 0 && width > MaximumWidth)
+        {
+            width = MaximumWidth;
+            words = TextRenderer.MeasureText(Text, Font, new Size(Math.Max(1, width - (pad * 2)), int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
+        }
+
+        int height = Math.Max(LogicalToDeviceUnits(TargetHeight), words + LogicalToDeviceUnits(VerticalPadding));
+        return new Size(Kind == ButtonKind.Quiet ? width : Math.Max(width, Math.Min(LogicalToDeviceUnits(96), MaximumWidth > 0 ? MaximumWidth : int.MaxValue)), height);
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -231,19 +309,25 @@ internal sealed class ToesigButton : Button, IDeclaresContrast
         var all = new Rectangle(Point.Empty, Size);
         Color under = Backdrop;
         Color text;
-        Color Faded(Color colour, Color over) => Enabled ? colour : ToesigPalette.Blend(over, colour, DisabledStrength);
+        bool system = Colours.HighContrast;
+        Color Faded(Color colour, Color over) => Enabled ? colour : system ? SystemColors.GrayText : ToesigPalette.Blend(over, colour, DisabledStrength);
         switch (Kind)
         {
             case ButtonKind.Primary:
-                Color fill = Faded(_theme.Accent, Backdrop);
+                // Disabled under high contrast is Windows' grey text outlined on the page, never a blend Windows' colours do not have.
+                Color fill = system && !Enabled ? Backdrop : Faded(_theme.Accent, Backdrop);
                 using (var brush = new SolidBrush(fill))
                 {
                     g.FillRectangle(brush, all);
                 }
 
-                if (Enabled && (_hovering || _pressed))
+                if (system && !Enabled)
                 {
-                    Stroke(g, all, ToesigPalette.Blend(fill, Colours.Ink, _pressed ? 0.5 : 0.3), LogicalToDeviceUnits(2));
+                    Stroke(g, all, SystemColors.GrayText, 1);
+                }
+                else if (Enabled && (_hovering || _pressed))
+                {
+                    Stroke(g, all, system ? _theme.OnAccent : ToesigPalette.Blend(fill, Colours.Ink, _pressed ? 0.5 : 0.3), LogicalToDeviceUnits(2));
                 }
 
                 under = fill;
@@ -273,10 +357,22 @@ internal sealed class ToesigButton : Button, IDeclaresContrast
         }
 
         using Font label = Kind == ButtonKind.Quiet ? new Font(Font, FontStyle.Underline) : new Font(Font, Font.Style);
-        TextRenderer.DrawText(g, Text, label, all, text, under, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+        int pad = LogicalToDeviceUnits(HorizontalPadding), inner = Math.Max(1, Width - (pad * 2));
+        if (TextRenderer.MeasureText(Text, label, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width <= inner || Kind == ButtonKind.Quiet)
+        {
+            TextRenderer.DrawText(g, Text, label, all, text, under, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+        }
+        else
+        {
+            // Wrapped, and centred by hand: Windows centres only a single line.
+            const TextFormatFlags wrapped = TextFormatFlags.WordBreak | TextFormatFlags.HorizontalCenter | TextFormatFlags.NoPrefix;
+            int height = TextRenderer.MeasureText(Text, label, new Size(inner, int.MaxValue), wrapped).Height;
+            TextRenderer.DrawText(g, Text, label, new Rectangle(pad, Math.Max(0, (Height - height) / 2), inner, height), text, under, wrapped);
+        }
+
         if (Focused && ShowFocusCues)
         {
-            Stroke(g, Rectangle.Inflate(all, -LogicalToDeviceUnits(3), -LogicalToDeviceUnits(3)), Colours.Ink, LogicalToDeviceUnits(2));
+            Stroke(g, Rectangle.Inflate(all, -LogicalToDeviceUnits(3), -LogicalToDeviceUnits(3)), Enabled ? FocusRing : text, LogicalToDeviceUnits(2));
         }
     }
 
@@ -353,6 +449,7 @@ internal enum ButtonKind
 /// <summary>
 /// The website's field (design system section 5): sunken behind it, an edge border because the border is the control, ink and heavier
 /// while it has the keyboard, 44 pixels, in the sans. A real Windows text box inside, so typing, the clipboard and Narrator are Windows' own.
+/// A prompt shown while it is empty is drawn in the muted colour, never in the grey Windows would draw it in, which is under 4.5:1 here.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal sealed class ToesigField : Panel, IDeclaresContrast
@@ -360,12 +457,13 @@ internal sealed class ToesigField : Panel, IDeclaresContrast
     private const int Inset = 14;
 
     private readonly SetupColours _colours;
+    private readonly PromptedBox _box;
 
     public ToesigField(Font font, string accessibleName, int maxLength, SetupColours colours)
     {
         _colours = colours ?? throw new ArgumentNullException(nameof(colours));
         // The box first: setting this panel's height lays it out, and the layout places the box.
-        Box = new TextBox
+        Box = _box = new PromptedBox
         {
             BorderStyle = BorderStyle.None,
             BackColor = colours.Sunken,
@@ -373,6 +471,7 @@ internal sealed class ToesigField : Panel, IDeclaresContrast
             Font = font,
             MaxLength = maxLength,
             AccessibleName = accessibleName,
+            PromptColour = colours.Muted,
         };
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         Height = SetupLayout.ControlHeight;
@@ -385,6 +484,24 @@ internal sealed class ToesigField : Panel, IDeclaresContrast
 
     /// <summary>The text box the parent types into.</summary>
     public TextBox Box { get; }
+
+    /// <summary>The prompt shown while the field is empty and does not have the keyboard, in the muted colour.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public string Placeholder
+    {
+        get => _box.Prompt;
+        set
+        {
+            _box.Prompt = value ?? "";
+            _box.Invalidate();
+        }
+    }
+
+    /// <summary>The prompt's colour.</summary>
+    public Color PlaceholderColour => _box.PromptColour;
+
+    /// <summary>Whether the prompt is drawn now: the field empty and without the keyboard.</summary>
+    public bool PlaceholderShowing => _box.Prompting;
 
     public (Color Foreground, Color Background)? DeclaredContrast => (_colours.Ink, _colours.Sunken);
 
@@ -407,6 +524,48 @@ internal sealed class ToesigField : Panel, IDeclaresContrast
 
         (Color colour, int width) = Border;
         ToesigButton.Stroke(e.Graphics, ClientRectangle, colour, width);
+    }
+
+    /// <summary>A Windows text box that draws its own prompt, in a colour of the design's, after Windows has drawn the box.</summary>
+    private sealed class PromptedBox : TextBox
+    {
+        private const int PaintMessage = 0x000F;
+
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public string Prompt { get; set; } = "";
+
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        public Color PromptColour { get; set; }
+
+        public bool Prompting => Prompt.Length > 0 && TextLength == 0 && !Focused;
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if (m.Msg == PaintMessage && Prompting)
+            {
+                using Graphics g = CreateGraphics();
+                TextRenderer.DrawText(g, Prompt, Font, ClientRectangle, PromptColour, BackColor, TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+            }
+        }
+
+        protected override void OnTextChanged(EventArgs e)
+        {
+            base.OnTextChanged(e);
+            Invalidate();
+        }
+
+        protected override void OnGotFocus(EventArgs e)
+        {
+            base.OnGotFocus(e);
+            Invalidate();
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            base.OnLostFocus(e);
+            Invalidate();
+        }
     }
 }
 
@@ -516,7 +675,7 @@ internal sealed class WordmarkPill : Control, IDeclaresContrast
     public override Size GetPreferredSize(Size proposedSize)
     {
         Size text = TextRenderer.MeasureText(Text, Font, Size.Empty, TextFormatFlags.NoPadding);
-        return new Size(text.Width + 24, text.Height + 10);
+        return new Size(text.Width + LogicalToDeviceUnits(24), text.Height + LogicalToDeviceUnits(10));
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -545,49 +704,50 @@ internal sealed class WordmarkPill : Control, IDeclaresContrast
 
 /// <summary>
 /// One segment for each step, filled in ink up to where the parent is: a graphic, the same fact as the eyebrow's words, so nothing is said by
-/// it alone (WCAG 1.4.1). Ink, not the school's accent, so it reads on the bone whatever a school picks.
+/// it alone (WCAG 1.4.1). Ink, not the school's accent, so it reads on the bone whatever a school picks. Painted by the window rather than
+/// being a control, so Narrator, which hears the eyebrow, is not told the same thing twice. Under Windows' high contrast the steps still to
+/// come are outlined rather than filled, since there both colours are Windows' one text colour.
 /// </summary>
 [SupportedOSPlatform("windows")]
-internal sealed class StepProgress : Control
+internal static class StepProgress
 {
     private const int SegmentWidth = 24;
+    private const int SegmentHeight = 4;
     private const int Gap = 4;
-    private readonly SetupColours _colours;
-    private int _current;
-    private int _total = 1;
 
-    public StepProgress(SetupColours colours)
+    /// <summary>How much room the segments take, at the scale <paramref name="px"/> gives.</summary>
+    public static Size Measure(int total, Func<int, int> px)
     {
-        _colours = colours ?? throw new ArgumentNullException(nameof(colours));
-        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
-        TabStop = false;
-        AccessibleRole = AccessibleRole.Graphic;
-        Height = 4;
+        ArgumentNullException.ThrowIfNull(px);
+        total = Math.Max(1, total);
+        return new Size(px((total * SegmentWidth) + ((total - 1) * Gap)), Math.Max(2, px(SegmentHeight)));
     }
 
-    /// <summary>Where the parent is: <paramref name="current"/> steps of <paramref name="total"/> filled.</summary>
-    public void Show(int current, int total, string spoken)
+    /// <summary>The segments in <paramref name="area"/>: <paramref name="current"/> of <paramref name="total"/> filled.</summary>
+    public static void Paint(Graphics g, Rectangle area, int current, int total, SetupColours colours, Func<int, int> px)
     {
-        _current = current;
-        _total = Math.Max(1, total);
-        AccessibleName = spoken;
-        Size = new Size(LogicalToDeviceUnits((_total * SegmentWidth) + ((_total - 1) * Gap)), LogicalToDeviceUnits(4));
-        Invalidate();
-    }
-
-    /// <summary>The segments filled, for the tests.</summary>
-    internal int Filled => _current;
-
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        using var done = new SolidBrush(_colours.Ink);
-        using var rest = new SolidBrush(_colours.Hairline);
-        using var ground = new SolidBrush(BackColor);
-        e.Graphics.FillRectangle(ground, ClientRectangle);
-        int width = LogicalToDeviceUnits(SegmentWidth), gap = LogicalToDeviceUnits(Gap);
-        for (int i = 0; i < _total; i++)
+        ArgumentNullException.ThrowIfNull(g);
+        ArgumentNullException.ThrowIfNull(colours);
+        ArgumentNullException.ThrowIfNull(px);
+        total = Math.Max(1, total);
+        int width = px(SegmentWidth), gap = px(Gap);
+        using var done = new SolidBrush(colours.Ink);
+        using var rest = new SolidBrush(colours.Hairline);
+        for (int i = 0; i < total; i++)
         {
-            e.Graphics.FillRectangle(i < _current ? done : rest, i * (width + gap), 0, width, Height);
+            var segment = new Rectangle(area.X + (i * (width + gap)), area.Y, width, area.Height);
+            if (i < current)
+            {
+                g.FillRectangle(done, segment);
+            }
+            else if (colours.HighContrast)
+            {
+                ToesigButton.Stroke(g, segment, colours.Ink, 1);
+            }
+            else
+            {
+                g.FillRectangle(rest, segment);
+            }
         }
     }
 }
@@ -647,27 +807,44 @@ internal sealed class NoticeBox : Panel, IDeclaresContrast
 
     public (Color Foreground, Color Background)? DeclaredContrast => Showing ? (Words.ForeColor, Fill) : null;
 
-    /// <summary>Shows <paramref name="text"/> as <paramref name="kind"/>, or nothing for an empty text; said to Narrator.</summary>
+    /// <summary>
+    /// Shows <paramref name="text"/> as <paramref name="kind"/>, or nothing for an empty text; said to Narrator once. The label says its own
+    /// change (Windows Forms raises it for a live label whose accessible object exists, so that object is made first); the same words said
+    /// again, after something the parent pressed, are said again.
+    /// </summary>
     public void Say(string text, NoticeKind kind, int width)
     {
+        ArgumentNullException.ThrowIfNull(text);
+        bool again = text.Length > 0 && Words.Text == text;
+        if (Words.IsHandleCreated)
+        {
+            _ = Words.AccessibilityObject;
+        }
+
         _kind = kind;
         Words.ForeColor = kind == NoticeKind.Error ? _colours.Danger : _colours.Ink;
-        int left = LogicalToDeviceUnits(kind == NoticeKind.Error ? 16 : 19), right = LogicalToDeviceUnits(16), pad = LogicalToDeviceUnits(12);
-        Words.MaximumSize = new Size(Math.Max(0, width - left - right), 0);
         Words.Text = text;
         Showing = text.Length > 0;
         Visible = Showing;
+        Rewrap(width);
+        if (again && Words.IsHandleCreated)
+        {
+            Words.AccessibilityObject.RaiseLiveRegionChanged();
+        }
+
+        Invalidate();
+    }
+
+    /// <summary>The words wrapped again to <paramref name="width"/>, said to nobody: the window was resized, nothing new was said.</summary>
+    public void Rewrap(int width)
+    {
+        int left = LogicalToDeviceUnits(_kind == NoticeKind.Error ? 16 : 19), right = LogicalToDeviceUnits(16), pad = LogicalToDeviceUnits(12);
+        Words.MaximumSize = new Size(Math.Max(1, width - left - right), 0);
         if (Showing)
         {
             Words.Location = new Point(left, pad);
             Size = new Size(width, Words.PreferredSize.Height + (pad * 2));
-            if (Words.IsHandleCreated)
-            {
-                Words.AccessibilityObject.RaiseLiveRegionChanged();
-            }
         }
-
-        Invalidate();
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -680,7 +857,7 @@ internal sealed class NoticeBox : Panel, IDeclaresContrast
 
         if (_kind == NoticeKind.Error)
         {
-            ToesigButton.Stroke(g, ClientRectangle, ToesigPalette.Blend(Fill, _colours.Danger, 0.4), 1);
+            ToesigButton.Stroke(g, ClientRectangle, _colours.HighContrast ? _colours.Ink : ToesigPalette.Blend(Fill, _colours.Danger, 0.4), 1);
         }
         else
         {
@@ -701,7 +878,9 @@ internal enum NoticeKind
 /// <summary>
 /// The enrolment code as two groups of four cells and a dash, in the mono face (as the macOS agent's CodeEntryView): the shape of the thing
 /// shown before anything is typed, and the wrong cell visible at a glance. What a keystroke or a paste means is <see cref="EnrolmentCodeEntry"/>'s;
-/// this draws it and owns the keyboard. Narrator hears one control, "Enrolment code, eight characters", and its value.
+/// this draws it and owns the keyboard, and a right-click offers Paste, as a text box would. Narrator hears one control, "Enrolment code,
+/// eight characters", and its value. The cells grow with Windows' text size, and when a row of eight would not fit the window the second
+/// group goes under the first.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal sealed class CodeCells : Control
@@ -710,7 +889,13 @@ internal sealed class CodeCells : Control
     public const int CellGap = 8;
     public const int GroupGap = 40;
 
+    /// <summary>Between the two groups when one is under the other.</summary>
+    public const int RowGap = 12;
+
     private readonly SetupColours _colours;
+    private int _percent = 100;
+    private bool _stacked;
+    private char? _firstHalf;
 
     public CodeCells(Font font, SetupColours colours)
     {
@@ -721,8 +906,35 @@ internal sealed class CodeCells : Control
         AccessibleRole = AccessibleRole.Text;
         AccessibleName = SetupCopy.CodeEntryName;
         AccessibleDescription = SetupCopy.CodeEntryHelp;
-        Rectangle last = CellBounds(EnrolmentCodeEntry.Length - 1);
-        Size = new Size(last.Right, last.Bottom);
+        var paste = new ToolStripMenuItem("Paste", null, (_, _) => PasteFromClipboard()) { AccessibleName = "Paste" };
+        ContextMenuStrip = new ContextMenuStrip();
+        ContextMenuStrip.Items.Add(paste);
+        ContextMenuStrip.Opening += (_, _) => paste.Enabled = ClipboardHoldsText();
+        Size = Natural(stacked: false);
+    }
+
+    /// <summary>Windows' text size, as a percentage: the cells grow with the characters in them.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int TextPercent
+    {
+        get => _percent;
+        set
+        {
+            _percent = Math.Clamp(value, 100, 225);
+            Size = Natural(_stacked);
+            Invalidate();
+        }
+    }
+
+    /// <summary>Whether the second group is under the first, for the tests.</summary>
+    internal bool Stacked => _stacked;
+
+    /// <summary>Sizes the cells for <paramref name="width"/>: one row of eight when it fits, the second group under the first when not.</summary>
+    public void Fit(int width)
+    {
+        _stacked = Natural(stacked: false).Width > width;
+        Size = Natural(_stacked);
+        Invalidate();
     }
 
     /// <summary>What the cells hold, and the rules for changing it.</summary>
@@ -747,16 +959,20 @@ internal sealed class CodeCells : Control
     /// <summary>Characters typed.</summary>
     public void TypeText(string text) => AfterChange(Entry.Type(text ?? ""));
 
-    /// <summary>Where cell <paramref name="index"/> is drawn, at this display's scale.</summary>
-    internal Rectangle CellBounds(int index)
-    {
-        int side = LogicalToDeviceUnits(CellSide), gap = LogicalToDeviceUnits(CellGap), groupGap = LogicalToDeviceUnits(GroupGap);
-        int group = index / EnrolmentCodeEntry.GroupLength, within = index % EnrolmentCodeEntry.GroupLength;
-        int groupWidth = (EnrolmentCodeEntry.GroupLength * side) + ((EnrolmentCodeEntry.GroupLength - 1) * gap);
-        return new Rectangle((group * (groupWidth + groupGap)) + (within * (side + gap)), 0, side, side);
-    }
+    /// <summary>Where cell <paramref name="index"/> is drawn, at this display's scale and Windows' text size.</summary>
+    internal Rectangle CellBounds(int index) => CellBounds(index, _stacked);
 
     protected override AccessibleObject CreateAccessibilityInstance() => new Accessible(this);
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            ContextMenuStrip?.Dispose();
+        }
+
+        base.Dispose(disposing);
+    }
 
     protected override bool IsInputKey(Keys keyData) =>
         (keyData & Keys.KeyCode) is Keys.Left or Keys.Right or Keys.Back or Keys.Delete or Keys.Home or Keys.End || base.IsInputKey(keyData);
@@ -765,19 +981,53 @@ internal sealed class CodeCells : Control
     {
         if (keyData is (Keys.Control | Keys.V) or (Keys.Shift | Keys.Insert))
         {
-            try
-            {
-                PasteText(Clipboard.ContainsText() ? Clipboard.GetText() : "");
-            }
-            catch (System.Runtime.InteropServices.ExternalException)
-            {
-                // The clipboard was held by another program for longer than Windows waits: nothing pasted, nothing lost.
-            }
-
+            PasteFromClipboard();
             return true;
         }
 
         return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    private static bool ClipboardHoldsText()
+    {
+        try
+        {
+            return Clipboard.ContainsText();
+        }
+        catch (System.Runtime.InteropServices.ExternalException)
+        {
+            return false;
+        }
+    }
+
+    private void PasteFromClipboard()
+    {
+        try
+        {
+            PasteText(Clipboard.ContainsText() ? Clipboard.GetText() : "");
+        }
+        catch (System.Runtime.InteropServices.ExternalException)
+        {
+            // The clipboard was held by another program for longer than Windows waits: nothing pasted, nothing lost.
+        }
+    }
+
+    private int Scaled(int logical) => LogicalToDeviceUnits(logical * _percent / 100);
+
+    private Rectangle CellBounds(int index, bool stacked)
+    {
+        int side = Scaled(CellSide), gap = Scaled(CellGap), groupGap = Scaled(GroupGap), rowGap = Scaled(RowGap);
+        int group = index / EnrolmentCodeEntry.GroupLength, within = index % EnrolmentCodeEntry.GroupLength;
+        int groupWidth = (EnrolmentCodeEntry.GroupLength * side) + ((EnrolmentCodeEntry.GroupLength - 1) * gap);
+        return stacked
+            ? new Rectangle(within * (side + gap), group * (side + rowGap), side, side)
+            : new Rectangle((group * (groupWidth + groupGap)) + (within * (side + gap)), 0, side, side);
+    }
+
+    private Size Natural(bool stacked)
+    {
+        Rectangle last = CellBounds(EnrolmentCodeEntry.Length - 1, stacked), endOfFirst = CellBounds(EnrolmentCodeEntry.GroupLength - 1, stacked);
+        return new Size(Math.Max(last.Right, endOfFirst.Right), last.Bottom);
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
@@ -813,10 +1063,32 @@ internal sealed class CodeCells : Control
 
     protected override void OnKeyPress(KeyPressEventArgs e)
     {
-        if (!char.IsControl(e.KeyChar))
+        char typed = e.KeyChar;
+        if (char.IsHighSurrogate(typed))
         {
-            TypeText(e.KeyChar.ToString());
+            // The first half of a character beyond the first plane (an emoji, a mathematical letter): Windows sends its second half next,
+            // and only the two together are a character.
+            _firstHalf = typed;
             e.Handled = true;
+        }
+        else if (char.IsLowSurrogate(typed))
+        {
+            if (_firstHalf is char first)
+            {
+                TypeText(string.Concat(first, typed));
+            }
+
+            _firstHalf = null;
+            e.Handled = true;
+        }
+        else
+        {
+            _firstHalf = null;
+            if (!char.IsControl(typed))
+            {
+                TypeText(typed.ToString());
+                e.Handled = true;
+            }
         }
 
         base.OnKeyPress(e);
@@ -871,11 +1143,15 @@ internal sealed class CodeCells : Control
             }
         }
 
-        // The dash between the groups is the display's, drawn as a bar so it depends on no face.
-        Rectangle lastOfFirst = CellBounds(EnrolmentCodeEntry.GroupLength - 1);
-        int dashWidth = LogicalToDeviceUnits(16), dashHeight = LogicalToDeviceUnits(2);
-        using var dash = new SolidBrush(_colours.Muted);
-        g.FillRectangle(dash, lastOfFirst.Right + ((LogicalToDeviceUnits(GroupGap) - dashWidth) / 2), (lastOfFirst.Height - dashHeight) / 2, dashWidth, dashHeight);
+        // The dash between the groups is the display's, drawn as a bar so it depends on no face; with one group under the other, the rows
+        // part them instead.
+        if (!_stacked)
+        {
+            Rectangle lastOfFirst = CellBounds(EnrolmentCodeEntry.GroupLength - 1);
+            int dashWidth = Scaled(16), dashHeight = Math.Max(1, Scaled(2));
+            using var dash = new SolidBrush(_colours.Muted);
+            g.FillRectangle(dash, lastOfFirst.Right + ((Scaled(GroupGap) - dashWidth) / 2), (lastOfFirst.Height - dashHeight) / 2, dashWidth, dashHeight);
+        }
     }
 
     private void AfterChange((EnrolmentCodeEntry.RefusalKind Kind, string Character)? refusal)
@@ -913,5 +1189,150 @@ internal sealed class CodeCells : Control
         }
 
         public override AccessibleRole Role => AccessibleRole.Text;
+    }
+}
+
+/// <summary>
+/// Why a keystroke or a paste in the code was refused, directly under the cells so it is read with them (as the macOS agent's): danger on
+/// the page, and when the sentence is about O, 0, I, 1 and L, those five characters in the mono face, which tells them apart where the sans
+/// cannot. A live label, so Narrator hears each refusal, once, and again when the same key is refused again.
+/// </summary>
+[SupportedOSPlatform("windows")]
+internal sealed class RefusalLine : Label, IDeclaresContrast
+{
+    private const TextFormatFlags Piece = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+
+    public RefusalLine(Font sans, Font mono, SetupColours colours)
+    {
+        ArgumentNullException.ThrowIfNull(colours);
+        Font = sans ?? throw new ArgumentNullException(nameof(sans));
+        Mono = mono ?? throw new ArgumentNullException(nameof(mono));
+        AutoSize = false;
+        UseMnemonic = false;
+        ForeColor = colours.Danger;
+        BackColor = colours.Ground;
+        LiveSetting = System.Windows.Forms.Automation.AutomationLiveSetting.Assertive;
+        Visible = false;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+    }
+
+    /// <summary>The face the five characters are set in.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public Font Mono { get; set; }
+
+    /// <summary>Whether it holds a refusal, whether or not its window is on the screen yet.</summary>
+    public bool Showing => Text.Length > 0;
+
+    public (Color Foreground, Color Background)? DeclaredContrast => Showing ? (ForeColor, BackColor) : null;
+
+    /// <summary>Each piece of the sentence and the face it is set in, for the tests.</summary>
+    internal IReadOnlyList<(string Text, Font Font)> PiecesShown => [.. Pieces(Text)];
+
+    /// <summary>Shows <paramref name="text"/>, or nothing for an empty one.</summary>
+    public void Say(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        bool again = text.Length > 0 && Text == text;
+        if (IsHandleCreated)
+        {
+            // Made before the change, so the label says its own change once (Windows Forms raises it only for an object that exists).
+            _ = AccessibilityObject;
+        }
+
+        Text = text;
+        AccessibleName = text;
+        Visible = text.Length > 0;
+        if (again && IsHandleCreated)
+        {
+            AccessibilityObject.RaiseLiveRegionChanged();
+        }
+
+        Invalidate();
+    }
+
+    /// <summary>How tall the sentence is when wrapped to <paramref name="width"/>.</summary>
+    public int HeightFor(int width) => Lay(width).Height;
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        using (var ground = new SolidBrush(BackColor))
+        {
+            e.Graphics.FillRectangle(ground, ClientRectangle);
+        }
+
+        foreach ((string text, Font font, Point at) in Lay(Width).Runs)
+        {
+            TextRenderer.DrawText(e.Graphics, text, font, at, ForeColor, Piece);
+        }
+    }
+
+    // The sentence as pieces, each in its face: the five characters in the mono when the sentence is about them, the rest in the sans.
+    private IEnumerable<(string Text, Font Font)> Pieces(string text)
+    {
+        const string phrase = "O, 0, I, 1 or L";
+        int at = text == SetupCopy.CodeExcluded ? text.IndexOf(phrase, StringComparison.Ordinal) : -1;
+        if (at < 0)
+        {
+            yield return (text, Font);
+            yield break;
+        }
+
+        yield return (text[..at], Font);
+        foreach (char c in phrase)
+        {
+            yield return (c.ToString(), EnrolmentCodeEntry.Excluded.Contains(c) ? Mono : Font);
+        }
+
+        yield return (text[(at + phrase.Length)..], Font);
+    }
+
+    // The pieces laid out a word at a time, each line as tall as its tallest face and every piece on one baseline.
+    private (List<(string Text, Font Font, Point At)> Runs, int Height) Lay(int width)
+    {
+        var words = new List<List<(string Text, Font Font)>> { new() };
+        foreach ((string text, Font font) in Pieces(Text))
+        {
+            string[] parts = text.Split(' ');
+            for (int i = 0; i < parts.Length; i++)
+            {
+                if (i > 0)
+                {
+                    words.Add([]);
+                }
+
+                if (parts[i].Length > 0)
+                {
+                    words[^1].Add((parts[i], font));
+                }
+            }
+        }
+
+        int space = TextRenderer.MeasureText("a a", Font, Size.Empty, Piece).Width - TextRenderer.MeasureText("aa", Font, Size.Empty, Piece).Width;
+        float ascent = Math.Max(Scaling.Ascent(Font), Scaling.Ascent(Mono));
+        int line = Math.Max(TextRenderer.MeasureText("Ag", Font, Size.Empty, Piece).Height, TextRenderer.MeasureText("Ag", Mono, Size.Empty, Piece).Height);
+        var runs = new List<(string, Font, Point)>();
+        int x = 0, y = 0;
+        foreach (List<(string Text, Font Font)> word in words.Where(w => w.Count > 0))
+        {
+            int[] widths = [.. word.Select(p => TextRenderer.MeasureText(p.Text, p.Font, Size.Empty, Piece).Width)];
+            int wordWidth = widths.Sum();
+            if (x > 0 && x + space + wordWidth > width)
+            {
+                x = 0;
+                y += line;
+            }
+            else if (x > 0)
+            {
+                x += space;
+            }
+
+            for (int i = 0; i < word.Count; i++)
+            {
+                runs.Add((word[i].Text, word[i].Font, new Point(x, y + (int)Math.Round(ascent - Scaling.Ascent(word[i].Font)))));
+                x += widths[i];
+            }
+        }
+
+        return (runs, Text.Length == 0 ? 0 : y + line);
     }
 }

@@ -8,7 +8,7 @@ namespace Toesig.Agent.Tests;
 /// <summary>
 /// The enrolment code's eight cells and every rule about what goes in them (as the macOS agent's EnrolmentCodeEntry, W18-S4-AC6 on the Mac):
 /// the server's alphabet and its five missing characters, typing that fills and moves on and refuses a ninth rather than replacing the
-/// eighth, a paste that replaces the whole code or is refused whole, and the backspace, delete and arrows a person expects.
+/// eighth, a paste that replaces the whole code or is refused whole and the backspace, delete and arrows a person expects.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static class EnrolmentCodeEntryTests
@@ -49,7 +49,21 @@ internal static class EnrolmentCodeEntryTests
         h.Expect(pasted.Paste("abcd-efgh-j") is { Kind: RefusalKind.TooLong } && pasted.Value == "ABCDEFGH", "and one of more than eight is refused whole, never cut to length");
         h.Expect(pasted.Paste("  \n ") is null && pasted.Value == "ABCDEFGH", "an empty paste changes nothing");
         h.Expect(pasted.Paste("abc") is null && pasted.Value == "ABC" && pasted.Active == 3 && !pasted.Complete, "a short paste fills from the first cell, the cursor after it");
-        h.Expect(pasted.Paste("\u00df") is { Kind: RefusalKind.Unused }, "a letter whose capital is two characters cannot fill one cell, and is refused");
+        h.Expect(pasted.Paste("\u00df") is { Kind: RefusalKind.Unused, Character: "\u00df" }, "the German sharp s, which keeps its own capital, is a letter the alphabet lacks, and refused by name");
+        h.Expect(pasted.Paste("e\u0301") is { Kind: RefusalKind.Unused, Character: "e\u0301" }, "a letter typed with a separate accent, two characters even in capitals, cannot fill one cell, and is refused as the one character it looks like");
+
+        h.Section("half a character, a letter beyond the first plane, a heap of marks and a paste of millions: none throws, none holds the window");
+        var halves = new EnrolmentCodeEntry();
+        h.Expect(halves.Type("ab\uD835") is null && halves.Value == "AB", "half of a character alone, as Windows sends a character beyond the first plane in two halves, carries nothing and is ignored, the letters before it still entered");
+        h.Expect(halves.Type("\uDC00c") is null && halves.Value == "ABC" && halves.Paste("\uD835") is null && halves.Value == "ABC", "and so is a second half alone, typed or pasted");
+        h.Expect(halves.Type("\ud83d\ude00") is null && halves.Value == "ABC", "an emoji, whole, is no letter and is ignored, as a dash is");
+        h.Expect(halves.Type("\U0001D400") is { Kind: RefusalKind.Unused, Character: "\U0001D400" } && halves.Value == "ABC", "a mathematical capital A, a letter beyond the first plane, is refused by name, never taken for the A it resembles");
+        string heaped = "a" + new string('\u0301', 100);
+        h.Expect(halves.Type(heaped) is { Kind: RefusalKind.Unused, Character: "a" }, "a letter under a hundred marks is refused, and named by its letter alone, so the sentence is never taller than the window");
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        string vast = new('a', 20_000_000);
+        h.Expect(halves.Paste(vast) is { Kind: RefusalKind.TooLong } && halves.Type(vast) is { Kind: RefusalKind.TooLong } && halves.Value == "ABC" && timer.ElapsedMilliseconds < 1000, $"a paste of twenty million characters is refused as too long without being read through ({timer.ElapsedMilliseconds} ms), and nothing changes");
+        h.Expect(halves.Paste(new string(' ', LongestInput) + "abcd") is { Kind: RefusalKind.TooLong } && halves.Paste(new string(' ', LongestInput - 8) + "abcdefgh") is null && halves.Value == "ABCDEFGH", $"the limit is {LongestInput} characters, spaces counted: a code inside it is taken");
     }
 
     private static string TypedAround(string text)

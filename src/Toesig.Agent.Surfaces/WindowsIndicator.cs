@@ -986,12 +986,21 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
 }
 
 /// <summary>
-/// What the indicator reads of the student's settings: whether a high-contrast theme is on and the text size chosen in Windows' settings,
-/// each asked of Windows directly every time the bar is drawn, never from a value kept since the agent started.
+/// What the program's windows read of the person's settings: whether a high-contrast theme is on, the text size chosen in Windows' settings
+/// and whether a screen reader says it is running, each asked of Windows directly every time, never from a value kept since the start.
 /// </summary>
-internal sealed record IndicatorSettings(Func<bool> HighContrast, Func<int> TextScale)
+internal sealed record IndicatorSettings(Func<bool> HighContrast, Func<int> TextScale, Func<bool>? ScreenReader = null)
 {
-    public static readonly IndicatorSettings Windows = new(ReadHighContrast, ReadTextScale);
+    public static readonly IndicatorSettings Windows = new(ReadHighContrast, ReadTextScale, ReadScreenReader);
+
+    /// <summary>Whether a screen reader (Narrator, NVDA, JAWS) has told Windows it is running, as each sets the flag Windows keeps for it.</summary>
+    public bool ScreenReaderRunning() => ScreenReader?.Invoke() ?? false;
+
+    private static bool ReadScreenReader()
+    {
+        int running = 0;
+        return SystemParametersInfoW(0x0046, 0, ref running, 0) && running != 0;
+    }
 
     private static bool ReadHighContrast()
     {
@@ -1023,4 +1032,8 @@ internal sealed record IndicatorSettings(Func<bool> HighContrast, Func<int> Text
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SystemParametersInfoW(uint action, uint param, ref HighContrastInfo value, uint flags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SystemParametersInfoW(uint action, uint param, ref int value, uint flags);
 }

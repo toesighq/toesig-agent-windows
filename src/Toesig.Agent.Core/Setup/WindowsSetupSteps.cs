@@ -5,14 +5,15 @@ using Microsoft.Win32;
 using Toesig.Agent.Core.Configuration;
 using Toesig.Agent.Core.Enrolment;
 using Toesig.Agent.Core.Extension;
+using Toesig.Agent.Core.Theme;
 
 namespace Toesig.Agent.Core.Setup;
 
 /// <summary>
 /// What setup does on a real Windows computer (W35-S8): the credential read from its store, the code redeemed and the school asked through
 /// the pinned connection, the extension's bridge registered for this user's browsers (Chrome, Edge and Brave, from the folder the agent was
-/// installed to), and the startup entry naming the supervisor installed beside the agent, in this user's own hive. Nothing elevated, nothing
-/// system-wide, nothing captured.
+/// installed to), the school's branding kept where the window and the indicator read it and the startup entry naming the supervisor installed
+/// beside the agent, in this user's own hive. Nothing elevated, nothing system-wide, nothing captured.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class WindowsSetupSteps : ISetupSteps
@@ -21,33 +22,42 @@ public sealed class WindowsSetupSteps : ISetupSteps
     private readonly CredentialStore _store;
     private readonly EnrolmentClient _enrolment;
     private readonly DeviceClient _device;
+    private readonly ThemeClient _branding;
     private readonly string _programFolder;
     private readonly string _nativeFolder;
     private readonly RegistryKey _user;
     private readonly Action<string> _log;
 
-    /// <summary>Setup for this Windows user, the agent installed in <paramref name="programFolder"/>.</summary>
-    public WindowsSetupSteps(LaunchConfiguration where, CredentialStore store, HttpMessageInvoker http, string agentVersion, string programFolder, Action<string> log)
-        : this(where, store, http, agentVersion, programFolder, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Toesig", "native-messaging"), Registry.CurrentUser, log)
+    /// <summary>
+    /// Setup for this Windows user, the agent installed in <paramref name="programFolder"/>, the school's branding kept in
+    /// <paramref name="branding"/>, the cache the window and the indicator read.
+    /// </summary>
+    public WindowsSetupSteps(LaunchConfiguration where, CredentialStore store, HttpMessageInvoker http, string agentVersion, string programFolder, ThemeCache branding, Action<string> log)
+        : this(where, store, http, agentVersion, programFolder, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Toesig", "native-messaging"), Registry.CurrentUser, branding, log)
     {
     }
 
-    /// <summary>As the public one, with the folder and key the tests give, never the user's real ones.</summary>
-    internal WindowsSetupSteps(LaunchConfiguration where, CredentialStore store, HttpMessageInvoker http, string agentVersion, string programFolder, string nativeFolder, RegistryKey user, Action<string> log)
+    /// <summary>As the public one, with the folders and key the tests give, never the user's real ones.</summary>
+    internal WindowsSetupSteps(LaunchConfiguration where, CredentialStore store, HttpMessageInvoker http, string agentVersion, string programFolder, string nativeFolder, RegistryKey user, ThemeCache branding, Action<string> log)
     {
         ArgumentNullException.ThrowIfNull(where);
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(http);
+        ArgumentNullException.ThrowIfNull(branding);
         ArgumentNullException.ThrowIfNull(log);
         _where = where;
         _store = store;
         _enrolment = new EnrolmentClient(where, store, http, agentVersion, log);
         _device = new DeviceClient(where, store, http, log);
+        _branding = new ThemeClient(where, store, branding, http, log) { RequestTimeout = BrandingWait };
         _programFolder = programFolder;
         _nativeFolder = nativeFolder;
         _user = user;
         _log = log;
     }
+
+    /// <summary>How long setup waits for the school's branding before it carries on without it (the macOS agent's three seconds).</summary>
+    public static readonly TimeSpan BrandingWait = TimeSpan.FromSeconds(3);
 
     public bool CredentialKept()
     {
@@ -67,6 +77,20 @@ public sealed class WindowsSetupSteps : ISetupSteps
     public Task<(DeviceAnswer Answer, Disclosure? Disclosure)> DisclosureAsync() => _device.DisclosureAsync();
 
     public Task<DeviceAnswer> AcceptAsync(string name, string relationship, int version) => _device.AcceptAsync(name, relationship, version);
+
+    /// <summary>
+    /// The school's branding fetched with the credential just kept and written to the cache only by the answer, cancelled at
+    /// <see cref="BrandingWait"/> rather than left to finish later, when nothing would expect the cache to change. A cache kept for another
+    /// school is never read for this one, so a failure here shows the product's colours, never the old school's name.
+    /// </summary>
+    public async Task RefreshBrandingAsync()
+    {
+        using var bound = new CancellationTokenSource(BrandingWait);
+        if (await _branding.RefreshAsync(bound.Token).ConfigureAwait(false) == ThemeRefresh.Kept)
+        {
+            _log("setup carries on in the product's colours; the running agent asks for the school's branding again when it starts");
+        }
+    }
 
     /// <summary>
     /// The bridge registered for Chrome, Edge and Brave when it is installed beside the agent; a registration that fails is said and the

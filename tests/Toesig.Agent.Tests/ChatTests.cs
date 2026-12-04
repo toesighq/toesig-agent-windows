@@ -268,8 +268,15 @@ internal static class ChatTests
             panel.Present(entries, StudentChatCopy.AwayNotice("Riverside Primary"), away: true);
             panel.Present(entries, null, away: false);
             h.Expect(panel.Drawn && asked == 1, "the first message draws it and asks for the typefaces, once");
+            h.Expect(panel.AwayButtonText() == StudentChatCopy.AwayButton && panel.QuietFits().All(fit => fit.Width >= fit.Needed), "back from a break, each quiet button is as wide as its words again: 'I'm stepping away' whole, never cut to the width 'I'm back' needed");
+            h.Expect(!panel.SendEnabled, "Send stays closed while there is nothing to send, as the Mac's");
+            panel.TypeOnly("On my way");
+            bool opens = panel.SendEnabled;
+            panel.TypeOnly("   ");
+            h.Expect(opens && !panel.SendEnabled, "it opens once a reply is typed, and spaces alone are nothing to send");
+            panel.TypeOnly("");
             IReadOnlyDictionary<string, Font> faces = panel.FacesShown();
-            h.Expect(_monoParts.All(part => faces[part].FontFamily.Name == "JetBrains Mono") && _sansParts.All(part => faces[part].FontFamily.Name == "Plus Jakarta Sans") && faces["notice"].FontFamily.Name == "Plus Jakarta Sans Medium", "its title, senders and buttons are in JetBrains Mono, its words and field in Plus Jakarta Sans, and its notice in that face's medium weight");
+            h.Expect(_monoParts.All(part => faces[part].FontFamily.Name == "JetBrains Mono") && _sansParts.All(part => faces[part].FontFamily.Name == "Plus Jakarta Sans") && faces["notice"].FontFamily.Name == "Plus Jakarta Sans Medium", "its title, senders and buttons are in JetBrains Mono, its words and field in Plus Jakarta Sans and its notice in that face's medium weight");
             panel.Present(entries, StudentChatCopy.AwayNotice("Riverside Primary"), away: true);
             (List<(string Text, Color Foreground, Color Background)> words, List<(bool Student, Color Rule)> rules) = panel.Colours();
             SetupTheme theme = panel.ThemeShown!;
@@ -277,19 +284,64 @@ internal static class ChatTests
             h.Expect(rules.SequenceEqual([(false, ToesigPalette.Ink), (true, theme.Accent)]) && theme.Accent == ToesigPalette.Parse("#2f6f4e"), "the teacher's message has an ink rule and the student's the school's accent, a fill");
             h.Expect(words.All(w => w.Foreground.ToArgb() != theme.Accent.ToArgb()), "and the school's accent is never a word's colour");
             h.Expect(words.Any(w => w.Text.StartsWith("Away", StringComparison.Ordinal) && w.Foreground == ToesigPalette.Live && w.Background == ToesigPalette.LiveSoft), "its notice is ochre on soft ochre, never red: stepping away is the student's own word, not a fault");
+            h.Expect(words.Any(w => w.Text == StudentChatCopy.ReplyLabel && w.Foreground == ToesigPalette.Muted && w.Background == ToesigPalette.Sunken), "the reply's prompt is drawn in the muted colour, measured with the rest, never in Windows' grey, which is under 4.5:1 there");
         }
 
+        string[] wanted = [StudentChatCopy.ReplyLabel, StudentChatCopy.SendButton, StudentChatCopy.AwayButton, StudentChatCopy.FinishButton, StudentChatCopy.CloseButton];
+        string[] teacherOnly = [];
         using (var plain = new WindowsChatPanel(ui, _ => true, () => school, () => null, new IndicatorSettings(() => false, () => 100)))
         {
             plain.Present(entries, null, away: false);
             IReadOnlyDictionary<string, Font> faces = plain.FacesShown();
-            h.Expect(plain.IsShowing && faces["body"].FontFamily.Name == Typefaces.SystemSans && faces["sender"].FontFamily.Name == Typefaces.SystemMono && plain.Controls().Length == 5, "without the website's typefaces it still opens, in Windows' own, with the same five controls");
+            string[] reached = [.. plain.Controls().Select(c => c.Name)];
+            h.Expect(plain.IsShowing && faces["body"].FontFamily.Name == Typefaces.SystemSans && faces["sender"].FontFamily.Name == Typefaces.SystemMono && reached.Where(wanted.Contains).SequenceEqual(wanted), "without the website's typefaces it still opens, in Windows' own, and a Tab press reaches the same controls in Windows' own order: the reply, Send and the three quiet words" + (reached.Where(wanted.Contains).SequenceEqual(wanted) ? "" : ": " + string.Join(", ", reached)));
+            plain.Present([entries[1]], null, away: false);
+            teacherOnly = [.. plain.Controls().Select(c => c.Name)];
         }
+
+        h.Expect(teacherOnly.SequenceEqual(wanted), "and the list is what Windows reaches, not a list written down: with no link on show it is exactly those five" + (teacherOnly.SequenceEqual(wanted) ? "" : ": " + string.Join(", ", teacherOnly)));
 
         using (var contrast = new WindowsChatPanel(ui, _ => true, () => school, () => null, new IndicatorSettings(() => true, () => 100)))
         {
             contrast.Present(entries, null, away: false);
             h.Expect(contrast.ThemeShown == SetupTheme.FromSystem() && contrast.Colours().Rules.All(r => r.Rule == SystemColors.WindowText || r.Rule == SystemColors.Highlight), "under Windows' high contrast it wears Windows' colours, the person's own, and no school's");
+        }
+
+        using (var refused = new WindowsChatPanel(ui, _ => true, () => school, () => throw new InvalidOperationException("planted: a face that cannot be made"), new IndicatorSettings(() => false, () => 100)))
+        {
+            refused.Present(entries, null, away: false);
+            h.Expect(refused.IsShowing && refused.FacesShown()["body"].FontFamily.Name == Typefaces.SystemSans, "a typeface that throws as the panel is made costs the panel nothing but the face: it is drawn in Windows' own, and the message is shown");
+        }
+
+        bool contrastNow = false;
+        using (var changing = new WindowsChatPanel(ui, _ => true, () => school, () => null, new IndicatorSettings(() => contrastNow, () => 100)))
+        {
+            changing.Present(entries, null, away: false);
+            changing.TypeOnly("half a reply");
+            bool before = changing.ThemeShown != SetupTheme.FromSystem();
+            contrastNow = true;
+            changing.Present(entries, null, away: false);
+            h.Expect(before && changing.ThemeShown == SetupTheme.FromSystem() && changing.Colours().Rules.All(r => r.Rule == SystemColors.WindowText || r.Rule == SystemColors.Highlight) && changing.IsShowing && changing.ReplyText == "half a reply", "high contrast turned on later in the day: the panel is made again in Windows' colours, where it was, the half-typed reply kept, never left in the palette it opened in");
+        }
+
+        using (var large = new WindowsChatPanel(ui, _ => true, () => school, Faces, new IndicatorSettings(() => false, () => 225)))
+        {
+            large.Present(entries, StudentChatCopy.AwayNotice("Riverside Primary"), away: true);
+            (List<(string Name, Rectangle Bounds)> placed, Rectangle client) = large.LayoutShown();
+            var overlapping = new List<string>();
+            for (int i = 0; i < placed.Count; i++)
+            {
+                for (int j = i + 1; j < placed.Count; j++)
+                {
+                    if (placed[i].Bounds.IntersectsWith(placed[j].Bounds))
+                    {
+                        overlapping.Add($"{placed[i].Name} and {placed[j].Name}");
+                    }
+                }
+            }
+
+            bool inside = placed.All(p => client.Contains(p.Bounds));
+            h.Expect(Math.Abs(large.FacesShown()["body"].SizeInPoints - (15 * 0.75f * 2.25f)) < 0.01f && inside && overlapping.Count == 0 && large.QuietFits().All(fit => fit.Width >= fit.Needed), "at Windows' largest text size its words are larger, as the indicator's and setup's, and every control is still inside the panel and none over another" + (overlapping.Count == 0 ? "" : ": " + string.Join("; ", overlapping)));
         }
 
         h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");

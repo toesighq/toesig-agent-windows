@@ -38,6 +38,12 @@ public interface ISetupSteps
 
     /// <summary>Forgets the credential the server no longer knows, so a new code can be entered.</summary>
     void ForgetCredential();
+
+    /// <summary>
+    /// Asks the school for its branding with the credential just kept, waiting a few seconds at most, and keeps it where the window and the
+    /// indicator read it. Best effort: the window has the product's colours to fall back on, and the running agent asks again when it starts.
+    /// </summary>
+    Task RefreshBrandingAsync();
 }
 
 /// <summary>
@@ -101,6 +107,9 @@ public sealed class SetupFlow(ISetupSteps steps)
 
         Shown = disclosure;
         Go(disclosure.Accepted ? SetupStep.Browsers : SetupStep.Disclosure);
+
+        // As after a code: the window wears the school's colours from here when the school answers in time.
+        await BrandingAsync().ConfigureAwait(false);
         return null;
     }
 
@@ -149,7 +158,24 @@ public sealed class SetupFlow(ISetupSteps steps)
         }
 
         Go(SetupStep.Disclosure);
+
+        // Only once a code is redeemed, since a code refused leaves no credential to ask with; before the notice is drawn, so the step after
+        // the code is the first in the school's colours (ADR-0086 decision 6).
+        await BrandingAsync().ConfigureAwait(false);
         return await LoadDisclosureAsync().ConfigureAwait(false);
+    }
+
+    // The school's branding, never an error: whatever the asking meets costs the parent the school's colours and nothing else.
+    private async Task BrandingAsync()
+    {
+        try
+        {
+            await _steps.RefreshBrandingAsync().ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            // The steps say why in the log; setup carries on in the product's colours.
+        }
     }
 
     /// <summary>The disclosure read again from the server. Null, or the sentence for the parent.</summary>

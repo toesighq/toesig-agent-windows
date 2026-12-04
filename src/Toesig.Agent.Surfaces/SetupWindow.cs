@@ -10,14 +10,25 @@ namespace Toesig.Agent.Surfaces;
 /// <summary>
 /// Setup's window (W35-S8-AC1), for the parent: one step at a time in the macOS agent's order and words, each step's action on one button,
 /// a sentence when something did not go through (said to Narrator), and no way past a step that must be true. It opens at once and asks the
-/// school where setup is from there. The notice is the server's own text in a box the keyboard reaches; its accept opens only once its end
-/// has been on the screen, and the version read is what is sent. The indicator step shows the real bar as a preview, nothing captured, and
-/// takes it down when the step ends. Nothing here is stored: the flow asks the credential and the server.
+/// school where setup is from there. The notice is the server's own text in a box the keyboard reaches; its accept opens only once the
+/// notice's last line has been on the screen (inside the box, what the column shows, the window and the display's working area, with two
+/// lines of the notice showing at least), or from the start for a person whose screen reader is running, who is told to read it first
+/// (W18-S6-AC3); the version read is what is sent. The indicator step shows the real bar as a preview, nothing captured, and takes it down
+/// when the step ends; there the keyboard does not start on "I have seen it" and Return does not press it, since a key held from the step
+/// before would confirm what the parent has not looked at. Nothing here is stored: the flow asks the credential and the server.
 /// <para>
-/// It looks like the product (ADR-0086, as the macOS agent's setup window): the bone page, a top bar with the wordmark and where the parent
-/// is, an eyebrow, a bold title and a muted lede in the website's typefaces, the website's controls, the code as eight cells, and the one
-/// action in a footer. Before a code is redeemed the accent is the product's coral; after, the school's, from the cache the indicator draws
-/// from; never as text. Under Windows' high contrast it takes Windows' colours instead.
+/// It looks like the product (ADR-0086, as the macOS agent's setup window): the bone page; a top bar with the wordmark and where the parent
+/// is; an eyebrow, a bold title and a muted lede in the website's typefaces; the website's controls; the code as eight cells with a refusal
+/// directly under them; the two fields side by side; and the one action in a footer, the notice's hint beside it. Before a code is redeemed
+/// the accent is the product's coral; after, the school's, from the cache the indicator draws from; never as text. Under Windows' high
+/// contrast it takes Windows' colours instead.
+/// </para>
+/// <para>
+/// It is laid out by hand at its display's scale and Windows' text size, and its column scrolls when a step cannot fit, so nothing is placed
+/// outside the window or over another control: at large text sizes the fields go one under the other, the code's second group under the
+/// first and the hint over the action. Running text is never under 15 pixels, below which Windows' text drawing rounds Plus Jakarta Sans's
+/// narrow space to two pixels and words run together; and a notice with letters the sans lacks (Tshivenda's, with a dot or a line below) is
+/// set in Segoe UI, since Windows' text box draws a missing letter as a box.
 /// </para>
 /// </summary>
 [SupportedOSPlatform("windows")]
@@ -25,35 +36,56 @@ public sealed class SetupWindow : Form
 {
     private const int MaxName = 200;
     private const int MaxRelationship = 100;
+    private const int SettingChange = 0x001A;
+
+    /// <summary>The settings the flow tests give: no high contrast, Windows' own text size and no screen reader, whatever this computer has.</summary>
+    private static readonly IndicatorSettings _plain = new(() => false, () => 100, () => false);
 
     private readonly SetupFlow _flow;
     private readonly Action<bool> _preview;
     private readonly Func<ThemeTokens?> _cached;
+    private readonly Typefaces? _typefaces;
+    private readonly int _percent;
+    private readonly Func<bool> _screenReader;
+    private readonly Func<long> _now;
     private readonly SetupColours _colours;
-    private readonly Fonts _fonts;
     private readonly WordmarkPill _wordmark;
-    private readonly StepProgress _progress;
     private readonly Hairline _topRule;
     private readonly Hairline _footerRule;
-    private readonly Label _eyebrow;
+    private readonly Column _column;
+    private readonly FlushLabel _eyebrow;
     private readonly FlushLabel _title;
-    private readonly Label _body;
-    private readonly Label _codeLabel;
+    private readonly FlushLabel _body;
+    private readonly FlushLabel _codeLabel;
     private readonly CodeCells _cells;
-    private readonly Panel _noticeFrame;
+    private readonly RefusalLine _refusal;
+    private readonly FramedBox _noticeFrame;
     private readonly RichTextBox _notice;
-    private readonly Label _nameLabel;
+    private readonly FlushLabel _nameLabel;
     private readonly ToesigField _name;
-    private readonly Label _relationshipLabel;
+    private readonly FlushLabel _relationshipLabel;
     private readonly ToesigField _relationship;
-    private readonly Label _browsers;
-    private readonly Label _hint;
+    private readonly FlushLabel _browsers;
+    private readonly FlushLabel _hint;
     private readonly NoticeBox _problem;
     private readonly ToesigButton _action;
+    private readonly List<string> _announced = [];
+    private readonly int _systemDpi;
+    private Fonts _fonts;
+    private int _scaledFor;
+    private Rectangle _progressArea;
+    private int _progressFilled;
     private SetupTheme _theme = SetupTheme.ProductDefault;
     private SetupStep? _drawn;
     private int? _readToEnd;
+    private bool _assisted;
+    private string? _noticeGiven;
+    private long _indicatorFrom;
     private bool _busy;
+    private bool _drawing;
+    private bool _arranging;
+    private bool _arrangeAgain;
+    private string _measured = "";
 
     /// <param name="flow">Setup's flow, not yet resumed: the window asks the school where setup is once it is on the screen.</param>
     /// <param name="preview">Shows (true) or takes down (false) the indicator's preview, on this window's thread.</param>
@@ -64,9 +96,12 @@ public sealed class SetupWindow : Form
     {
     }
 
-    /// <summary>The window in the system's typefaces with no school's branding, for the tests of its flow.</summary>
-    internal SetupWindow(SetupFlow flow, Action<bool> preview)
-        : this(flow, preview, null, () => null, IndicatorSettings.Windows)
+    /// <summary>
+    /// The window in the system's typefaces with no school's branding and the plain settings, for the tests of its flow, on a clock that
+    /// <paramref name="now"/> gives in milliseconds.
+    /// </summary>
+    internal SetupWindow(SetupFlow flow, Action<bool> preview, Func<long> now)
+        : this(flow, preview, null, () => null, _plain, now)
     {
     }
 
@@ -74,43 +109,50 @@ public sealed class SetupWindow : Form
     /// <param name="preview">Shows or takes down the indicator's preview.</param>
     /// <param name="typefaces">The website's typefaces, or null for the system's (a face that did not load is the system's too).</param>
     /// <param name="cached">The school's branding as the indicator's cache holds it, read after the code is redeemed.</param>
-    /// <param name="settings">Windows' high contrast and text size, as the indicator reads them.</param>
-    internal SetupWindow(SetupFlow flow, Action<bool> preview, Typefaces? typefaces, Func<ThemeTokens?> cached, IndicatorSettings settings)
+    /// <param name="settings">Windows' high contrast, text size and screen reader, as the indicator reads them.</param>
+    /// <param name="now">The clock, in milliseconds: Windows' own unless the tests give one.</param>
+    internal SetupWindow(SetupFlow flow, Action<bool> preview, Typefaces? typefaces, Func<ThemeTokens?> cached, IndicatorSettings settings, Func<long>? now = null)
     {
         _flow = flow ?? throw new ArgumentNullException(nameof(flow));
         _preview = preview ?? throw new ArgumentNullException(nameof(preview));
         _cached = cached ?? throw new ArgumentNullException(nameof(cached));
         ArgumentNullException.ThrowIfNull(settings);
+        _typefaces = typefaces;
+        _screenReader = settings.ScreenReaderRunning;
+        _now = now ?? (() => Environment.TickCount64);
         bool highContrast = settings.HighContrast();
         _colours = SetupColours.For(highContrast);
         _theme = SetupTheme.For(SetupStep.Welcome, _cached, highContrast);
-        _fonts = new Fonts(typefaces, Math.Clamp(settings.TextScale(), 100, 225));
+        _percent = Math.Clamp(settings.TextScale(), 100, 225);
+
+        // The computer's own scale, which a window has before Windows makes it, and which Windows Forms' text drawing counts points in.
+        _systemDpi = DeviceDpi;
+        _fonts = new Fonts(typefaces, _percent, Scaling.FontFactor(DeviceDpi, _systemDpi));
+        _scaledFor = DeviceDpi;
 
         Text = "Toesig setup";
+        AutoScaleMode = AutoScaleMode.None;
         StartPosition = FormStartPosition.CenterScreen;
-        AutoScaleDimensions = new SizeF(96f, 96f);
-        AutoScaleMode = AutoScaleMode.Dpi;
+        KeyPreview = true;
         BackColor = _colours.Ground;
         ForeColor = _colours.Ink;
         Font = _fonts.Lede;
-        ClientSize = SetupLayout.WindowSize;
-        MinimumSize = SizeFromClientSize(SetupLayout.MinimumSize);
 
         _wordmark = new WordmarkPill(_theme, _fonts.Wordmark) { BackColor = _colours.Ground };
-        _progress = new StepProgress(_colours) { BackColor = _colours.Ground };
         _topRule = new Hairline(_colours);
         _footerRule = new Hairline(_colours);
+        _column = new Column { BackColor = _colours.Ground };
         _eyebrow = Words(_fonts.Eyebrow, _colours.Muted);
         _title = Words(_fonts.Title, _colours.Ink);
-        _title.LiveSetting = AutomationLiveSetting.Polite;
 
         // The title is set large and short-leaded, as the website sets a heading: 34 to its 30, where Windows would leave more.
-        _title.LineHeight = LogicalToDeviceUnits(34 * _fonts.Percent / 100);
+        _title.LineHeight = Px(34 * _percent / 100);
         _body = Words(_fonts.Lede, _colours.Muted);
         _codeLabel = Words(_fonts.DataLabel, _colours.Muted);
         _codeLabel.Text = SetupCopy.CodeFieldLabel.ToUpperInvariant();
         _codeLabel.AccessibleName = SetupCopy.CodeFieldLabel;
-        _cells = new CodeCells(_fonts.Cells, _colours) { BackColor = _colours.Ground };
+        _cells = new CodeCells(_fonts.Cells, _colours) { BackColor = _colours.Ground, TextPercent = _percent };
+        _refusal = new RefusalLine(_fonts.Notice, _fonts.NoticeMono, _colours);
         _notice = new RichTextBox
         {
             ReadOnly = true,
@@ -132,24 +174,46 @@ public sealed class SetupWindow : Form
         _relationshipLabel.AccessibleName = SetupCopy.RelationshipLabel;
         _relationship = new ToesigField(_fonts.Field, SetupCopy.RelationshipLabel, MaxRelationship, _colours);
         _browsers = Words(_fonts.Notice, _colours.Ink);
+
+        // Not live: why Accept is closed is the button's own description, which Narrator reads with it, and its opening is said once.
         _hint = Words(_fonts.Hint, _colours.Muted);
-        _hint.LiveSetting = AutomationLiveSetting.Polite;
         _problem = new NoticeBox(_theme, _fonts.Notice, _colours);
         _action = new ToesigButton(ButtonKind.Primary, _theme, _fonts.Button, _colours);
 
-        _notice.VScroll += (_, _) => NoteScroll();
-        _notice.Resize += (_, _) => NoteScroll();
-        _notice.KeyUp += (_, _) => NoteScroll();
-        _notice.MouseWheel += (_, _) => NoteScroll();
+        _notice.VScroll += (_, _) => NoteScroll(announce: true);
+        _notice.Resize += (_, _) => NoteScroll(announce: true);
+        _notice.KeyUp += (_, _) => NoteScroll(announce: true);
+        _notice.MouseWheel += (_, _) => NoteScroll(announce: true);
+        _notice.GotFocus += (_, _) => _column.ScrollControlIntoView(_noticeFrame);
+        // After the box has finished making itself: it applies its own face to all its text once its handle exists, after this event.
+        _notice.HandleCreated += (_, _) => _notice.BeginInvoke(StyleHeadings);
+
+        // Scrolling the column moves what is in it, so the notice's frame moving is the column scrolled, however it was scrolled.
+        _noticeFrame.LocationChanged += (_, _) => NoteScroll(announce: true);
+        _column.Scroll += (_, _) => NoteScroll(announce: true);
         _cells.Changed += (_, _) => CodeChanged();
-        _cells.Refused += (_, said) => Say(said, NoticeKind.Error);
-        Controls.AddRange([_wordmark, _progress, _topRule, _eyebrow, _title, _body, _codeLabel, _cells, _noticeFrame, _hint, _nameLabel, _name, _relationshipLabel, _relationship, _browsers, _problem, _footerRule, _action]);
+        _cells.Refused += (_, said) => Refuse(said);
+        _column.Controls.AddRange([_eyebrow, _title, _body, _codeLabel, _cells, _refusal, _nameLabel, _name, _relationshipLabel, _relationship, _browsers, _problem, _noticeFrame]);
+        Controls.AddRange([_wordmark, _topRule, _column, _footerRule, _action, _hint]);
+
+        // The keyboard's order: what the step asks for, then its action.
+        _column.TabIndex = 0;
+        _action.TabIndex = 1;
+        _cells.TabIndex = 0;
+        _noticeFrame.TabIndex = 1;
+        _name.TabIndex = 2;
+        _relationship.TabIndex = 3;
         _action.Click += async (_, _) => await PressAsync().ConfigureAwait(true);
         AcceptButton = _action;
         FormClosed += (_, _) => _preview(false);
         Shown += async (_, _) => await StartAsync().ConfigureAwait(true);
         Resize += (_, _) => Arrange();
-        Show(SetupStep.Welcome, SetupCopy.WelcomeTitle, "Checking with your child's school...", "Begin");
+        Move += (_, _) => NoteScroll(announce: true);
+        MinimumSize = SizeFromClientSize(MinimumClient());
+        ClientSize = OpeningClient();
+        Present(SetupStep.Welcome, SetupCopy.WelcomeTitle, "Checking with your child's school...", "Begin");
+        Display(SetupStep.Welcome);
+        Arrange();
         _action.Enabled = false;
     }
 
@@ -165,17 +229,32 @@ public sealed class SetupWindow : Form
     /// <summary>Whether that sentence is shown as a failure rather than a note, for the tests.</summary>
     internal NoticeKind ProblemKind => _problem.Kind;
 
+    /// <summary>The sentence under the code's cells saying why a keystroke was refused, or empty, for the tests.</summary>
+    internal string Refusal => _refusal.Text;
+
+    /// <summary>The refusal under the cells, for the tests that look at its faces and where it is.</summary>
+    internal RefusalLine RefusalShown => _refusal;
+
     /// <summary>The action button's words, for the tests.</summary>
     internal string ActionText => _action.Text;
 
     /// <summary>Whether the action can be pressed now, for the tests.</summary>
     internal bool ActionEnabled => _action.Enabled;
 
+    /// <summary>The action, for the tests of its focus ring.</summary>
+    internal ToesigButton Action => _action;
+
+    /// <summary>Whether Return presses the action on the step on show, for the tests.</summary>
+    internal bool ReturnPresses => AcceptButton == _action;
+
     /// <summary>The words shown for the browsers, for the tests.</summary>
     internal string BrowsersText => _browsers.Text;
 
-    /// <summary>The line under the notice saying why its accept is still closed, for the tests.</summary>
+    /// <summary>The line beside the action saying why the notice's accept is still closed, or how it opened, for the tests.</summary>
     internal string Hint => _hint.Text;
+
+    /// <summary>What the window has asked Narrator to say, in order, for the tests.</summary>
+    internal IReadOnlyList<string> Announced => _announced;
 
     /// <summary>The colours the window wears now, for the tests.</summary>
     internal SetupTheme ThemeShown => _theme;
@@ -183,14 +262,29 @@ public sealed class SetupWindow : Form
     /// <summary>The eyebrow as drawn and as Narrator reads it, for the tests.</summary>
     internal (string Drawn, string Spoken) Eyebrow => (_eyebrow.Text, _eyebrow.AccessibleName ?? "");
 
+    /// <summary>How many of the steps' segments are filled, for the tests.</summary>
+    internal int ProgressFilled => _progressFilled;
+
     /// <summary>
-    /// Every control the step on show shows, for the tests' contrast and typeface audits: decided from the step, as the window decides it,
-    /// never from a control's Visible, which is false for everything in a window not yet on the screen.
+    /// Every control the step on show shows, for the tests' contrast, typeface and layout audits: decided from the step, as the window decides
+    /// it, never from a control's Visible, which is false for everything in a window not yet on the screen.
     /// </summary>
     internal IReadOnlyList<Control> ControlsShown => Showing(_flow.Step);
 
     /// <summary>The code's cells, for the tests.</summary>
     internal CodeCells Cells => _cells;
+
+    /// <summary>The notice's box, for the tests that scroll it.</summary>
+    internal RichTextBox NoticeDocument => _notice;
+
+    /// <summary>The column, for the tests that scroll it.</summary>
+    internal Panel ColumnShown => _column;
+
+    /// <summary>The control the keyboard is on, or null for none, for the tests.</summary>
+    internal Control? KeyboardOn => ActiveControl;
+
+    /// <summary>The fields, for the tests.</summary>
+    internal (TextBox Name, TextBox Relationship) Fields => (_name.Box, _relationship.Box);
 
     /// <summary>The face each part of the window is drawn in, for the tests.</summary>
     internal IReadOnlyDictionary<string, Font> FacesShown => new Dictionary<string, Font>
@@ -205,10 +299,40 @@ public sealed class SetupWindow : Form
         ["wordmark"] = _wordmark.Font,
         ["hint"] = _hint.Font,
         ["notice"] = _problem.Words.Font,
+        ["document"] = _notice.Font,
+        ["refusal"] = _refusal.Font,
     };
 
     /// <summary>The window's colours, for the tests.</summary>
     internal SetupColours ColoursShown => _colours;
+
+    /// <summary>
+    /// Where each control the step shows is laid out, for the layout tests: in the window for the top bar and the footer, and in the column
+    /// as though it were scrolled to its top for what it holds; with the column's place in the window and the height of what it holds.
+    /// </summary>
+    internal (List<(Control Control, Rectangle Bounds, bool InColumn)> Placed, Rectangle Column, int Content) LayoutShown()
+    {
+        var placed = new List<(Control, Rectangle, bool)>();
+        foreach (Control control in ControlsShown)
+        {
+            bool inColumn = control.Parent == _column;
+            Rectangle bounds = control.Bounds;
+            if (inColumn)
+            {
+                bounds.Offset(0, -ColumnShift);
+            }
+
+            placed.Add((control, bounds, inColumn));
+        }
+
+        return (placed, _column.Bounds, _column.AutoScrollMinSize.Height);
+    }
+
+    /// <summary>What the last layout measured, for a failing layout test to say.</summary>
+    internal string Measures => _measured;
+
+    /// <summary>The least height of the notice's box at this scale and text size, for the tests.</summary>
+    internal int DocumentLeast => DocumentFloor();
 
     /// <summary>Types into the step's fields, for the tests: the code, as a paste, or the name and relationship.</summary>
     internal void Type(string first, string? second = null)
@@ -229,9 +353,10 @@ public sealed class SetupWindow : Form
     internal void ScrollToEnd()
     {
         _notice.Focus();
+        _column.ScrollControlIntoView(_noticeFrame);
         _notice.SelectionStart = _notice.TextLength;
         _notice.ScrollToCaret();
-        NoteScroll();
+        NoteScroll(announce: true);
     }
 
     /// <summary>Asks the school where setup is, then shows that step: run once the window is on the screen.</summary>
@@ -257,19 +382,97 @@ public sealed class SetupWindow : Form
             return;
         }
 
+        // "I have seen it" pressed within a double-click of its step appearing is the second click of the press before it: ignored, so the
+        // parent is never taken to have seen a bar that had not yet been on the screen.
+        if (_flow.Step == SetupStep.Indicator && _now() - _indicatorFrom < SystemInformation.DoubleClickTime)
+        {
+            return;
+        }
+
         _busy = true;
         _action.Enabled = false;
         string? problem = await Guarded(_flow.Step switch
         {
             SetupStep.Welcome => WelcomeAsync,
             SetupStep.Code => () => _flow.SubmitCodeAsync(_cells.Entry.Value),
-            SetupStep.Disclosure => _flow.Shown is null ? _flow.LoadDisclosureAsync : () => _flow.AcceptAsync(_name.Box.Text, _relationship.Box.Text, _readToEnd),
+            SetupStep.Disclosure => HasNotice ? () => _flow.AcceptAsync(_name.Box.Text, _relationship.Box.Text, _readToEnd) : _flow.LoadDisclosureAsync,
             SetupStep.Browsers => () => Done(_flow.BrowsersDone),
             SetupStep.Indicator => () => _flow.ConfirmIndicatorAsync(seen: true),
             _ => () => Done(Close),
         }).ConfigureAwait(true);
         _busy = false;
         await AfterAsync(problem).ConfigureAwait(true);
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        if (DeviceDpi != _scaledFor)
+        {
+            // Made on a display at another scale from the one the computer started at: laid out again at this one's before it is seen.
+            Rescale();
+            MinimumSize = SizeFromClientSize(MinimumClient());
+            ClientSize = OpeningClient();
+            if (!Visible)
+            {
+                CenterToScreen();
+            }
+        }
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        // Windows gives the size for the new display; the window is then drawn again at that display's scale, faces and all.
+        base.OnDpiChanged(e);
+        Rescale();
+        MinimumSize = SizeFromClientSize(MinimumClient());
+    }
+
+    // The size Windows gives for a new display is the old one scaled by the displays' ratio, which is what this window wants.
+    protected override bool OnGetDpiScaledSize(int deviceDpiOld, int deviceDpiNew, ref Size desiredSize) => false;
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        ArgumentNullException.ThrowIfNull(e);
+        base.OnPaint(e);
+        StepProgress.Paint(e.Graphics, _progressArea, _progressFilled, SetupCopy.TotalSteps, _colours, Px);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        ArgumentNullException.ThrowIfNull(e);
+
+        // The column a page at a time, when it cannot show the whole step, from anywhere but the notice, which pages itself.
+        if (e.KeyCode is Keys.PageUp or Keys.PageDown && e.Modifiers == Keys.None && !_notice.Focused && _column.VerticalScroll.Visible)
+        {
+            int page = Math.Max(Px(40), _column.ClientSize.Height - Px(40)), now = -_column.AutoScrollPosition.Y;
+            _column.AutoScrollPosition = new Point(0, Math.Max(0, now + (e.KeyCode == Keys.PageDown ? page : -page)));
+            e.Handled = true;
+            NoteScroll(announce: true);
+            return;
+        }
+
+        base.OnKeyDown(e);
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+
+        // A screen reader started while the notice is on the screen opens its accept, as one running from the start does.
+        if (m.Msg == SettingChange)
+        {
+            NoteScroll(announce: true);
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if (disposing)
+        {
+            _fonts.Dispose();
+        }
     }
 
     private static Task<string?> Done(Action next)
@@ -345,47 +548,84 @@ public sealed class SetupWindow : Form
         }
     }
 
+    // A sentence under what it is about, scrolled into view when the column scrolls.
     private void Say(string text, NoticeKind kind)
     {
         _problem.Say(text, kind, ColumnWidth);
+        Display(_flow.Step);
         Arrange();
+        if (_problem.Showing)
+        {
+            _column.ScrollControlIntoView(_problem);
+        }
     }
 
     // Each step drawn afresh from the flow: its colours, its eyebrow, title and lede, its fields and its one action.
     private void Render()
     {
+        _drawing = true;
+        try
+        {
+            Draw();
+        }
+        finally
+        {
+            _drawing = false;
+        }
+    }
+
+    private void Draw()
+    {
         SetupStep step = _flow.Step;
+        bool changed = _drawn != step;
         _theme = SetupTheme.For(step, _cached, _colours.HighContrast);
         _wordmark.Theme = _theme;
         _action.Theme = _theme;
         _problem.Theme = _theme;
         _problem.Say("", NoticeKind.Note, ColumnWidth);
         _action.Enabled = true;
+        _action.AccessibleDescription = null;
         _preview(step == SetupStep.Indicator);
+        if (changed)
+        {
+            _refusal.Say("");
+            if (step == SetupStep.Code)
+            {
+                // A code from an earlier visit to this step is spent or was refused: the cells start empty.
+                _cells.Clear();
+            }
+        }
+
         switch (step)
         {
             case SetupStep.Welcome:
-                Show(step, SetupCopy.WelcomeTitle, SetupCopy.WelcomeBody, "Begin");
+                Present(step, SetupCopy.WelcomeTitle, SetupCopy.WelcomeBody, "Begin");
                 break;
             case SetupStep.Code:
-                Show(step, SetupCopy.CodeTitle, SetupCopy.CodeBody, "Continue");
+                Present(step, SetupCopy.CodeTitle, SetupCopy.CodeBody, "Continue");
                 _action.Enabled = _cells.Entry.Complete;
                 break;
             case SetupStep.Disclosure:
-                Show(step, SetupCopy.DisclosureTitle, SetupCopy.DisclosureBody, _flow.Shown is null ? "Show the notice again" : SetupCopy.AcceptButton);
+                Present(step, SetupCopy.DisclosureTitle, SetupCopy.DisclosureBody, HasNotice ? SetupCopy.AcceptButton : "Show the notice again");
                 string text = _flow.Shown?.Text ?? "";
-                if (_notice.Text != text)
+                if (_noticeGiven != text)
                 {
-                    // A notice fetched again starts at its top and must be read to its end again.
+                    // A notice fetched again starts at its top and must be read to its end again. What was given is kept, not read back
+                    // from the box, which hands back its line endings changed.
+                    _noticeGiven = text;
+                    _notice.Font = DocumentFace(text);
                     _notice.Text = text;
+                    StyleHeadings();
                     _notice.SelectionStart = 0;
                     _notice.ScrollToCaret();
                     _readToEnd = null;
+                    _assisted = false;
+                    _hint.Text = "";
                 }
 
                 break;
             case SetupStep.Browsers:
-                Show(step, SetupCopy.BrowsersTitle, SetupCopy.BrowsersBody, "Continue");
+                Present(step, SetupCopy.BrowsersTitle, SetupCopy.BrowsersBody, "Continue");
                 _browsers.Text = string.Join(Environment.NewLine + Environment.NewLine, new[]
                 {
                     string.Join(Environment.NewLine, _flow.Browsers.Where(b => b.Supported).Select(b => $"{b.Name}: {(b.Added ? "ready for Toesig's extension" : "not reached")}")),
@@ -394,57 +634,111 @@ public sealed class SetupWindow : Form
                 }.Where(words => words.Length > 0));
                 break;
             case SetupStep.Indicator:
-                Show(step, SetupCopy.IndicatorTitle, SetupCopy.IndicatorBody, SetupCopy.SeenButton);
+                Present(step, SetupCopy.IndicatorTitle, SetupCopy.IndicatorBody, SetupCopy.SeenButton);
+                if (changed)
+                {
+                    _indicatorFrom = _now();
+                }
+
                 break;
             default:
-                Show(step, SetupCopy.DoneTitle, SetupCopy.DoneBody, "Close");
+                Present(step, SetupCopy.DoneTitle, SetupCopy.DoneBody, "Close");
                 break;
         }
 
-        bool code = step == SetupStep.Code, disclosure = step == SetupStep.Disclosure;
-        IReadOnlyList<Control> showing = Showing(step);
-        foreach (Control control in new Control[] { _codeLabel, _cells, _noticeFrame, _hint, _nameLabel, _name, _relationshipLabel, _relationship, _browsers })
-        {
-            control.Visible = showing.Contains(control);
-        }
-
+        Display(step);
         Arrange();
-        if (disclosure)
+        if (step == SetupStep.Disclosure)
         {
-            NoteScroll();
+            NoteScroll(announce: false);
         }
 
-        // Focus moves to the new step, and Narrator is told where the parent now is, in the words already on the screen (W18-S8-AC12).
-        Control first = code ? _cells : disclosure ? _notice : _action;
-        if (first.CanFocus)
+        // Where the keyboard starts (W18-S8-AC12, as the macOS agent's): the cells, so a parent can paste at once; the notice, so Space and the
+        // arrows scroll it, or, when the step is drawn again after something the parent pressed, the first field still empty, since the notice
+        // is read by then; on the indicator's step nowhere, since "I have seen it" completes setup; elsewhere the action. Return presses the
+        // action on every step but the indicator's.
+        AcceptButton = step == SetupStep.Indicator ? null : _action;
+        Control? first = step switch
+        {
+            SetupStep.Code => _cells,
+            SetupStep.Disclosure => !changed && FirstEmpty() is { } empty ? empty : _notice,
+            SetupStep.Indicator => null,
+            _ => _action,
+        };
+        if (first is null)
+        {
+            ActiveControl = null;
+        }
+        else if (first.CanFocus)
         {
             first.Focus();
         }
 
-        if (_drawn != step)
+        // Narrator is told where the parent now is, once a step, in the words already on the screen.
+        if (changed)
         {
             _drawn = step;
-            if (IsHandleCreated)
-            {
-                _ = AccessibilityObject.RaiseAutomationNotification(AutomationNotificationKind.Other, AutomationNotificationProcessing.ImportantMostRecent, $"{SetupCopy.SpokenEyebrow(step)}. {_title.Text}");
-            }
+            Announce($"{SetupCopy.SpokenEyebrow(step)}. {_title.Text}", this);
         }
     }
 
-    private void Show(SetupStep step, string title, string body, string action)
+    private void Present(SetupStep step, string title, string body, string action)
     {
         IReadOnlyList<string> eyebrow = SetupCopy.Eyebrow(step);
         _eyebrow.Text = string.Join("  //  ", eyebrow.Select(part => part.ToUpperInvariant()));
         _eyebrow.AccessibleName = SetupCopy.SpokenEyebrow(step);
-        _progress.Show(step == SetupStep.Done ? SetupCopy.TotalSteps : (int)step + 1, SetupCopy.TotalSteps, SetupCopy.SpokenEyebrow(step));
+        _progressFilled = step == SetupStep.Done ? SetupCopy.TotalSteps : (int)step + 1;
         _title.Text = title;
         _body.Text = body;
         _action.Text = action;
         AccessibleDescription = title;
-        Arrange();
+        Invalidate(_progressArea);
     }
 
-    // The code's cells changed: Continue opens on a whole code and nothing else, and a refusal goes once typing carries on.
+    // Which of the steps' own controls are on the window: decided from the step alone, in the constructor too, so a window still waiting for
+    // the school shows the welcome and nothing of any other step.
+    private void Display(SetupStep step)
+    {
+        bool code = step == SetupStep.Code, disclosure = step == SetupStep.Disclosure;
+        _codeLabel.Visible = code;
+        _cells.Visible = code;
+        _refusal.Visible = code && _refusal.Showing;
+        foreach (Control control in new Control[] { _noticeFrame, _nameLabel, _name, _relationshipLabel, _relationship })
+        {
+            control.Visible = disclosure;
+        }
+
+        _hint.Visible = disclosure && _hint.Text.Length > 0;
+        _browsers.Visible = step == SetupStep.Browsers;
+        _problem.Visible = _problem.Showing;
+    }
+
+    private TextBox? FirstEmpty() =>
+        string.IsNullOrWhiteSpace(_name.Box.Text) ? _name.Box : string.IsNullOrWhiteSpace(_relationship.Box.Text) ? _relationship.Box : null;
+
+    private bool HasNotice => _flow.Shown is { } shown && !string.IsNullOrWhiteSpace(shown.Text);
+
+    // What Narrator is asked to say, and kept for the tests; said only by a window Windows has made.
+    private void Announce(string text, Control from)
+    {
+        _announced.Add(text);
+        if (from.IsHandleCreated)
+        {
+            _ = from.AccessibilityObject.RaiseAutomationNotification(AutomationNotificationKind.Other, AutomationNotificationProcessing.ImportantMostRecent, text);
+        }
+    }
+
+    // A refusal under the cells, scrolled into view when the column scrolls.
+    private void Refuse(string said)
+    {
+        _refusal.Say(said);
+        Display(_flow.Step);
+        Arrange();
+        _column.ScrollControlIntoView(_refusal);
+    }
+
+    // The code's cells changed: Continue opens on a whole code and nothing else, and a refusal goes once typing carries on (a keystroke refused
+    // again says it again, straight after).
     private void CodeChanged()
     {
         if (_flow.Step != SetupStep.Code || _busy)
@@ -453,56 +747,122 @@ public sealed class SetupWindow : Form
         }
 
         _action.Enabled = _cells.Entry.Complete;
-        if (_problem.Kind == NoticeKind.Error && IsCodeRefusal(_problem.Words.Text))
+        if (_refusal.Showing)
         {
-            _problem.Say("", NoticeKind.Note, ColumnWidth);
+            _refusal.Say("");
+            Display(_flow.Step);
             Arrange();
         }
     }
 
-    private static bool IsCodeRefusal(string text) =>
-        text == SetupCopy.CodeExcluded || text == SetupCopy.CodeTooLong || text.StartsWith("Codes never contain the character", StringComparison.Ordinal);
-
-    // The notice counts as read once its last character has been on the screen: scrolled or moved to, or short enough to need neither.
-    // The version read is what the acceptance sends.
-    private void NoteScroll()
+    // Opens the notice's accept once its last line has been on the screen, or for a person whose screen reader is running; never closes it,
+    // so a parent who scrolls back to read a line again has not un-read the notice. The version read is what the acceptance sends. Said once
+    // when it opens, in words true of the way it opened, except on the first look, where a notice that fits was never closed.
+    private void NoteScroll(bool announce)
     {
-        if (_flow.Step != SetupStep.Disclosure || _flow.Shown is not { } shown || _busy)
+        if (_flow.Step != SetupStep.Disclosure || _flow.Shown is not { } shown || !HasNotice || _busy || _action is null)
         {
             return;
         }
 
-        if (_notice.TextLength == 0 || _notice.GetPositionFromCharIndex(Math.Max(0, _notice.TextLength - 1)).Y < _notice.ClientSize.Height - (_notice.Font.Height / 2))
+        bool opened = false;
+        if (_readToEnd != shown.Version)
         {
-            _readToEnd = shown.Version;
+            if (_screenReader())
+            {
+                (_readToEnd, _assisted, opened) = (shown.Version, true, true);
+            }
+            else if (EndOnScreen())
+            {
+                (_readToEnd, _assisted, opened) = (shown.Version, false, true);
+            }
         }
 
-        _action.Enabled = _readToEnd == shown.Version;
-        // The line under the notice says why its accept is closed, and goes once it opens; a sentence about what went wrong is the
-        // problem box's, and stays until the parent has read it.
-        string hint = _action.Enabled ? "" : SetupCopy.ScrollToEnd;
+        bool open = _readToEnd == shown.Version;
+        _action.Enabled = open;
+        string hint = !open ? SetupCopy.ScrollToEnd : _assisted ? SetupCopy.AcceptAvailableAssistive : "";
+        _action.AccessibleDescription = hint.Length > 0 ? hint : null;
         if (_hint.Text != hint)
         {
             _hint.Text = hint;
+            Display(_flow.Step);
             Arrange();
-            if (hint.Length > 0 && _hint.IsHandleCreated)
-            {
-                _hint.AccessibilityObject.RaiseLiveRegionChanged();
-            }
+        }
+
+        // Never while the step is being drawn: laying the box out raises its own events before the first look, and a notice that opens as it is
+        // drawn was never closed.
+        if (opened && announce && !_drawing)
+        {
+            Announce(_assisted ? SetupCopy.AcceptAvailableAssistive : SetupCopy.AcceptAvailable, _action);
         }
     }
 
-    // What a step shows: the page's furniture always, the step's own controls, and the problem box while it holds words.
+    // The notice's last line on the screen: its middle inside the box, what the column shows, the window and the display's working area, with
+    // two of the notice's lines showing at least, so a sliver at the window's edge counts for nothing.
+    private bool EndOnScreen()
+    {
+        if (_notice.TextLength == 0 || !_notice.IsHandleCreated || !_notice.Visible)
+        {
+            return false;
+        }
+
+        Point last = _notice.PointToScreen(_notice.GetPositionFromCharIndex(_notice.TextLength - 1));
+        return LastLineSeen(
+            _notice.RectangleToScreen(_notice.ClientRectangle),
+            _column.RectangleToScreen(_column.ClientRectangle),
+            RectangleToScreen(ClientRectangle),
+            Screen.FromControl(_notice).WorkingArea,
+            last.Y,
+            DocumentLine);
+    }
+
+    /// <summary>
+    /// Whether a notice's last line, whose top is at <paramref name="lastTop"/> and which is <paramref name="line"/> high, has been on the
+    /// screen: what is seen of the box is the box cut to what the column shows, the window and the display's working area (all on the screen);
+    /// that must be two lines high at least, and the last line's middle inside it.
+    /// </summary>
+    internal static bool LastLineSeen(Rectangle box, Rectangle column, Rectangle window, Rectangle working, int lastTop, int line)
+    {
+        Rectangle seen = box;
+        seen.Intersect(column);
+        seen.Intersect(window);
+        seen.Intersect(working);
+        if (seen.Height < 2 * line)
+        {
+            return false;
+        }
+
+        int middle = lastTop + (line / 2);
+        return middle >= seen.Top && middle <= seen.Bottom;
+    }
+
+    // What a step shows: the page's furniture always, the step's own controls and the problem box while it holds words.
     private List<Control> Showing(SetupStep step)
     {
-        var shown = new List<Control> { _wordmark, _progress, _topRule, _eyebrow, _title, _body, _footerRule, _action };
-        shown.AddRange(step switch
+        var shown = new List<Control> { _wordmark, _topRule, _eyebrow, _title, _body, _footerRule, _action };
+        switch (step)
         {
-            SetupStep.Code => [_codeLabel, _cells],
-            SetupStep.Disclosure => [_noticeFrame, _hint, _nameLabel, _name, _relationshipLabel, _relationship],
-            SetupStep.Browsers => [_browsers],
-            _ => [],
-        });
+            case SetupStep.Code:
+                shown.AddRange([_codeLabel, _cells]);
+                if (_refusal.Showing)
+                {
+                    shown.Add(_refusal);
+                }
+
+                break;
+            case SetupStep.Disclosure:
+                shown.AddRange([_noticeFrame, _nameLabel, _name, _relationshipLabel, _relationship]);
+                if (_hint.Text.Length > 0)
+                {
+                    shown.Add(_hint);
+                }
+
+                break;
+            case SetupStep.Browsers:
+                shown.Add(_browsers);
+                break;
+        }
+
         if (_problem.Showing)
         {
             shown.Add(_problem);
@@ -513,10 +873,113 @@ public sealed class SetupWindow : Form
 
     private int Px(int logical) => LogicalToDeviceUnits(logical);
 
-    private int ColumnWidth => Math.Max(0, ClientSize.Width - (Px(SetupLayout.Margin) * 2));
+    private int ColumnWidth => Math.Max(Px(160), ClientSize.Width - (Px(SetupLayout.Margin) * 2));
 
-    // Everything placed from the top and the bottom as the macOS agent's constraints place it: the top bar, its rule, the column of eyebrow,
-    // title, lede and the step's own controls, and the footer with its rule and the one action. The notice's document takes what is left.
+    private int DocumentLine => TextRenderer.MeasureText("Ag", _notice.Font, Size.Empty, TextFormatFlags.NoPadding).Height;
+
+    // The notice's box is never shorter than the Mac's 140 or four of its lines, and never so short that two lines do not show.
+    private int DocumentFloor() => Math.Max(Px(SetupLayout.DocumentFloor), (4 * DocumentLine) + (2 * Px(SetupLayout.DocumentPad)));
+
+    private int Readable() => (2 * DocumentLine) + (2 * Px(SetupLayout.DocumentPad)) + Px(4);
+
+    private Font DocumentFace(string text) => Typefaces.Covers(_fonts.Document, text) ? _fonts.Document : _fonts.DocumentFallback;
+
+    /// <summary>
+    /// A section heading in the notice, as the macOS agent judges one from the text itself: a paragraph of one line, every letter a capital,
+    /// eighty characters at most. A mistake is cosmetic and bounded: a paragraph taken for a heading is set in the mono face, no word moved.
+    /// </summary>
+    internal static bool IsHeading(string paragraph)
+    {
+        ArgumentNullException.ThrowIfNull(paragraph);
+        char[] letters = [.. paragraph.Where(char.IsLetter)];
+        return letters.Length > 0 && letters.All(letter => char.ToUpperInvariant(letter) == letter) && !paragraph.Contains((char)10, StringComparison.Ordinal) && paragraph.Length <= 80;
+    }
+
+    // The notice's section headings set as the Mac sets them, in the mono face, bold and muted, where the mono has every letter of the heading;
+    // the rest stays in the document's face. Read from the box's own text, whose line breaks are single characters whatever was given.
+    private void StyleHeadings()
+    {
+        if (!_notice.IsHandleCreated || _notice.TextLength == 0)
+        {
+            return;
+        }
+
+        string shown = _notice.Text, gap = new((char)10, 2);
+        int start = 0;
+        foreach (string paragraph in shown.Split(gap))
+        {
+            if (IsHeading(paragraph) && Typefaces.Covers(_fonts.DataLabel, paragraph))
+            {
+                _notice.Select(start, paragraph.Length);
+                _notice.SelectionFont = _fonts.DataLabel;
+                _notice.SelectionColor = _colours.Muted;
+            }
+
+            start += paragraph.Length + gap.Length;
+        }
+
+        _notice.Select(0, 0);
+    }
+
+    // The window's size when it opens: the design's, grown with Windows' text size up to half as large again, never beyond the working area
+    // of the display it opens on.
+    private Size OpeningClient()
+    {
+        float grow = Math.Clamp(_percent / 100f, 1f, 1.5f);
+        return Within(new Size(Px((int)(SetupLayout.WindowSize.Width * grow)), Px((int)(SetupLayout.WindowSize.Height * grow))));
+    }
+
+    // The smallest the window may be made: the Mac's 600 by 560, grown with Windows' text size as the opening size is, so a larger text never
+    // leaves the column too little room for the notice; never beyond the working area.
+    private Size MinimumClient()
+    {
+        float grow = Math.Clamp(_percent / 100f, 1f, 1.5f);
+        return Within(new Size(Px((int)(SetupLayout.MinimumSize.Width * grow)), Px((int)(SetupLayout.MinimumSize.Height * grow))));
+    }
+
+    // A client size whose window, frame included, fits the working area of the display it is on, or opens on.
+    private Size Within(Size client)
+    {
+        Rectangle work = (IsHandleCreated ? Screen.FromHandle(Handle) : Screen.FromPoint(Cursor.Position)).WorkingArea;
+        Size frame = SizeFromClientSize(Size.Empty);
+        return new Size(
+            Math.Min(client.Width, Math.Max(Px(320), work.Width - frame.Width)),
+            Math.Min(client.Height, Math.Max(Px(320), work.Height - frame.Height)));
+    }
+
+    // The faces made again for the display's scale, and everything laid out again with them.
+    private void Rescale()
+    {
+        Fonts old = _fonts;
+        _fonts = new Fonts(_typefaces, _percent, Scaling.FontFactor(DeviceDpi, _systemDpi));
+        _scaledFor = DeviceDpi;
+        Font = _fonts.Lede;
+        _wordmark.Font = _fonts.Wordmark;
+        _eyebrow.Font = _fonts.Eyebrow;
+        _title.Font = _fonts.Title;
+        _title.LineHeight = Px(34 * _percent / 100);
+        _body.Font = _fonts.Lede;
+        _codeLabel.Font = _fonts.DataLabel;
+        _cells.Font = _fonts.Cells;
+        _refusal.Font = _fonts.Notice;
+        _refusal.Mono = _fonts.NoticeMono;
+        _notice.Font = DocumentFace(_noticeGiven ?? "");
+        StyleHeadings();
+        _nameLabel.Font = _fonts.DataLabel;
+        _name.Box.Font = _fonts.Field;
+        _relationshipLabel.Font = _fonts.DataLabel;
+        _relationship.Box.Font = _fonts.Field;
+        _browsers.Font = _fonts.Notice;
+        _hint.Font = _fonts.Hint;
+        _problem.Words.Font = _fonts.Notice;
+        _action.Font = _fonts.Button;
+        old.Dispose();
+        Arrange();
+    }
+
+    // Everything placed as the macOS agent's constraints place it: the top bar and its rule; the footer with its rule, the one action and, on
+    // the notice's step, the hint beside it, or over it when there is no room beside; and between the rules the column of eyebrow, title,
+    // lede and the step's own controls, which scrolls when the step cannot fit and where the notice's document takes what is left.
     private void Arrange()
     {
         if (_action is null)
@@ -524,78 +987,186 @@ public sealed class SetupWindow : Form
             return;
         }
 
-        int width = ClientSize.Width, height = ClientSize.Height, margin = Px(SetupLayout.Margin), column = ColumnWidth;
-        int top = Px(SetupLayout.TopBarHeight), footer = Px(SetupLayout.FooterHeight);
-        _wordmark.Size = _wordmark.GetPreferredSize(Size.Empty);
-        _wordmark.Location = new Point(margin, (top - _wordmark.Height) / 2);
-        _progress.Location = new Point(width - margin - _progress.Width, (top - _progress.Height) / 2);
-        _topRule.SetBounds(0, top, width, 1);
-        _footerRule.SetBounds(0, height - footer, width, 1);
-        Size button = _action.GetPreferredSize(Size.Empty);
-        _action.SetBounds(margin, height - footer + ((footer - button.Height) / 2), button.Width, button.Height);
+        // Placing the notice's box resizes it, which can open its accept and change the hint, which asks for the window to be laid out again
+        // in the middle of this layout: that request waits for this one to finish, and then it is laid out again from the start, so a layout
+        // never finishes with numbers an inner one has already changed. The hint changes once at most, so twice more is plenty.
+        if (_arranging)
+        {
+            _arrangeAgain = true;
+            return;
+        }
 
-        // What this step shows, from the step itself: a control's Visible is false for anything in a window not yet on the screen.
+        _arranging = true;
+        try
+        {
+            int passes = 0;
+            do
+            {
+                _arrangeAgain = false;
+                ArrangeOnce();
+            }
+            while (_arrangeAgain && ++passes < 3);
+        }
+        finally
+        {
+            _arranging = false;
+        }
+    }
+
+    private void ArrangeOnce()
+    {
         SetupStep step = _flow.Step;
-        bool code = step == SetupStep.Code, disclosure = step == SetupStep.Disclosure, browsers = step == SetupStep.Browsers;
-        int y = top + 1 + Px(32);
-        y = Place(_eyebrow, margin, y, column) + Px(12);
-        y = Place(_title, margin, y, column) + Px(12);
-        y = Place(_body, margin, y, Math.Min(column, Px(SetupLayout.LedeMeasure))) + Px(24);
-        int bottom = height - footer - Px(16);
+        bool hinting = step == SetupStep.Disclosure && _hint.Text.Length > 0;
+        int width = ClientSize.Width, height = ClientSize.Height, margin = Px(SetupLayout.Margin), column = ColumnWidth;
+        _wordmark.Size = _wordmark.GetPreferredSize(Size.Empty);
+        int top = Math.Max(Px(SetupLayout.TopBarHeight), _wordmark.Height + Px(16));
+        _wordmark.Location = new Point(margin, Math.Max(0, (top - _wordmark.Height) / 2));
+        Size progress = StepProgress.Measure(SetupCopy.TotalSteps, Px);
+        _progressArea = new Rectangle(width - margin - progress.Width, (top - progress.Height) / 2, progress.Width, progress.Height);
+        _topRule.SetBounds(0, top, width, 1);
+
+        _action.MaximumWidth = column;
+        Size button = _action.GetPreferredSize(Size.Empty);
+        int gap = Px(SetupLayout.FooterGap), room = column - button.Width - gap;
+        // Beside the action as on the Mac, unless the hint would be so narrow there that the footer took more of the window than with the hint
+        // over the action, which a large text size can make it.
+        Size hint = Size.Empty;
+        bool beside = true;
+        if (hinting)
+        {
+            Size over = Measured(_hint, column);
+            Size by = room >= Px(SetupLayout.HintNarrowest) ? Measured(_hint, Math.Min(room, Px(SetupLayout.HintMeasure * _percent / 100))) : Size.Empty;
+            beside = by != Size.Empty && Math.Max(button.Height, by.Height) <= over.Height + gap + button.Height;
+            hint = beside ? by : over;
+        }
+
+        int content = !hinting ? button.Height : beside ? Math.Max(button.Height, hint.Height) : hint.Height + gap + button.Height;
+        int footer = Math.Max(Px(SetupLayout.FooterHeight), content + Px(SetupLayout.FooterHeight - SetupLayout.ControlHeight));
+        _measured = $"column {column}, button {button}, room {room}, hint {hint} {(beside ? "beside" : "over")}, footer {footer}, client {ClientSize}, fields side by side {SideBySide(column)}: half {(column - Px(SetupLayout.FieldGap)) / 2}, name {OneLine(_nameLabel)}, relationship {OneLine(_relationshipLabel)}";
+        int footerTop = height - footer;
+        _footerRule.SetBounds(0, footerTop, width, 1);
+        if (hinting && !beside)
+        {
+            int start = footerTop + ((footer - content) / 2);
+            _hint.SetBounds(margin, start, hint.Width, hint.Height);
+            _action.SetBounds(margin, start + hint.Height + gap, button.Width, button.Height);
+        }
+        else
+        {
+            _action.SetBounds(margin, footerTop + ((footer - button.Height) / 2), button.Width, button.Height);
+            if (hinting)
+            {
+                _hint.SetBounds(margin + button.Width + gap, footerTop + ((footer - hint.Height) / 2), hint.Width, hint.Height);
+            }
+        }
+
+        _column.SetBounds(0, top + 1, width, Math.Max(0, footerTop - top - 1));
+        LayOutColumn(step, column, margin);
+        Invalidate(new Rectangle(0, 0, width, top));
+    }
+
+    // How far the column is scrolled, as what it holds is shifted. Windows Forms moves a scrolled column's controls only once Windows has made
+    // them; before then the column is laid out from its top.
+    private int ColumnShift => _column.IsHandleCreated ? _column.AutoScrollPosition.Y : 0;
+
+    // The column, from its top; what it holds placed where it would be were the column at its top, then shifted by how far it is scrolled.
+    private void LayOutColumn(SetupStep step, int column, int margin)
+    {
+        int shift = ColumnShift, viewport = _column.ClientSize.Height, after = Px(SetupLayout.AfterThing);
+        int Place(Control control, int y, int x, int w, int h)
+        {
+            control.SetBounds(x, y + shift, w, h);
+            return y + h;
+        }
+
+        int Words(FlushLabel label, int y, int w) => Place(label, y, margin, w, Measured(label, w).Height);
+
+        int y = Px(SetupLayout.ColumnTop);
+        y = Words(_eyebrow, y, column) + Px(SetupLayout.AfterEyebrow);
+        y = Words(_title, y, column) + Px(SetupLayout.AfterTitle);
+        y = Words(_body, y, Math.Min(column, Px(SetupLayout.LedeMeasure * _percent / 100))) + Px(SetupLayout.AfterLede);
+        int problem = 0;
         if (_problem.Showing)
         {
-            _problem.Width = column;
-            bottom -= _problem.Height;
-            _problem.Location = new Point(margin, bottom);
-            bottom -= Px(16);
+            _problem.Rewrap(column);
+            problem = _problem.Height + after;
         }
 
-        if (code)
+        switch (step)
         {
-            y = Place(_codeLabel, margin, y, column) + Px(8);
-            _cells.Location = new Point(margin, y);
+            case SetupStep.Code:
+                y = Words(_codeLabel, y, column) + Px(SetupLayout.LabelGap);
+                _cells.Fit(column);
+                y = Place(_cells, y, margin, _cells.Width, _cells.Height) + after;
+                if (_refusal.Showing)
+                {
+                    y = Place(_refusal, y, margin, column, _refusal.HeightFor(column)) + after;
+                }
+
+                break;
+            case SetupStep.Disclosure:
+                // The document takes what the fields, any sentence and the floor leave, never less than its floor and never more than the
+                // column shows at once, so the whole box can be on the screen together.
+                int below = after + PlaceFields(0, column, margin, shift, place: false) + problem + Px(SetupLayout.ColumnFloor);
+                int frame = Math.Min(Math.Max(DocumentFloor(), viewport - y - below), Math.Max(Readable(), viewport - Px(8)));
+                y = Place(_noticeFrame, y, margin, column, frame) + after;
+                y = PlaceFields(y, column, margin, shift, place: true) + after;
+                break;
+            case SetupStep.Browsers:
+                y = Words(_browsers, y, column) + after;
+                break;
         }
 
-        if (disclosure)
+        if (_problem.Showing)
         {
-            // From the bottom up: the relationship and the name, each a label over its field, then the hint, then the document takes
-            // what is left, never less than 140 so a useful part of it shows beside the title.
-            foreach (Control field in new Control[] { _relationship, _relationshipLabel, _name, _nameLabel })
+            y = Place(_problem, y, margin, column, _problem.Height) + after;
+        }
+
+        _column.AutoScrollMinSize = new Size(0, y - after + Px(SetupLayout.ColumnFloor));
+    }
+
+    // The two fields, each a label over its field: side by side as on the Mac while both labels fit their half on one line, else one under the
+    // other. Returns where they end; places them only when asked.
+    private int PlaceFields(int y, int column, int margin, int shift, bool place)
+    {
+        int field = Math.Max(Px(SetupLayout.ControlHeight), _name.Box.PreferredHeight + Px(12)), labelGap = Px(SetupLayout.LabelGap);
+        int gap = Px(SetupLayout.FieldGap), half = (column - gap) / 2;
+        if (SideBySide(column))
+        {
+            int labels = Math.Max(Measured(_nameLabel, half).Height, Measured(_relationshipLabel, half).Height), other = margin + half + gap;
+            if (place)
             {
-                if (field is Label label)
-                {
-                    label.Size = Measured(label, column);
-                    bottom -= label.Height;
-                    label.Location = new Point(margin, bottom);
-                    bottom -= Px(field == _nameLabel ? 8 : 12);
-                }
-                else
-                {
-                    bottom -= Px(SetupLayout.ControlHeight);
-                    field.SetBounds(margin, bottom, column, Px(SetupLayout.ControlHeight));
-                    bottom -= Px(6);
-                }
+                _nameLabel.SetBounds(margin, y + shift, half, labels);
+                _relationshipLabel.SetBounds(other, y + shift, column - half - gap, labels);
+                _name.SetBounds(margin, y + labels + labelGap + shift, half, field);
+                _relationship.SetBounds(other, y + labels + labelGap + shift, column - half - gap, field);
             }
 
-            _hint.Size = Measured(_hint, column);
-            bottom -= _hint.Height;
-            _hint.Location = new Point(margin, bottom);
-            bottom -= Px(8);
-            _noticeFrame.SetBounds(margin, y, column, Math.Max(Px(140), bottom - y));
+            return y + labels + labelGap + field;
         }
 
-        if (browsers)
+        int nameLabel = Measured(_nameLabel, column).Height, relationshipLabel = Measured(_relationshipLabel, column).Height;
+        int relationshipTop = y + nameLabel + labelGap + field + Px(SetupLayout.AfterThing);
+        if (place)
         {
-            Place(_browsers, margin, y, column);
+            _nameLabel.SetBounds(margin, y + shift, column, nameLabel);
+            _name.SetBounds(margin, y + nameLabel + labelGap + shift, column, field);
+            _relationshipLabel.SetBounds(margin, relationshipTop + shift, column, relationshipLabel);
+            _relationship.SetBounds(margin, relationshipTop + relationshipLabel + labelGap + shift, column, field);
         }
+
+        return relationshipTop + relationshipLabel + labelGap + field;
     }
 
-    private static int Place(Label label, int x, int y, int width)
+    // The fields side by side, as on the Mac, while each label fits its half on one line.
+    private bool SideBySide(int column)
     {
-        label.Size = Measured(label, width);
-        label.Location = new Point(x, y);
-        return y + label.Height;
+        int half = (column - Px(SetupLayout.FieldGap)) / 2;
+        return half >= Px(SetupLayout.HintNarrowest) && OneLine(_nameLabel) <= half && OneLine(_relationshipLabel) <= half;
     }
+
+    private static int OneLine(Label label) =>
+        TextRenderer.MeasureText(label.Text, label.Font, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
 
     private static Size Measured(Label label, int width)
     {
@@ -619,32 +1190,32 @@ public sealed class SetupWindow : Form
 
     /// <summary>
     /// The website's sizes, as the macOS agent sets them in points of 1/72 inch on a display Windows counts at 96 dots an inch (so its 30 is
-    /// 22.5 here), each scaled by Windows' text size: the title 30 bold, the lede 15, the eyebrow and a field's label 11 mono bold, a
-    /// button 14 mono, a field 15, a notice 14, the code's cells 28 mono bold and the wordmark 13 mono bold.
+    /// 22.5 here), each scaled by Windows' text size and the display's scale: the title 30 bold, the lede and a field 15, a button 14 mono, the
+    /// eyebrow and a field's label 11 mono bold, the code's cells 28 mono bold and the wordmark 13 mono bold. Running text (the notice, its
+    /// hint, a sentence, the browsers) is 15 where the Mac sets 13 or 14: below 15 pixels Windows' text drawing rounds the sans's narrow space
+    /// to two and words run together, where the Mac's fractional spacing never does.
     /// </summary>
-    private sealed class Fonts
+    private sealed class Fonts : IDisposable
     {
-        public Fonts(Typefaces? faces, int percent)
+        public Fonts(Typefaces? faces, int percent, float scale)
         {
-            Percent = percent;
-            float Size(float macPoints) => macPoints * 0.75f * percent / 100f;
+            float Size(float macPoints) => macPoints * 0.75f * percent / 100f * scale;
             Font Sans(float size, Typefaces.Weight weight) => faces?.SansFont(Size(size), weight) ?? Typefaces.SystemSansFont(Size(size), weight);
             Font Mono(float size, Typefaces.Weight weight) => faces?.MonoFont(Size(size), weight) ?? Typefaces.SystemMonoFont(Size(size), weight);
             Title = Sans(30, Typefaces.Weight.Bold);
             Lede = Sans(15, Typefaces.Weight.Regular);
             Field = Sans(15, Typefaces.Weight.Regular);
-            Notice = Sans(14, Typefaces.Weight.Regular);
-            Document = Sans(14, Typefaces.Weight.Regular);
-            Hint = Sans(13, Typefaces.Weight.Regular);
+            Notice = Sans(15, Typefaces.Weight.Regular);
+            NoticeMono = Mono(15, Typefaces.Weight.Bold);
+            Document = Sans(15, Typefaces.Weight.Regular);
+            DocumentFallback = Typefaces.SystemSansFont(Size(15));
+            Hint = Sans(15, Typefaces.Weight.Regular);
             Eyebrow = Mono(11, Typefaces.Weight.Bold);
             DataLabel = Mono(11, Typefaces.Weight.Bold);
             Button = Mono(14, Typefaces.Weight.Regular);
             Cells = Mono(28, Typefaces.Weight.Bold);
             Wordmark = Mono(13, Typefaces.Weight.Bold);
         }
-
-        /// <summary>Windows' text size, as a percentage.</summary>
-        public int Percent { get; }
 
         public Font Title { get; }
 
@@ -654,7 +1225,11 @@ public sealed class SetupWindow : Form
 
         public Font Notice { get; }
 
+        public Font NoticeMono { get; }
+
         public Font Document { get; }
+
+        public Font DocumentFallback { get; }
 
         public Font Hint { get; }
 
@@ -667,6 +1242,33 @@ public sealed class SetupWindow : Form
         public Font Cells { get; }
 
         public Font Wordmark { get; }
+
+        public void Dispose()
+        {
+            foreach (Font font in new[] { Title, Lede, Field, Notice, NoticeMono, Document, DocumentFallback, Hint, Eyebrow, DataLabel, Button, Cells, Wordmark })
+            {
+                font.Dispose();
+            }
+        }
+    }
+
+    /// <summary>
+    /// The column between the top bar and the footer: it scrolls up and down when the step cannot fit, never sideways, and is drawn without
+    /// flicker. Sideways scrolling is switched off outright, since Windows Forms otherwise shows a sideways bar beside the upright one when the
+    /// upright one narrows the column, whatever is in it.
+    /// </summary>
+    private sealed class Column : Panel
+    {
+        public Column()
+        {
+            AutoScroll = false;
+            HorizontalScroll.Enabled = false;
+            HorizontalScroll.Visible = false;
+            HorizontalScroll.Maximum = 0;
+            AutoScroll = true;
+            TabStop = false;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+        }
     }
 
     /// <summary>
@@ -759,7 +1361,7 @@ public sealed class SetupWindow : Form
         protected override void OnLayout(LayoutEventArgs levent)
         {
             base.OnLayout(levent);
-            int pad = LogicalToDeviceUnits(14);
+            int pad = LogicalToDeviceUnits(SetupLayout.DocumentPad);
             _inner.SetBounds(pad, pad, Math.Max(0, Width - (pad * 2)), Math.Max(0, Height - (pad * 2)));
         }
 

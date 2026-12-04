@@ -38,8 +38,8 @@ $own = New-Object System.Collections.Generic.List[string]
 foreach ($p in $programs) { foreach ($kind in '.exe', '.dll', '.deps.json', '.runtimeconfig.json') { $own.Add("$p$kind") } }
 foreach ($l in $libraries) { $own.Add("$l.dll") }
 
-# The licence the repository is under, the runtime's own licences from the runtime packs the publish used, under names that say whose
-# they are, and the typefaces' licences.
+# The licence the repository is under, the runtime's own licences from the runtime packs the publish used (under names that say whose
+# they are) and the typefaces' licences.
 function Copy-Licences([string]$into) {
     $packs = (& dotnet nuget locals global-packages --list) -replace '^global-packages:\s*', ''
     $deps = Get-Content -LiteralPath (Join-Path $into 'Toesig.Agent.deps.json') -Raw | ConvertFrom-Json

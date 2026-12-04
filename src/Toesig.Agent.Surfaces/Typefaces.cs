@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Drawing.Text;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -72,6 +73,9 @@ internal sealed class Typefaces : IDisposable
     /// <summary>The faces from resources given by the tests, never registered for the whole process.</summary>
     internal static Typefaces From(Func<string, byte[]?> resource, Action<string> log) => new(resource, log);
 
+    /// <summary>The faces from the program's own resources as the process's are loaded, but an instance of the tests' own, for its log.</summary>
+    internal static Typefaces FromProgram(Action<string> log) => new(ReadEmbedded, log);
+
     /// <summary>
     /// The sans at <paramref name="size"/> points: Regular and Bold by the family's own style, SemiBold by the named instance Windows
     /// presents (never a weight it would make bold itself); Segoe UI when the face is absent.
@@ -122,16 +126,62 @@ internal sealed class Typefaces : IDisposable
     {
         if (family is not null)
         {
-            // Medium and SemiBold by the named instance Windows presents; if it did not present one, the family's own Regular or Bold,
-            // never a weight Windows would make up.
-            string instance = weight == Weight.Medium ? name + " Medium" : name + " SemiBold";
-            FontFamily? named = weight is Weight.Medium or Weight.SemiBold ? Array.Find(_collection.Families, f => f.Name == instance) : null;
-            return named is not null
-                ? new Font(named, size, FontStyle.Regular, GraphicsUnit.Point)
-                : new Font(family, size, weight is Weight.Bold or Weight.SemiBold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Point);
+            try
+            {
+                // Medium and SemiBold by the named instance Windows presents; if it did not present one, the family's own Regular or Bold,
+                // never a weight Windows would make up.
+                string instance = weight == Weight.Medium ? name + " Medium" : name + " SemiBold";
+                FontFamily? named = weight is Weight.Medium or Weight.SemiBold ? Array.Find(_collection.Families, f => f.Name == instance) : null;
+                return named is not null
+                    ? new Font(named, size, FontStyle.Regular, GraphicsUnit.Point)
+                    : new Font(family, size, weight is Weight.Bold or Weight.SemiBold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Point);
+            }
+            catch (Exception error) when (error is ArgumentException or ExternalException or InvalidOperationException)
+            {
+                // A style the face turned out not to offer: the system's face, as for a face that never loaded.
+            }
         }
 
         return System(fallback, size, weight);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="font"/> has a glyph of its own for every character of <paramref name="text"/> that is drawn, as Windows' text
+    /// boxes draw it. A text box draws a missing letter as a box rather than borrowing another face's, so a window shows such a text in the
+    /// system's face instead (Plus Jakarta Sans has no Tshivenda letters with a dot or a line below). A character outside the first plane
+    /// cannot be asked about this way, and counts as missing.
+    /// </summary>
+    public static bool Covers(Font font, string text)
+    {
+        ArgumentNullException.ThrowIfNull(font);
+        ArgumentNullException.ThrowIfNull(text);
+        if (text.Any(char.IsSurrogate))
+        {
+            return false;
+        }
+
+        char[] drawn = [.. text.Where(c => !char.IsWhiteSpace(c) && char.GetUnicodeCategory(c) is not (UnicodeCategory.Control or UnicodeCategory.Format)).Distinct()];
+        if (drawn.Length == 0)
+        {
+            return true;
+        }
+
+        using var screen = Graphics.FromHwnd(IntPtr.Zero);
+        IntPtr dc = screen.GetHdc();
+        IntPtr face = font.ToHfont();
+        try
+        {
+            IntPtr was = NativeMethods.SelectObject(dc, face);
+            var glyphs = new ushort[drawn.Length];
+            uint answered = NativeMethods.GetGlyphIndicesW(dc, new string(drawn), drawn.Length, glyphs, NativeMethods.MarkMissingGlyphs);
+            _ = NativeMethods.SelectObject(dc, was);
+            return answered == drawn.Length && Array.TrueForAll(glyphs, glyph => glyph != NativeMethods.MissingGlyph);
+        }
+        finally
+        {
+            _ = NativeMethods.DeleteObject(face);
+            screen.ReleaseHdc(dc);
+        }
     }
 
     private FontFamily? Register(Func<string, byte[]?> resource, string name, string digest, string family, Action<string> log)
@@ -141,7 +191,7 @@ internal sealed class Typefaces : IDisposable
         {
             bytes = resource(name);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or BadImageFormatException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or BadImageFormatException or InvalidOperationException or NotSupportedException)
         {
             log($"the typeface {family} could not be read ({error.GetType().Name}); its windows use {(family.StartsWith("JetBrains", StringComparison.Ordinal) ? SystemMono : SystemSans)}");
             return null;
@@ -175,8 +225,9 @@ internal sealed class Typefaces : IDisposable
         {
             _collection.AddMemoryFont(memory, bytes.Length);
         }
-        catch (Exception error) when (error is ArgumentException or ExternalException)
+        catch (Exception error) when (error is ArgumentException or ExternalException or IOException or InvalidOperationException or OutOfMemoryException)
         {
+            // GDI+ says a font it cannot read in several ways, out of memory among them, which here means nothing about memory.
             log($"the typeface {family} was not loaded: Windows refused it ({error.GetType().Name})");
             return null;
         }
@@ -219,8 +270,21 @@ internal sealed class Typefaces : IDisposable
 
     private static class NativeMethods
     {
+        public const uint MarkMissingGlyphs = 1;
+        public const ushort MissingGlyph = 0xFFFF;
+
         [DllImport("gdi32.dll")]
         public static extern IntPtr AddFontMemResourceEx(IntPtr font, uint length, IntPtr reserved, out uint fonts);
+
+        [DllImport("gdi32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        public static extern uint GetGlyphIndicesW(IntPtr dc, string text, int count, [Out] ushort[] glyphs, uint flags);
+
+        [DllImport("gdi32.dll")]
+        public static extern IntPtr SelectObject(IntPtr dc, IntPtr item);
+
+        [DllImport("gdi32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool DeleteObject(IntPtr item);
 
         [DllImport("gdi32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
