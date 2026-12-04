@@ -86,8 +86,6 @@
   <PropertyGroup>
     <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
-    <!-- Only the runtimes the programs use are fetched, never the web server's, which nothing here references. -->
-    <DisableTransitiveFrameworkReferenceDownloads>true</DisableTransitiveFrameworkReferenceDownloads>
   </PropertyGroup>
   <Target Name="LeaveOutClosedSource" AfterTargets="ResolveRuntimePackAssets">
     <ItemGroup>

@@ -245,8 +245,9 @@ Every analyser warning is an error, and CI also checks formatting with
 dotnet run --project tests/Toesig.Agent.Tests
 ```
 
-The agent takes no third-party package. The only packages the build fetches are Microsoft's own .NET runtime and program host for
-each processor, which the package carries. To build the package and check what is in it:
+The agent takes no third-party package. The only packages the build fetches are Microsoft's own .NET runtime packs and program
+hosts for each processor; a package carries only the runtime its programs use, held to the list above. To build the package and check
+what is in it:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/package.ps1 -Rid win-x64 -Out <folder> -Tier FAMILY -Version 1.2.3
