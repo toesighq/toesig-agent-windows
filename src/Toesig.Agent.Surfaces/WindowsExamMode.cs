@@ -6,10 +6,10 @@ using Toesig.Agent.Core.Theme;
 namespace Toesig.Agent.Surfaces;
 
 /// <summary>
-/// Exam mode as the agent builds it (W35-S11): the controller with the exam notice drawn as the Mac's (ADR-0091) and the camera, when
-/// one is given (ADR-0092), told when the camera stops itself so the notice is drawn again saying it is off. The microphone and the
-/// question asking the student what they allow are not built yet, and each says so; a test may give a question of its own. The agent and
-/// its tests both make it here, so the tests drive the wiring the agent runs (the senior review of W35-S11).
+/// Exam mode as the agent builds it (W35-S11): the controller with the exam notice drawn as the Mac's (ADR-0091). With it go the camera when
+/// one is given (ADR-0092), told when it stops itself so the notice is drawn again saying it is off, and the question asking the student what
+/// they allow when one is given (ADR-0094; the agent gives WindowsExamQuestion, a test may give its own). The microphone is not built, and
+/// says so. The agent and its tests both make it here, so the tests drive the wiring the agent runs (the senior review of W35-S11).
 /// </summary>
 public static class WindowsExamMode
 {
@@ -18,8 +18,9 @@ public static class WindowsExamMode
     /// <param name="theme">The school's branding, read at each use.</param>
     /// <param name="privacy">Windows' own camera and microphone settings, read at each exam.</param>
     /// <param name="camera">Makes the camera, given what the notice allows; none when there is no camera.</param>
-    /// <param name="ask">The question asking the student what they allow; none, as in the agent until it is built, and the grant is unavailable.</param>
-    public static (ExamController Controller, WindowsExamNotice Notice, ExamCamera? Camera) Make(InterfaceThread ui, Func<ThemeTokens?> theme, Func<(PrivacyState Camera, PrivacyState Microphone)> privacy, Func<Func<NoticeSight>, ExamCamera>? camera = null, IExamAsk? ask = null)
+    /// <param name="ask">The question asking the student what they allow; none, and the grant is the computer's, unavailable.</param>
+    /// <param name="log">The agent's log, for a question that could not be taken down.</param>
+    public static (ExamController Controller, WindowsExamNotice Notice, ExamCamera? Camera) Make(InterfaceThread ui, Func<ThemeTokens?> theme, Func<(PrivacyState Camera, PrivacyState Microphone)> privacy, Func<Func<NoticeSight>, ExamCamera>? camera = null, IExamAsk? ask = null, Action<string>? log = null)
     {
         ArgumentNullException.ThrowIfNull(theme);
         var none = new NotYetBuilt();
@@ -29,7 +30,7 @@ public static class WindowsExamMode
         // is on; while it is drawn but not seen, nothing goes and the camera waits; taken away, or saying the camera is off, the camera stops.
         ExamController? controller = null;
         ExamCamera? made = camera?.Invoke(() => controller is { SaysCameraOn: true } ? notice.Sight() : NoticeSight.Gone);
-        controller = new ExamController(notice, (IExamDevice?)made ?? none, none, ask ?? none, privacy, () => theme()?.DisplayName);
+        controller = new ExamController(notice, (IExamDevice?)made ?? none, none, ask ?? none, privacy, () => theme()?.DisplayName, log);
         if (made is not null)
         {
             made.StoppedOnItsOwn += controller.CameraStopped;

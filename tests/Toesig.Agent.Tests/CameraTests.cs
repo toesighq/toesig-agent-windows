@@ -576,11 +576,7 @@ internal static class CameraTests
     {
         public GrantState Camera { get; set; } = GrantState.Granted;
 
-        public Task<ExamGrant?> AskAsync(PrivacyState camera, PrivacyState microphone) => Task.FromResult<ExamGrant?>(new ExamGrant(Camera, GrantState.Unavailable));
-
-        public void Cancel()
-        {
-        }
+        public Task<ExamGrant?> AskAsync(ExamQuestion question, CancellationToken takenDown) => Task.FromResult<ExamGrant?>(new ExamGrant(Camera, GrantState.Unavailable));
     }
 
     // A camera a test drives: what it gives next, whether it refuses or fails and a hold to keep a look reading it.

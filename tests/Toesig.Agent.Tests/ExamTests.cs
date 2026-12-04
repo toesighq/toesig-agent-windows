@@ -79,6 +79,9 @@ internal static class ExamTests
         var computer = blocked.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
         h.Expect(computer is { Grant: { Camera: GrantState.Unavailable, Mic: GrantState.Granted } } && computer.Grant.Detail is { } why && why.Contains("privacy settings", StringComparison.Ordinal) && !windows.Camera.IsOn, "Windows' settings refusing the camera to desktop apps: reported as the computer's (unavailable), never as the student's, and never worked around, though the student said yes");
         h.Expect(windows.AskedWith == (PrivacyState.BlockedForDesktopApps, PrivacyState.Allowed), "and the question shown to the student knows Windows refuses it");
+        (ExamController scanning, Fakes scanned) = Make();
+        _ = scanning.StartAsync(new ExamStart(Guid.NewGuid(), _membership, _startEffects, false, ScanRequired: true), _held).GetAwaiter().GetResult();
+        h.Expect(scanned.AskedScan && !windows.AskedScan, "and it is told whether the exam scans the room, so the scan is said before it happens (W9-S2-AC3c)");
 
         (ExamController resumed, Fakes again) = Make();
         var back = resumed.StartAsync(new ExamStart(_session, _membership, _startEffects, true), _held).GetAwaiter().GetResult();
@@ -190,6 +193,52 @@ internal static class ExamTests
         ExamStarted? afterRelease = asked.GetAwaiter().GetResult();
         h.Expect(afterRelease is not null && afterRelease.Outcome.Applied.Count == 0 && !during.Camera.IsOn, "a membership released while the student was being asked: the membership asked again after the answer, and nothing opened under it");
 
+        (ExamController endedAsking, Fakes gone) = Make();
+        gone.Hold = new TaskCompletionSource<ExamGrant?>();
+        Task<ExamStarted?> takenDown = endedAsking.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held);
+        endedAsking.CancelAsk(_session);
+        gone.Hold.SetResult(null);
+        ExamStarted? nobodyAnswered = takenDown.GetAwaiter().GetResult();
+        h.Expect(nobodyAnswered is { ReportGrant: false, Grant.Camera: GrantState.NotRequested } && nobodyAnswered.Outcome.Applied.Count == 0 && !gone.Camera.IsOn, "a question an end takes down, answered by nobody: no grant reported as the student's or the computer's, and nothing opened");
+
+        (ExamController releasedAsking, Fakes let) = Make();
+        let.Hold = new TaskCompletionSource<ExamGrant?>();
+        Task<ExamStarted?> releasedDuring = releasedAsking.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held);
+        _ = releasedAsking.StopForRelease();
+        let.Hold.SetResult(null);
+        ExamStarted? releasedResult = releasedDuring.GetAwaiter().GetResult();
+        h.Expect(releasedResult is { ReportGrant: false, Grant.Camera: GrantState.NotRequested } && !let.Camera.IsOn, "a question a release takes down, answered by nobody: no grant reported, and nothing opened");
+
+        var jammed = new Fakes { TakeDownThrows = true, Hold = new TaskCompletionSource<ExamGrant?>() };
+        var logged = new List<string>();
+        var jammedExam = new ExamController(jammed.Notice, jammed.Camera, jammed.Mic, jammed.Ask, () => (PrivacyState.Allowed, PrivacyState.Allowed), () => "Greenside High", logged.Add);
+        Task<ExamStarted?> jamming = jammedExam.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held);
+        bool releasedAnyway;
+        try
+        {
+            releasedAnyway = jammedExam.StopForRelease();
+        }
+        catch (AggregateException)
+        {
+            releasedAnyway = false;
+        }
+
+        jammed.Hold.SetResult(null);
+        _ = jamming.GetAwaiter().GetResult();
+        h.Expect(releasedAnyway && jammed.Cancelled && !jammed.Camera.IsOn && logged.Exists(line => line.Contains("could not be taken down", StringComparison.Ordinal)), "a question whose taking down throws never keeps a release from stopping everything, and the log says so");
+
+        (ExamController replacing, Fakes over) = Make();
+        Guid later = Guid.Parse("ccddeeff-0011-4223-8445-566778899aab");
+        TaskCompletionSource<ExamGrant?> firstHold = over.Hold = new TaskCompletionSource<ExamGrant?>();
+        Task<ExamStarted?> firstExam = replacing.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held);
+        over.Hold = new TaskCompletionSource<ExamGrant?>();
+        Task<ExamStarted?> secondExam = replacing.StartAsync(new ExamStart(later, _membership, _startEffects, false), _held);
+        firstHold.SetResult(null);
+        ExamStarted? replaced = firstExam.GetAwaiter().GetResult();
+        h.Expect(replaced is { ReportGrant: false, Grant.Camera: GrantState.NotRequested }, "an exam whose question another exam's start took down, answered by nobody: nothing reported for the exam replaced");
+        over.Hold.SetResult(new ExamGrant(GrantState.Refused, GrantState.Refused));
+        h.Expect(secondExam.GetAwaiter().GetResult() is { ReportGrant: true, Grant.Camera: GrantState.Refused }, "and the exam that replaced it is answered as the student answered it");
+
         (ExamController beforehand, Fakes first) = Make();
         beforehand.CancelAsk(_session);
         ExamStarted? endedFirst = beforehand.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
@@ -298,9 +347,13 @@ internal static class ExamTests
 
         public bool Throws { get; set; }
 
+        public bool TakeDownThrows { get; set; }
+
         public bool Cancelled { get; private set; }
 
         public (PrivacyState, PrivacyState) AskedWith { get; private set; }
+
+        public bool AskedScan { get; private set; }
 
         public FakeNotice Notice { get; }
 
@@ -383,10 +436,19 @@ internal static class ExamTests
 
         public sealed class FakeAsk(Fakes fakes) : IExamAsk
         {
-            public Task<ExamGrant?> AskAsync(PrivacyState camera, PrivacyState microphone)
+            public Task<ExamGrant?> AskAsync(ExamQuestion question, CancellationToken takenDown)
             {
+                _ = takenDown.Register(() =>
+                {
+                    fakes.Cancelled = true;
+                    if (fakes.TakeDownThrows)
+                    {
+                        throw new InvalidOperationException("the test's question will not come down");
+                    }
+                });
                 fakes.Events.Add("asked");
-                fakes.AskedWith = (camera, microphone);
+                fakes.AskedWith = (question.Camera, question.Microphone);
+                fakes.AskedScan = question.ScanRequired;
                 if (fakes.Throws)
                 {
                     throw new InvalidOperationException("the test's question cannot be shown");
@@ -394,8 +456,6 @@ internal static class ExamTests
 
                 return fakes.Hold?.Task ?? Task.FromResult(fakes.Answer);
             }
-
-            public void Cancel() => fakes.Cancelled = true;
         }
     }
 }

@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Runtime.Versioning;
 using System.Text.RegularExpressions;
 using Toesig.Agent.Core.Capture;
+using Toesig.Agent.Core.Exam;
 using Toesig.Agent.Core.Membership;
 using Toesig.Agent.Core.Surfaces;
 using Toesig.Agent.Core.Theme;
@@ -123,8 +124,22 @@ internal static class StudentPanelTests
 
         words.AddRange(new IndicatorContent("Ridge High", "#1a4d8f", "#ffffff", false, null, "Grade 9", "Ms Dube", LiveVideo: true).Lines);
         words.Add(WindowsIndicatorDescription());
+
+        // The exam's notice and its question, as the Mac's check covers its grant screen (the senior review of the question).
+        words.AddRange([.. Constants(typeof(StudentExamCopy)), .. Constants(typeof(ExamQuestionCopy)), .. ExamQuestionCopy.Clauses(scanRequired: true, blocked: true)]);
+        foreach (ExamAllowance allowance in Enum.GetValues<ExamAllowance>())
+        {
+            words.Add(StudentExamCopy.Notice("Ridge High", allowance));
+            words.Add(StudentExamCopy.Notice(null, allowance));
+        }
+
+        foreach (PrivacyState state in Enum.GetValues<PrivacyState>())
+        {
+            words.AddRange(new[] { PrivacySettings.Explained(state, "camera"), PrivacySettings.Explained(state, "microphone") }.OfType<string>());
+        }
+
         List<string> offenders = [.. words.Where(w => Overclaim.Rule.IsMatch(w))];
-        h.Expect(words.Count > 25 && offenders.Count == 0, $"every string the icon, its menu and the indicator show is free of overclaims ({words.Count} walked){(offenders.Count > 0 ? ": " + string.Join(" | ", offenders) : "")}");
+        h.Expect(words.Count > 25 && offenders.Count == 0, $"every string the icon, its menu, the indicator, the exam's notice and its question show is free of overclaims ({words.Count} walked){(offenders.Count > 0 ? ": " + string.Join(" | ", offenders) : "")}");
         h.Expect(!words.Any(w => w.Contains("applications", StringComparison.Ordinal)), "and none says applications are seen, which this agent does not send");
     }
 

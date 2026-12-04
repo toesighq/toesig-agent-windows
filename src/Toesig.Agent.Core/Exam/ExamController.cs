@@ -25,18 +25,22 @@ public interface IExamDevice
     void Close();
 }
 
+/// <summary>What the question asking the student is told: Windows' own camera and microphone settings, and whether the exam scans the room.</summary>
+public sealed record ExamQuestion(PrivacyState Camera, PrivacyState Microphone, bool ScanRequired);
+
 /// <summary>Asks the student what they allow for this exam.</summary>
 public interface IExamAsk
 {
-    /// <summary>The student's answer; null when there is no way to ask on this computer, or the question was taken down unanswered.</summary>
-    Task<ExamGrant?> AskAsync(PrivacyState camera, PrivacyState microphone);
-
-    /// <summary>Takes the question off the screen, unanswered.</summary>
-    void Cancel();
+    /// <summary>
+    /// The student's answer; null when there is no way to ask on this computer, or the question was taken down unanswered. <paramref name="takenDown"/>
+    /// is this question's own, cancelled by the exam's end or a release: the question is then taken off the screen, or never drawn if it is not
+    /// on it yet. Nothing is answered.
+    /// </summary>
+    Task<ExamGrant?> AskAsync(ExamQuestion question, CancellationToken takenDown);
 }
 
 /// <summary>An exam the relay started, as it named it.</summary>
-public sealed record ExamStart(Guid ExamSession, Guid Membership, IReadOnlyList<string> Effects, bool GrantAlreadyGiven);
+public sealed record ExamStart(Guid ExamSession, Guid Membership, IReadOnlyList<string> Effects, bool GrantAlreadyGiven, bool ScanRequired = false);
 
 /// <summary>What starting an exam came to: the grant, whether it is to be reported (never for a resumed exam), and the effects' outcome.</summary>
 public sealed record ExamStarted(ExamGrant Grant, bool ReportGrant, EffectOutcome Outcome);
@@ -51,7 +55,7 @@ public sealed record ExamStarted(ExamGrant Grant, bool ReportGrant, EffectOutcom
 /// stops the microphone. Nothing is recorded on the computer. Its state is guarded, so a release or a stop is never kept waiting by a
 /// question on the student's screen.
 /// </summary>
-public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExamDevice microphone, IExamAsk ask, Func<(PrivacyState Camera, PrivacyState Microphone)> privacy, Func<string?> school)
+public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExamDevice microphone, IExamAsk ask, Func<(PrivacyState Camera, PrivacyState Microphone)> privacy, Func<string?> school, Action<string>? log = null)
 {
     public const string CameraIndicatorShow = "CAMERA_INDICATOR_SHOW";
     public const string CameraStart = "CAMERA_START";
@@ -68,6 +72,10 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
     // What the notice says the exam allows, read by the camera's own gate without the controller's lock (ADR-0092 decision 4).
     private volatile ExamAllowance _allowance = ExamAllowance.Neither;
     private Guid? _asking;
+
+    // The question on the screen's own take-down, for the exam being asked about: cancelled by that exam's end or a release, so a take-down
+    // never reaches another exam's question, and one that comes before the question is drawn keeps it from being drawn (the reviews).
+    private Action? _askTakeDown;
     private readonly HashSet<Guid> _cancelled = [];
 
     /// <summary>The exam running, if any.</summary>
@@ -88,7 +96,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
     /// </summary>
     public void CancelAsk(Guid? examSession = null)
     {
-        bool cancel;
+        Action? takeDown;
         lock (_gate)
         {
             // Every exam an end or a release names is kept as cancelled, so a question shown for it later is never shown, and a mark for one
@@ -103,12 +111,24 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                 _ = _cancelled.Add(session);
             }
 
-            cancel = _asking is { } asking && (examSession is null || examSession == asking);
+            takeDown = _asking is { } asking && (examSession is null || examSession == asking) ? _askTakeDown : null;
         }
 
-        if (cancel)
+        // Outside the lock, since taking a question down waits for the interface; and never thrown into an exam's end or a release, so
+        // nothing a question does can keep a release from stopping the camera (the security review).
+        try
         {
-            ask.Cancel();
+            takeDown?.Invoke();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Answered in the meantime: there is nothing left to take down.
+        }
+#pragma warning disable CA1031 // Whatever taking the question down threw is said, never thrown into a release: the exam is already held ended, so nothing the question answers counts.
+        catch (Exception problem)
+#pragma warning restore CA1031
+        {
+            log?.Invoke($"the exam's question could not be taken down ({problem.GetType().Name})");
         }
     }
 
@@ -322,18 +342,49 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
     private async Task<(ExamGrant Grant, bool Answered)> Ask(ExamStart start)
     {
         (PrivacyState cameraPrivacy, PrivacyState micPrivacy) = privacy();
+        CancellationTokenSource takeDown;
         lock (_gate)
         {
             if (_cancelled.Contains(start.ExamSession))
             {
                 return (new ExamGrant(GrantState.NotRequested, GrantState.NotRequested, "the exam ended before the student answered"), false);
             }
+
+            // Made under the same lock as the check above, so an end or a release either came first and is seen there, or finds this.
+            takeDown = new CancellationTokenSource();
+            _askTakeDown = takeDown.Cancel;
         }
 
-        // Carried on away from whichever thread answered (a window's own, say), so this controller's lock is never taken on it.
-        ExamGrant? answer = await ask.AskAsync(cameraPrivacy, micPrivacy).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        ExamGrant? answer;
+        try
+        {
+            // Carried on away from whichever thread answered (a window's own, say), so this controller's lock is never taken on it.
+            answer = await ask.AskAsync(new ExamQuestion(cameraPrivacy, micPrivacy, start.ScanRequired), takeDown.Token).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                if (_askTakeDown is { } current && ReferenceEquals(current.Target, takeDown))
+                {
+                    _askTakeDown = null;
+                }
+            }
+
+            takeDown.Dispose();
+        }
+
         if (answer is null)
         {
+            // Taken down by the exam's end or a release is nobody's answer; otherwise the computer could not ask.
+            lock (_gate)
+            {
+                if (_cancelled.Contains(start.ExamSession) || _active?.ExamSession != start.ExamSession)
+                {
+                    return (new ExamGrant(GrantState.NotRequested, GrantState.NotRequested, "the exam ended before the student answered"), false);
+                }
+            }
+
             return (new ExamGrant(GrantState.Unavailable, GrantState.Unavailable, "this computer could not ask the student"), true);
         }
 

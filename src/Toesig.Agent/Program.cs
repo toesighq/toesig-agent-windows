@@ -149,6 +149,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
     private WindowsChatPanel? _chatPanel;
     private WindowsExamNotice? _examNotice;
     private Toesig.Agent.Core.Exam.ExamCamera? _examCamera;
+    private WindowsExamQuestion? _examQuestion;
     private readonly CancellationTokenSource _themeStop = new();
     private HttpMessageInvoker? _themeHttp;
     private Task? _themeRunning;
@@ -277,19 +278,21 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         };
     }
 
-    // Exam mode (W35-S11): Windows' own privacy settings read, the exam notice drawn as the Mac's (ADR-0091) and the camera this computer
-    // lists first (ADR-0092), its frames sent through the session under the membership it holds. The microphone and the question asking the
-    // student what they allow are not built yet: each says so, and the grant is reported as the computer's (unavailable). The camera opens
-    // only for a granted exam, so it does not open while the agent can report no grant: the server sets an exam as already granted only
-    // when it holds one, and this agent cannot yet give one. Made where the tests make it, so they drive this wiring.
+    // Exam mode (W35-S11): Windows' own privacy settings read and the exam notice drawn as the Mac's (ADR-0091). The camera is the one this
+    // computer lists first (ADR-0092), its frames sent through the session under the membership it holds; the question asks the student about
+    // it, and a computer with no camera is never asked (ADR-0094). The microphone is not built: it says so, and the grant reports it
+    // unavailable. Made where the tests make it, so they drive this wiring.
     private Toesig.Agent.Core.Exam.ExamController Exam(ThemeCache theme, RelayConnection connection, Action<string> log)
     {
         Toesig.Agent.Core.Exam.PrivacySettings privacy = Toesig.Agent.Core.Exam.PrivacySettings.ForThisUser();
+        _examQuestion = new WindowsExamQuestion(_ui!, theme.Read, (out string? why) => Toesig.Agent.Core.Exam.Windows.MediaFoundationCamera.Cameras(out why)?.Count, log);
         (Toesig.Agent.Core.Exam.ExamController controller, _examNotice, _examCamera) = WindowsExamMode.Make(
             _ui!,
             theme.Read,
             () => (privacy.Camera(), privacy.Microphone()),
-            WindowsExamMode.SessionCamera(Toesig.Agent.Core.Exam.Windows.MediaFoundationCamera.ForThisComputer(), () => _session, connection, TimeProvider.System, log));
+            WindowsExamMode.SessionCamera(Toesig.Agent.Core.Exam.Windows.MediaFoundationCamera.ForThisComputer(), () => _session, connection, TimeProvider.System, log),
+            _examQuestion,
+            log);
         return controller;
     }
 
@@ -438,6 +441,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         _status?.Dispose();
         _chatPanel?.Dispose();
         _session?.Dispose();
+        _examQuestion?.Dispose();
         _examCamera?.Dispose();
         _examNotice?.Dispose();
         _source?.Dispose();

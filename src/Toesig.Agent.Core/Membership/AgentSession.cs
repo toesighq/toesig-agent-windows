@@ -779,7 +779,12 @@ public sealed class AgentSession : IFrameSink, IDisposable
             return;
         }
 
-        var start = new ExamStart(session, membership, Effects(body), body.TryGetProperty("grantAlreadyGiven", out JsonElement given) && given.ValueKind == JsonValueKind.True);
+        var start = new ExamStart(
+            session,
+            membership,
+            Effects(body),
+            body.TryGetProperty("grantAlreadyGiven", out JsonElement given) && given.ValueKind == JsonValueKind.True,
+            body.TryGetProperty("scanRequired", out JsonElement scan) && scan.ValueKind == JsonValueKind.True);
         Queue(async () =>
         {
             // Only for the membership this computer holds, and no release ending it; another's is not this computer's to answer.

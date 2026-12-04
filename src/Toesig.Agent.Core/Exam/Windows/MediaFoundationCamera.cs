@@ -71,8 +71,9 @@ public sealed unsafe class MediaFoundationCamera : ICameraSource, IDisposable
     internal static MediaFoundationCamera ForFile(string path, CameraFormat? format) =>
         new(attributes => FromFile(path, attributes), format switch { CameraFormat.Nv12 => _nv12, CameraFormat.Yuy2 => _yuy2, CameraFormat.Rgb32 => _rgb32, _ => null });
 
-    /// <summary>The names of the cameras Windows lists, opening none; null, with why, when they cannot be listed.</summary>
-    internal static IReadOnlyList<string>? Cameras(out string? why)
+    /// <summary>The names of the cameras Windows lists, opening none; null, with why, when they cannot be listed. Asked before the student
+    /// is asked about a camera, so a computer with none is not asked (ADR-0094).</summary>
+    public static IReadOnlyList<string>? Cameras(out string? why)
     {
         if (Start() is { } notStarted)
         {

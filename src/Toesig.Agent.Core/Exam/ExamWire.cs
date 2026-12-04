@@ -107,9 +107,5 @@ public sealed class NotYetBuilt : IExamNotice, IExamDevice, IExamAsk
     {
     }
 
-    public Task<ExamGrant?> AskAsync(PrivacyState camera, PrivacyState microphone) => Task.FromResult<ExamGrant?>(null);
-
-    public void Cancel()
-    {
-    }
+    public Task<ExamGrant?> AskAsync(ExamQuestion question, CancellationToken takenDown) => Task.FromResult<ExamGrant?>(null);
 }

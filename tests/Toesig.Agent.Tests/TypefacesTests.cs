@@ -88,13 +88,13 @@ internal static class TypefacesTests
         string[] listed = [.. Directory.EnumerateFiles(folder).Where(file => !file.EndsWith("README.md", StringComparison.Ordinal)).Select(file => $"{Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(file)))}  {Path.GetFileName(file)}")];
         h.Expect(listed.Length == 4 && listed.All(line => notice.Contains(line, StringComparison.Ordinal)) && notice.Contains("tokotype/PlusJakartaSans", StringComparison.Ordinal) && notice.Contains("JetBrains/JetBrainsMono", StringComparison.Ordinal), "the folder's notice says where each file comes from and gives each file's digest as it is in the folder, so the notice and the files cannot drift apart (ADR-0086 decision 1)");
 
-        h.Section("only the setup window and the chat panel refer to the typefaces, never what guards the student (ADR-0086 decision 3)");
-        string[] allowed = ["src/Toesig.Agent.Surfaces/Typefaces.cs", "src/Toesig.Agent.Surfaces/SetupWindow.cs", "src/Toesig.Agent.Surfaces/WindowsChatPanel.cs"];
+        h.Section("only the setup window, the chat panel and the exam's question refer to the typefaces, never what guards the student (ADR-0086 decision 3 as amended, ADR-0094 decision 3)");
+        string[] allowed = ["src/Toesig.Agent.Surfaces/Typefaces.cs", "src/Toesig.Agent.Surfaces/SetupWindow.cs", "src/Toesig.Agent.Surfaces/WindowsChatPanel.cs", "src/Toesig.Agent.Surfaces/WindowsExamQuestion.cs"];
         string[] referring = [.. Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories)
             .Where(file => !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
             .Where(file => File.ReadAllText(file).Contains("Typefaces", StringComparison.Ordinal))
             .Select(file => Path.GetRelativePath(root, file).Replace('\\', '/'))];
-        h.Expect(referring.Length > 0 && referring.All(allowed.Contains), "the typefaces are referred to only by their own file, the setup window and the chat panel" + (referring.All(allowed.Contains) ? "" : ": " + string.Join(", ", referring.Except(allowed))));
+        h.Expect(referring.Length > 0 && referring.All(allowed.Contains), "the typefaces are referred to only by their own file, the setup window, the chat panel and the exam's question" + (referring.All(allowed.Contains) ? "" : ": " + string.Join(", ", referring.Except(allowed))));
         string indicator = File.ReadAllText(Path.Combine(root, "src", "Toesig.Agent.Surfaces", "WindowsIndicator.cs"));
         h.Expect(!indicator.Contains("Jakarta", StringComparison.Ordinal) && !indicator.Contains("JetBrains", StringComparison.Ordinal) && indicator.Contains("\"Segoe UI\"", StringComparison.Ordinal), "the indicator and the banner draw in the system's face alone, the strictest failure budget in the product (CLAUDE.md section 8)");
     }
