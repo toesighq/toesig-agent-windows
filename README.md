@@ -127,7 +127,7 @@ rights, which Windows will not let the agent ask) is reported as not closed, nev
 ## What it shows
 
 While a screen is captured, a bar at the top of the screen says so: the room, the school supervising the computer, and anything
-else a teacher's view adds, in the school's colours. It never takes the keyboard and cannot be closed; another program that hides,
+else a teacher's view adds, in the school's colours. It never takes the keyboard and has no close button; another program that hides,
 moves, lowers or fades it is refused, and anything that takes it off the screen anyway is noticed within a second and the bar put
 back. The agent asks Windows whether the bar can really be seen (not minimised, not covered, not on another desktop) rather than
 trusting that it was shown. That is noticed and put right, not impossible: a program can still cover the whole screen. It is drawn

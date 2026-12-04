@@ -27,9 +27,8 @@ internal static class FindingsTests
 {
     private static readonly Guid _tenant = Guid.NewGuid();
 
-    private static readonly Regex _overclaim = new(
-        @"\b(protected|secure|secured|tamper[- ]?proof|tamperproof|cannot be bypassed|unbypassable|fully monitored|complete coverage|all clear|safe)\b|100\s*%|\bcan(?:not|'t) be (?:moved|switched off|turned off|disabled|removed|closed|stopped|dismissed|hidden|avoided|evaded)\b",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    // A finding is held to the honesty rule and, beyond it, to never saying the agent cannot be evaded.
+    private static readonly Regex _evaded = new(@"\bcan(?:not|['\u2019]t) be evaded\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public static void Run(Harness h)
     {
@@ -101,7 +100,7 @@ internal static class FindingsTests
         computer.Firm = ("QEMU", "Standard PC", "SeaBIOS");
         computer.Processes.Add("protonvpn");
         IReadOnlyList<EvasionFinding> all = scanner.Scan();
-        h.Expect(all.Count == 4 && all.All(f => !_overclaim.IsMatch(f.Detail ?? "") && f.Detail is { Length: <= 500 }), "no finding claims the agent cannot be worked around, or anything else it cannot back");
+        h.Expect(all.Count == 4 && all.All(f => !Overclaim.Rule.IsMatch(f.Detail ?? "") && !_evaded.IsMatch(f.Detail ?? "") && f.Detail is { Length: <= 500 }), "no finding claims the agent cannot be worked around, or anything else it cannot back");
     }
 
     private static void Report(Harness h)

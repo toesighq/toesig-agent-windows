@@ -20,10 +20,6 @@ namespace Toesig.Agent.Tests;
 [SupportedOSPlatform("windows")]
 internal static class StudentPanelTests
 {
-    // The monorepo's OVERCLAIM (packages/protocol/src/honesty.ts), the same words: one rule, so its two spellings are checked alike.
-    private static readonly Regex _overclaim = new(
-        @"\b(protected|secure|secured|tamper[- ]?proof|tamperproof|cannot be bypassed|can['\u2019]t be bypassed|unbypassable|fully monitored|complete coverage|all clear|safe)\b|100\s*%|\bcan(?:not|['\u2019]t) be (?:moved|switched off|turned off|disabled|removed|closed|stopped|dismissed|hidden|avoided)\b",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static readonly string[] _gaps = ["window_minimised", "window_unreadable", "permission_lost", "no_study_window"];
 
@@ -107,7 +103,7 @@ internal static class StudentPanelTests
     {
         h.Section("nothing a student reads claims more than the agent does (W35-S6-AC4, ADR-0017)");
 
-        h.Expect(_overclaim.IsMatch("Your session is protected") && _overclaim.IsMatch("The notice can\u2019t be closed") && _overclaim.IsMatch("All clear") && !_overclaim.IsMatch("Your screen is being watched"), "the pattern catches an overclaim and passes honest words (its positive control)");
+        h.Expect(Overclaim.Rule.IsMatch("Your session is protected") && Overclaim.Rule.IsMatch("The notice can\u2019t be closed") && Overclaim.Rule.IsMatch("All clear") && !Overclaim.Rule.IsMatch("Your screen is being watched"), "the pattern catches an overclaim and passes honest words (its positive control)");
         List<string> words = [.. Constants(typeof(StudentPanelCopy)), .. Constants(typeof(IndicatorContent)), .. Constants(typeof(Toesig.Agent.Core.Chat.StudentChatCopy))];
         words.AddRange([Toesig.Agent.Core.Chat.StudentChatCopy.RoomPrefix("Ms Dube"), Toesig.Agent.Core.Chat.StudentChatCopy.OpenLink("example.org"), Toesig.Agent.Core.Chat.StudentChatCopy.AwayNotice("Ridge High"), Toesig.Agent.Core.Chat.StudentChatCopy.OpenChatRow(0), Toesig.Agent.Core.Chat.StudentChatCopy.OpenChatRow(2), StudentPanelCopy.AwayLine("Ms Dube")]);
         foreach (PanelState state in Enum.GetValues<PanelState>())
@@ -127,7 +123,7 @@ internal static class StudentPanelTests
 
         words.AddRange(new IndicatorContent("Ridge High", "#1a4d8f", "#ffffff", false, null, "Grade 9", "Ms Dube", LiveVideo: true).Lines);
         words.Add(WindowsIndicatorDescription());
-        List<string> offenders = [.. words.Where(w => _overclaim.IsMatch(w))];
+        List<string> offenders = [.. words.Where(w => Overclaim.Rule.IsMatch(w))];
         h.Expect(words.Count > 25 && offenders.Count == 0, $"every string the icon, its menu and the indicator show is free of overclaims ({words.Count} walked){(offenders.Count > 0 ? ": " + string.Join(" | ", offenders) : "")}");
         h.Expect(!words.Any(w => w.Contains("applications", StringComparison.Ordinal)), "and none says applications are seen, which this agent does not send");
     }

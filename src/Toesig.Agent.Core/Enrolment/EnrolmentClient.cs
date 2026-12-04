@@ -90,7 +90,7 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
         }
 
         string code = string.Concat(typed.Trim().ToUpperInvariant().Where(char.IsAsciiLetterOrDigit));
-        return code.Length == 8 && code.All(Alphabet.Contains) ? code : null;
+        return code.Length == Setup.EnrolmentCodeEntry.Length && code.All(Alphabet.Contains) ? code : null;
     }
 
     /// <summary>The credential as the server sends it: the one canonical base64url spelling of 32 bytes, with no padding.</summary>
