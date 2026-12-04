@@ -285,7 +285,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
     private Toesig.Agent.Core.Exam.ExamController Exam(ThemeCache theme, RelayConnection connection, Action<string> log)
     {
         Toesig.Agent.Core.Exam.PrivacySettings privacy = Toesig.Agent.Core.Exam.PrivacySettings.ForThisUser();
-        _examQuestion = new WindowsExamQuestion(_ui!, theme.Read, (out string? why) => Toesig.Agent.Core.Exam.Windows.MediaFoundationCamera.Cameras(out why)?.Count, log);
+        _examQuestion = new WindowsExamQuestion(_ui!, theme.Read, WindowsExamMode.CameraList, log);
         (Toesig.Agent.Core.Exam.ExamController controller, _examNotice, _examCamera) = WindowsExamMode.Make(
             _ui!,
             theme.Read,

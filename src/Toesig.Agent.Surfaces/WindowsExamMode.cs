@@ -49,4 +49,18 @@ public static class WindowsExamMode
         ArgumentNullException.ThrowIfNull(connection);
         return notice => new ExamCamera(source, notice, () => session()?.Held, session, connection.Tenant, () => connection.Device, time, log);
     }
+
+    /// <summary>How many cameras this computer lists through Media Foundation, opening none, or why they cannot be listed: what the agent's
+    /// question asks before the child is asked (ADR-0094 decision 2).</summary>
+    public static readonly CameraLister CameraList = CountOf(Core.Exam.Windows.MediaFoundationCamera.Cameras);
+
+    /// <summary>A list of cameras' names counted, and the reason one cannot be given passed on, for the question to give the proctor.</summary>
+    internal static CameraLister CountOf(CameraNames names)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        return (out string? why) => names(out why)?.Count;
+    }
 }
+
+/// <summary>The names of the cameras Windows lists, opening none; null, with why, when they cannot be listed.</summary>
+public delegate IReadOnlyList<string>? CameraNames(out string? why);

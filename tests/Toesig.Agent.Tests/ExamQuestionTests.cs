@@ -16,7 +16,7 @@ using Toesig.Agent.Core.Membership;
 namespace Toesig.Agent.Tests;
 
 /// <summary>
-/// @ac(W35-S11-AC1) @ac(W35-S11-AC3) The question asking the student what they allow, on Windows (ADR-0094, as the Mac's grant screen): the
+/// @ac(W35-S11-AC1) @ac(W35-S11-AC3) @ac(W35-S6-AC5) The question asking the student what they allow, on Windows (ADR-0094, as the Mac's grant screen): the
 /// camera alone, in the Mac's words with the microphone taken out; a computer with no camera never asked; one whose Windows settings refuse
 /// the camera told so and which setting, with one button; never taking the keyboard and announced to Narrator; nothing answering it in its
 /// first second; Escape, "Not now" and the student's own close refusing; taken down by its exam's end or a release, answered by nobody, even
@@ -35,6 +35,7 @@ internal static class ExamQuestionTests
         Words(h);
         Machine(h);
         Window(h);
+        Readable(h);
         Answers(h);
         TakenDown(h);
         Settling(h);
@@ -96,6 +97,21 @@ internal static class ExamQuestionTests
         });
         Task<ExamGrant?> already = ended.AskAsync(_asked, new CancellationToken(canceled: true));
         h.Expect(already.Wait(TimeSpan.FromSeconds(5)) && already.Result is null && listed == 0 && ended.Drawing() is null, "a question whose exam already ended: nothing listed, nothing drawn, nothing answered");
+
+        CameraLister counted = WindowsExamMode.CountOf((out string? why) =>
+        {
+            why = null;
+            return ["one", "two"];
+        });
+        CameraLister refused = WindowsExamMode.CountOf((out string? why) =>
+        {
+            why = "Media Foundation would not start (0x80004005)";
+            return null;
+        });
+        string? noReason, reason;
+        h.Expect(counted(out noReason) == 2 && noReason is null && refused(out reason) is null && reason == "Media Foundation would not start (0x80004005)", "the agent's list of cameras counts the names Windows gives and passes on the reason when it gives none, so the proctor is told why");
+        int? here = WindowsExamMode.CameraList(out string? whyHere);
+        h.Expect(here is >= 0 ? whyHere is null : whyHere is { Length: > 0 }, $"and the list the agent asks lists this computer's cameras through Media Foundation, opening none, or says why it cannot ({here?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? whyHere})");
     }
 
     private static void Window(Harness h)
@@ -119,6 +135,41 @@ internal static class ExamQuestionTests
         question.Press(ExamQuestionCopy.AllowButton);
         h.Expect(asked.Wait(TimeSpan.FromSeconds(5)) && asked.Result == new ExamGrant(GrantState.Granted, GrantState.Unavailable, ExamQuestionCopy.MicrophoneNotBuilt) && question.Drawing() is null, "\"Allow camera\" pressed: the camera granted and the question gone; the microphone unavailable, since this agent has none");
         h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
+    }
+
+    private static void Readable(Harness h)
+    {
+        h.Section("every word on the question read at 4.5:1 or more against what it is drawn on, the school's accent never a word's colour and a school's unreadable colours never worn, and its buttons at least 44 pixels tall (W35-S6-AC5, ADR-0086 decision 6)");
+
+        using var ui = new InterfaceThread();
+        foreach ((string school, ThemeTokens tokens) in new (string, ThemeTokens)[] { ("in the school's colours", _ridge), ("with colours a word could not be read on", new ThemeTokens("Pale School", "#ffff99", "#ffffff", false, 1, null, null)) })
+        {
+            using var question = new WindowsExamQuestion(ui, () => tokens, Lister(1), () => Typefaces.ForProcess(_ => { }), new IndicatorSettings(() => false, () => 100), null, TimeSpan.Zero);
+            Task<ExamGrant?> asked = question.AskAsync(new ExamQuestion(PrivacyState.Allowed, PrivacyState.Allowed, ScanRequired: true), CancellationToken.None);
+            _ = Drawn(question);
+            (bool readable, bool accentIsText, int measured, bool tall) = ui.Run(() =>
+            {
+                var form = (Form)Control.FromHandle(question.Handle)!;
+                bool every = true, accent = false;
+                int count = 0;
+                foreach (Control part in Parts(form))
+                {
+                    (Color Foreground, Color Background)? pair = part is IDeclaresContrast declares ? declares.DeclaredContrast : part is Label label && label.Text.Length > 0 ? (label.ForeColor, label.BackColor) : null;
+                    if (pair is { } p)
+                    {
+                        count++;
+                        every &= ToesigPalette.Contrast(p.Foreground, p.Background) >= 4.5;
+                        accent |= part is not ToesigButton && p.Foreground.ToArgb() == ToesigPalette.Parse(tokens.AccentColour)!.Value.ToArgb();
+                    }
+                }
+
+                int least = (int)Math.Round(SetupLayout.ControlHeight * form.DeviceDpi / 96.0);
+                return (every, accent, count, Parts(form).OfType<ToesigButton>().Where(button => button.Visible).All(button => button.Height >= least && button.Width >= least));
+            });
+            h.Expect(readable && !accentIsText && measured >= 7 && tall, $"{school}: every word on the question reads at 4.5:1 or more, none is in the accent and both buttons are at least 44 pixels on a side ({measured} measured)");
+            question.Dispose();
+            _ = asked.Wait(TimeSpan.FromSeconds(5));
+        }
     }
 
     private static void Answers(Harness h)
