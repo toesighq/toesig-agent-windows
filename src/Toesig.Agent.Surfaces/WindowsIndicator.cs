@@ -112,6 +112,12 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
         {
             unseen = _ui.Run(() =>
             {
+                // A window something destroyed is replaced, never kept: every later show would otherwise fail for a reason it would not say.
+                if (_form is { IsDisposed: true })
+                {
+                    _form = null;
+                }
+
                 _form ??= new IndicatorForm(_settings, _workingArea, _scaleOf);
                 _form.Present(content);
                 return _form.Unseen();
@@ -135,7 +141,7 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
         {
             gone = _ui.Run(() =>
             {
-                if (_form is not { } form)
+                if (_form is not { IsDisposed: false } form)
                 {
                     return true;
                 }
@@ -583,6 +589,14 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
         {
             switch (m.Msg)
             {
+                case NativeMethods.QueryEndSession:
+                    // Windows Forms would mark the window as closing for the end of the session and let any close through after, and any
+                    // program can send both (the security review of W35-S11): answered yes without it, never holding the session back,
+                    // since the agent's own end-of-session window hears the real end and ends the program.
+                    m.Result = new IntPtr(1);
+                    return;
+                case NativeMethods.EndSession:
+                    return;
                 case NativeMethods.SystemCommandMessage:
                     // Close, minimise, maximise, move and size from the system menu or a program: refused.
                     int command = (int)(m.WParam.ToInt64() & 0xFFF0);
@@ -641,12 +655,9 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            // Only the agent takes the indicator away, by clearing it; nothing closes it while capture may be running.
-            if (Meant && e.CloseReason != CloseReason.WindowsShutDown)
-            {
-                e.Cancel = true;
-            }
-
+            // Only the agent takes the indicator away, by clearing it and, at its end, disposing of it, which closes nothing: no close is
+            // let through for any reason, a session's end included, which another program can claim (the security review of W35-S11).
+            e.Cancel = true;
             base.OnFormClosing(e);
         }
 
@@ -1191,6 +1202,8 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
         public const int StyleChanging = 0x007C;
         public const int DisplayChange = 0x007E;
         public const int SettingChange = 0x001A;
+        public const int QueryEndSession = 0x0011;
+        public const int EndSession = 0x0016;
         public const int DpiChanged = 0x02E0;
         public const uint NoSize = 0x1;
         public const uint NoMove = 0x2;

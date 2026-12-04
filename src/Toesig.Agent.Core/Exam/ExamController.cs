@@ -10,7 +10,8 @@ public interface IExamNotice
     /// <summary>Draws <paramref name="line"/>: null when it is on the screen, else why not.</summary>
     string? Show(string line);
 
-    void Clear();
+    /// <summary>Takes it off the screen: null when it is off, else why it may still be on (an interface that did not answer, say).</summary>
+    string? Clear();
 }
 
 /// <summary>A device the exam may open, the camera or the microphone. Closing is safe from any thread and when it is already closed.</summary>
@@ -246,6 +247,12 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                     : "the microphone was not granted for this exam";
             }
 
+            // The microphone never opens without the notice on the screen saying a teacher can listen (the security review of W35-S11).
+            if (!microphone.IsOn && !notice.IsShowing)
+            {
+                return "the exam notice is not on the screen, so the microphone is not opened";
+            }
+
             return microphone.IsOn ? null : microphone.Open();
         }
     }
@@ -280,12 +287,8 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
         {
             microphone.Close();
             camera.Close();
-            if (!camera.IsOn && !microphone.IsOn)
-            {
-                notice.Clear();
-            }
-
-            bool stopped = !camera.IsOn && !microphone.IsOn && !notice.IsShowing;
+            string? notCleared = camera.IsOn || microphone.IsOn ? "a device is still on" : notice.Clear();
+            bool stopped = !camera.IsOn && !microphone.IsOn && notCleared is null && !notice.IsShowing;
             if (stopped)
             {
                 _active = null;
@@ -420,11 +423,8 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
         return device.IsOn ? "it did not stop" : null;
     }
 
-    private string? Cleared()
-    {
-        notice.Clear();
-        return notice.IsShowing ? "the notice did not clear" : null;
-    }
+    // Cleared, or why not: a clear that could not say it worked is never taken as one that did.
+    private string? Cleared() => notice.Clear() ?? (notice.IsShowing ? "the notice did not clear" : null);
 
     private static string Unknown(string effect) => $"this agent build does not know {(effect.Length > 40 ? effect[..40] : effect)}";
 }

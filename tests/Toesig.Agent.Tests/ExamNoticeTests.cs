@@ -7,6 +7,15 @@ using Toesig.Agent.Core.Membership;
 using Toesig.Agent.Core.Surfaces;
 using Toesig.Agent.Core.Theme;
 using Toesig.Agent.Surfaces;
+#if TOESIG_DEVELOPMENT
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Toesig.Agent.Core.Capture;
+using Toesig.Agent.Core.Configuration;
+using Toesig.Agent.Core.Connection;
+using Toesig.Agent.Core.Enrolment;
+#endif
 
 namespace Toesig.Agent.Tests;
 
@@ -14,37 +23,116 @@ namespace Toesig.Agent.Tests;
 /// @ac(W35-S11-AC1) @ac(W35-S11-AC2) The exam notice on Windows, which is also the camera's indicator (ADR-0091, as the Mac's camera
 /// indicator): drawn at the bottom centre of the main display's work area in the school's accent, a border and a dot in its words'
 /// colour and one sentence in D117's words, at each scale and text size; clicks pass through it; nothing another program has can close,
-/// hide, move or drop it below other windows, and the watchdog puts it back; a window over its middle is seen as covering it; a sentence
-/// wider than the work area wraps and is never cut; Narrator reads it. On the real window on this computer's screen.
+/// hide, move or drop it below other windows, a session's end included, and the watchdog puts it back; a window over any of its words or
+/// its dot is seen as covering it; a sentence wider than the work area wraps and is never cut; Narrator reads it and is told when it
+/// changes. On the real window on this computer's screen.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static class ExamNoticeTests
 {
     private static readonly ThemeTokens _ridge = new("Ridge High", "#1a4d8f", "#ffffff", false, 1, null, null);
 
+    private const TextFormatFlags Wrapping = TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
+
     public static void Run(Harness h)
     {
         Design(h);
         Guards(h);
+        Covering(h);
         Words(h);
         Assembled(h);
+#if TOESIG_DEVELOPMENT
+        string folder = Path.Combine(Path.GetTempPath(), "toesig-exam-" + Guid.NewGuid().ToString("N"));
+        _ = Directory.CreateDirectory(folder);
+        try
+        {
+            OverTheWire(h, folder);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+#endif
     }
+
+#if TOESIG_DEVELOPMENT
+    private static readonly Guid _examMembership = Guid.Parse("ccddeeff-0011-4223-8445-566778899aab");
+
+    private static void OverTheWire(Harness h, string folder)
+    {
+        h.Section("an exam over the wire, as the agent builds it: the relay's start shows the real notice and is acknowledged in the schema's words, and the exam's end and a release take it away (W35-S11-AC1, AC2, AC5, development build)");
+
+        using var authority = new TestAuthority();
+        LaunchConfiguration where = LaunchConfiguration.Create("https://" + TestAuthority.Host, "wss://" + TestAuthority.Host + "/ws", Guid.NewGuid().ToString("D"), [TestAuthority.PinOf(authority.Server)], authority.WriteRoot(folder)).Configuration
+            ?? throw new InvalidOperationException("the test's configuration is refused");
+        var store = new CredentialStore(Path.Combine(folder, "credential"));
+        store.Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
+        string admit = LiveVideoTests.Admit(_examMembership).Replace("SUPERVISED_STUDY", "ASSESSMENT", StringComparison.Ordinal);
+        using var relay = new TestRelay(authority, TestRelay.Greeting("10", "300"), answer: text => LiveVideoTests.Field(text, "type") == "hello" ? admit : null);
+        var connection = new RelayConnection(where, store, "0.1.0", null, relay.Connect, null) { ScreenPermission = () => "granted" };
+        using var ui = new InterfaceThread();
+        (ExamController exam, WindowsExamNotice made) = WindowsExamMode.Make(ui, () => _ridge, () => (PrivacyState.Allowed, PrivacyState.Allowed));
+        using WindowsExamNotice notice = made;
+        DisplayInfo[] displays = [new(0, "display", 1920, 1080, true)];
+        using var session = new AgentSession(connection, where.Tenant, new LiveVideoTests.LineIndicator(), sink => new CaptureService(new LiveVideoTests.NoSource(), () => displays, sink, where.Tenant, () => connection.Device ?? Guid.Empty, TimeProvider.System, TimeSpan.FromHours(1)), _ => { }, exam: exam);
+        using var stop = new CancellationTokenSource();
+        Task<RelayResult> running = connection.RunAsync(stop.Token);
+        h.Expect(LiveVideoTests.Until(relay, "admitAck") is not null, "admitted to an assessment room, as a student is before an exam");
+
+        Guid first = Guid.NewGuid();
+        relay.Send(Begin(first));
+        string? grant = LiveVideoTests.Until(relay, "examGrant");
+        string? started = LiveVideoTests.Until(relay, "examStartAck");
+        h.Expect(grant is not null && LiveVideoTests.Field(grant, "camera") == "UNAVAILABLE" && LiveVideoTests.Field(grant, "mic") == "UNAVAILABLE" && ExamWire.Problem(Encoding.UTF8.GetBytes(grant), "ExamGrantReport") is null, "the relay's start: the grant reported as the computer's, unavailable, in a message that meets the schema");
+        h.Expect(started is not null && Effects(started, "applied").SequenceEqual([ExamController.CameraIndicatorShow]) && Effects(started, "failed").SequenceEqual([ExamController.CameraStart]) && ExamWire.Problem(Encoding.UTF8.GetBytes(started), "ExamStartAck") is null, "and the start acknowledged: the notice applied, the camera's start failed with its reason, in a message that meets the schema");
+        h.Expect(notice.IsShowing && notice.Drawing().Line == StudentExamCopy.Notice("Ridge High", ExamAllowance.Neither), "the real notice is on the screen, saying the exam is running with the camera and microphone off" + (notice.IsShowing ? "" : $" (not seen: {notice.Why()})"));
+
+        relay.Send(Finish(first));
+        string? ended = LiveVideoTests.Until(relay, "examEndAck");
+        bool offAtEnd = !notice.IsShowing;
+        h.Expect(ended is not null && offAtEnd && Effects(ended, "failed").Count == 0 && ExamWire.Problem(Encoding.UTF8.GetBytes(ended), "ExamEndAck") is null, "the exam's end: the notice cleared before the end is acknowledged, nothing failed");
+
+        relay.Send(Begin(Guid.NewGuid()));
+        h.Expect(LiveVideoTests.Until(relay, "examStartAck") is not null && notice.IsShowing, "another exam: the notice back on the screen");
+        relay.Send($$"""{"type":"release","membershipId":"{{_examMembership:D}}","releasedAt":"2026-12-04T05:10:00.000Z","reason":"proctor","effects":["CAPTURE_STOP","INDICATOR_CLEAR"]}""");
+        string? released = LiveVideoTests.Until(relay, "releaseAck");
+        bool offAtRelease = !notice.IsShowing;
+        h.Expect(released is not null && offAtRelease && !released.Contains("\"failed\":[{", StringComparison.Ordinal), "a release takes the notice away before it is acknowledged, with nothing failed");
+        stop.Cancel();
+        h.Expect(running.Wait(TimeSpan.FromSeconds(10)), "and the connection ends when the agent stops");
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
+    }
+
+    private static string Begin(Guid examSession) =>
+        $$"""{"type":"examStart","examSessionId":"{{examSession:D}}","membershipId":"{{_examMembership:D}}","startedAt":"2026-12-04T05:00:00.000Z","windowEndsAt":"2026-12-04T06:00:00.000Z","effects":["CAMERA_INDICATOR_SHOW","CAMERA_START"],"scanRequired":false,"grantAlreadyGiven":false}""";
+
+    private static string Finish(Guid examSession) =>
+        $$"""{"type":"examEnd","examSessionId":"{{examSession:D}}","membershipId":"{{_examMembership:D}}","endedAt":"2026-12-04T05:30:00.000Z","reason":"ENDED_BY_PROCTOR","effects":["MIC_STOP","CAMERA_STOP","CAMERA_INDICATOR_CLEAR"]}""";
+
+    // The effects an acknowledgement lists as applied, or as failed.
+    private static List<string> Effects(string acknowledgement, string which)
+    {
+        using JsonDocument document = JsonDocument.Parse(acknowledgement);
+        return [.. document.RootElement.GetProperty(which).EnumerateArray().Select(entry => (entry.ValueKind == JsonValueKind.Object ? entry.GetProperty("effect").GetString() : entry.GetString()) ?? "")];
+    }
+#endif
 
     private static void Assembled(Harness h)
     {
         h.Section("an exam on this computer, as the agent builds it: the notice says the exam is running with the camera and microphone off, and its end clears it (W35-S11-AC1, AC2)");
 
+        // The controller and the notice made where the agent makes them, on this computer's own screen, scale and settings.
         using var ui = new InterfaceThread();
-        var none = new NotYetBuilt();
-        using var notice = new WindowsExamNotice(ui, () => _ridge, new IndicatorSettings(() => false, () => 100), () => new Rectangle(0, 0, 1000, 700));
-        var exam = new ExamController(notice, none, none, none, () => (PrivacyState.Allowed, PrivacyState.Allowed), () => "Ridge High");
+        (ExamController exam, WindowsExamNotice made) = WindowsExamMode.Make(ui, () => _ridge, () => (PrivacyState.Allowed, PrivacyState.Allowed));
+        using WindowsExamNotice notice = made;
         Guid session = Guid.NewGuid(), membership = Guid.NewGuid();
         ExamStarted? started = exam.StartAsync(new ExamStart(session, membership, [ExamController.CameraIndicatorShow, ExamController.CameraStart], false), id => id == membership).GetAwaiter().GetResult();
         h.Expect(started is { Grant: { Camera: GrantState.Unavailable, Mic: GrantState.Unavailable } }, "with no camera, microphone or question built yet, the grant is reported as the computer's: unavailable");
         h.Expect(started is not null && started.Outcome.Applied.SequenceEqual([ExamController.CameraIndicatorShow]) && started.Outcome.Failed.Single().Effect == ExamController.CameraStart, "the notice is shown and acknowledged; the camera's start is reported failed, with its reason");
-        h.Expect(notice.IsShowing && notice.Drawing().Line == StudentExamCopy.Notice("Ridge High", ExamAllowance.Neither), "and the notice says the exam is running with the camera and microphone off, in D117's words");
+        h.Expect(notice.IsShowing && notice.Drawing().Line == StudentExamCopy.Notice("Ridge High", ExamAllowance.Neither), "and the notice says the exam is running with the camera and microphone off, in D117's words" + (notice.IsShowing ? "" : $" (not seen: {notice.Why()})"));
         EffectOutcome ended = exam.End(session, [ExamController.MicStop, ExamController.CameraStop, ExamController.CameraIndicatorClear]);
         h.Expect(ended.Failed.Count == 0 && !notice.IsShowing, "the exam's end clears it, acknowledged");
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
     }
 
     private static void Design(Harness h)
@@ -71,20 +159,22 @@ internal static class ExamNoticeTests
                 continue;
             }
 
-            faults.AddRange(DesignFaults(notice.Drawing(), notice.Picture(), dpi, own, 100).Select(f => $"{dpi} dots per inch: {f}"));
+            using Bitmap picture = notice.Picture();
+            faults.AddRange(DesignFaults(notice.Drawing(), picture, dpi, own, 100).Select(f => $"{dpi} dots per inch: {f}"));
         }
 
-        h.Expect(faults.Count == 0, "at its display's scale, a quarter and a half again and twice it: 34 pixels high, the dot 10 pixels across and 14 in, the words 32 in and 14 short of the right in Segoe UI Semibold at the Mac's 13 pixels, a 2-pixel border, 24 pixels up from the bottom of the work area and centred on it, the dot and border in the words' colour on the school's accent" + (faults.Count == 0 ? "" : ": " + string.Join("; ", faults.Take(4))));
+        h.Expect(faults.Count == 0, "at its display's scale, a quarter and a half again and twice it: 34 pixels high, the dot 10 pixels across and 14 in, the words 8 past the dot and 24 short of the right in Segoe UI Semibold at the Mac's 13 pixels, a 2-pixel border on all four edges, 24 pixels up from the bottom of the work area and centred on it, the dot and border in the words' colour on the school's accent" + (faults.Count == 0 ? "" : ": " + string.Join("; ", faults.Take(4))));
 
         faults.Clear();
         foreach (int text in new[] { 150, 225 })
         {
             using var sized = new WindowsExamNotice(ui, () => _ridge, new IndicatorSettings(() => false, () => text), () => area, _ => own);
             _ = sized.Show(line);
-            faults.AddRange(DesignFaults(sized.Drawing(), sized.Picture(), own, own, text).Select(f => $"{text}% text: {f}"));
+            using Bitmap picture = sized.Picture();
+            faults.AddRange(DesignFaults(sized.Drawing(), picture, own, own, text).Select(f => $"{text}% text: {f}"));
         }
 
-        h.Expect(faults.Count == 0, "and at 150% and 225% text, the words, the notice and the dot grown with them" + (faults.Count == 0 ? "" : ": " + string.Join("; ", faults.Take(3))));
+        h.Expect(faults.Count == 0, "and at 150% and 225% text, the words, the notice, the dot and the space around the words grown with them" + (faults.Count == 0 ? "" : ": " + string.Join("; ", faults.Take(3))));
 
         using (var notice = new WindowsExamNotice(ui, () => _ridge, new IndicatorSettings(() => false, () => 100), () => area, _ => own))
         {
@@ -102,11 +192,22 @@ internal static class ExamNoticeTests
         (Color noBack, Color noFore) = WindowsExamNotice.Palette(null, highContrast: false);
         h.Expect(noBack.ToArgb() == back.ToArgb() && noFore.ToArgb() == fore.ToArgb(), "and with no branding kept, Toesig's own");
         h.Expect(WindowsExamNotice.Palette(_ridge, highContrast: true) == (SystemColors.Highlight, SystemColors.HighlightText), "with a high-contrast theme on, Windows' highlight colours");
+
+        using (var contrast = new WindowsExamNotice(ui, () => _ridge, new IndicatorSettings(() => true, () => 100), () => area, _ => own))
+        {
+            string? shown = contrast.Show(line);
+            NoticeDrawing drawn = contrast.Drawing();
+            using Bitmap picture = contrast.Picture();
+            Color fill = picture.GetPixel(drawn.Dot.Right + ((drawn.Words.Left - drawn.Dot.Right) / 2), Px(5, own)), edge = picture.GetPixel(0, picture.Height / 2);
+            h.Expect(shown is null && drawn.Back.ToArgb() == SystemColors.Highlight.ToArgb() && drawn.Fore.ToArgb() == SystemColors.HighlightText.ToArgb() && Near(fill, SystemColors.Highlight) && Near(edge, SystemColors.HighlightText), $"and the real window, with a high-contrast theme on, is drawn in them ({fill} on the fill, {edge} at the border)");
+        }
+
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
     }
 
     private static void Guards(Harness h)
     {
-        h.Section("nothing another program has can close, hide, move or drop the exam notice, a window over it is seen, and the watchdog puts it back (W35-S11-AC2)");
+        h.Section("nothing another program has can close, hide, move or drop the exam notice, a session's end included, and the watchdog puts it back (W35-S11-AC2)");
 
         using var ui = new InterfaceThread();
         Rectangle area = new(0, 0, 1000, 700);
@@ -119,6 +220,11 @@ internal static class ExamNoticeTests
         _ = WindowMessages.Send(window, WindowMessages.Close, 0, 0, 2000);
         _ = WindowMessages.Send(window, 0x0112, 0xF060, 0, 2000);
         h.Expect(notice.IsShowing, "a close sent by another program, by message or from the system menu, is refused");
+        nint? asked = WindowMessages.Send(window, 0x0011, 0, 0, 2000);
+        _ = WindowMessages.Send(window, WindowMessages.Close, 0, 0, 2000);
+        _ = WindowMessages.Send(window, 0x0016, 1, 0, 2000);
+        _ = WindowMessages.Send(window, WindowMessages.Close, 0, 0, 2000);
+        h.Expect(asked == 1 && notice.IsShowing && notice.Handle == window, "a session's end claimed by another program, Windows' question and its notice each followed by a close, is answered yes and closes nothing: the session is never held back, and only the agent's own end-of-session window ends the agent (the security review of W35-S11)");
 
         _ = ShowWindow(window, 0);
         h.Expect(Eventually.Reaches(() => notice.IsShowing ? 1 : 0, 1, TimeSpan.FromSeconds(3)), "hidden by another program, it is on the screen again");
@@ -138,33 +244,108 @@ internal static class ExamNoticeTests
         _ = ShowWindow(window, 6);
         h.Expect(Eventually.Reaches(() => notice.IsShowing ? 1 : 0, 1, TimeSpan.FromSeconds(3)) && notice.Restorations > before, "minimised by another program, the watchdog puts it back and counts it");
 
-        // A window of another kind over its middle, as a full-screen program's would be: the notice is not seen while it is there.
-        Form cover = ui.Run(() =>
+        h.Expect(notice.Clear() is null && !notice.IsShowing && !IsWindowVisible(window), "cleared, it is off the screen, and says so");
+        _ = WindowMessages.Send(window, WindowMessages.Close, 0, 0, 2000);
+        h.Expect(notice.Show(line) is null && notice.IsShowing && notice.Handle == window, "and shown again, on it, in the same window: a close sent while it was off closed nothing either");
+
+        // The message, and what the window is straight after it, in one turn of the interface thread: a message let through would resize the
+        // window as it arrived, which the watchdog's next layout would hide.
+        (Rectangle bounds, Rectangle afterBounds, float points, float afterPoints) = ui.Run(() =>
         {
-            var form = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, TopMost = true, ShowInTaskbar = false, Bounds = new Rectangle(placed.Left + (placed.Width / 2) - 40, placed.Top - 10, 80, placed.Height + 20) };
-            form.Show();
-            return form;
+            NoticeDrawing was = notice.Drawing();
+            SetupTests.ScaleChanged((Form)Control.FromHandle(window)!, 40);
+            NoticeDrawing now = notice.Drawing();
+            return (was.Bounds, now.Bounds, was.FaceSize, now.FaceSize);
         });
-        _ = SetWindowPos(cover.Handle, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
-        bool hidden = !notice.IsShowing;
-        ui.Run(cover.Close);
-        h.Expect(hidden, "a window above it covering its middle is seen as covering it, though clicks pass through the notice and Windows never names it under a point");
-        h.Expect(Eventually.Reaches(() => notice.IsShowing ? 1 : 0, 1, TimeSpan.FromSeconds(3)), "and once that window goes, it is seen again");
+        h.Expect(afterBounds == bounds && Math.Abs(afterPoints - points) < 0.01f && notice.IsShowing, $"a message saying it is at a scale Windows does not report is ignored as it arrives: the window keeps its size and its words theirs ({bounds} to {afterBounds})");
 
-        notice.Clear();
-        h.Expect(!notice.IsShowing && !IsWindowVisible(window), "cleared, it is off the screen");
-        h.Expect(notice.Show(line) is null && notice.IsShowing, "and shown again, on it");
+        // The interface held up, as a stuck one would be: clearing says the notice may still be on, never that it is off, though asking
+        // whether it shows would then say no.
+        Task held = Task.Run(() => ui.Run(() => Thread.Sleep(InterfaceThread.Patience + TimeSpan.FromSeconds(1.5))));
+        Thread.Sleep(200);
+        string? unsure = notice.Clear();
+        try
+        {
+            held.Wait();
+        }
+        catch (AggregateException waited) when (waited.InnerException is TimeoutException)
+        {
+            // The hold's own call gave up waiting, as it should; the interface is free again once the sleep ends.
+        }
 
-        float points = notice.Drawing().FaceSize;
-        ui.Run(() => SetupTests.ScaleChanged((Form)Control.FromHandle(window)!, 40));
-        ui.Run(() => { });
-        h.Expect(Math.Abs(notice.Drawing().FaceSize - points) < 0.01f && notice.IsShowing, "a message saying it is at a scale Windows does not report is ignored: its words keep their size");
+        _ = Eventually.Reaches(() => ui.Run(() => 1), 1, TimeSpan.FromSeconds(5));
+        h.Expect(unsure is { } stuck && stuck.Contains("may still be on the screen", StringComparison.Ordinal), $"an interface that does not answer: clearing says the notice may still be on the screen, never that it is off (the senior review of W35-S11; {unsure ?? "said nothing"})");
+
+        using (var gone = new WindowsExamNotice(ui, () => _ridge, new IndicatorSettings(() => false, () => 100), () => area))
+        {
+            _ = gone.Show(line);
+            ui.Run(() => Control.FromHandle(gone.Handle)!.Dispose());
+            h.Expect(gone.Show(line) is null && gone.IsShowing, "a window something destroyed is replaced at the next show, never kept");
+            gone.Dispose();
+            h.Expect(gone.Show(line) is { } why && why.Contains("closed for good", StringComparison.Ordinal) && !gone.IsShowing, "and once the agent has disposed of it, it is never shown again, and says why");
+        }
+
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
+    }
+
+    private static void Covering(Harness h)
+    {
+        h.Section("a window over any of the exam notice's words or its dot is seen as covering it, though clicks pass through the notice and Windows never names it under a point; one beside it is not (W35-S11-AC2)");
+
+        using var ui = new InterfaceThread();
+        Rectangle area = new(0, 0, 1000, 700);
+        using var notice = new WindowsExamNotice(ui, () => _ridge, new IndicatorSettings(() => false, () => 100), () => area);
+        h.Expect(notice.Show(StudentExamCopy.Notice("Ridge High", ExamAllowance.CameraAndMic)) is null && notice.IsShowing, "shown, it is on the screen");
+        NoticeDrawing drawn = notice.Drawing();
+        Rectangle placed = drawn.Bounds;
+        Rectangle words = new(placed.Left + drawn.Words.Left, placed.Top + drawn.Words.Top, drawn.Words.Width, drawn.Words.Height);
+        Rectangle dot = new(placed.Left + drawn.Dot.Left, placed.Top + drawn.Dot.Top, drawn.Dot.Width, drawn.Dot.Height);
+
+        // Windows of another kind, as a full-screen program's would be, each placed and asked about in one turn of the interface thread, so
+        // the watchdog cannot put the notice back above them in between. Each is let be smaller than Windows' smallest window by default, so
+        // it covers only what it is meant to.
+        string? Under(params Rectangle[] covers) => ui.Run(() =>
+        {
+            List<Form> forms = [.. covers.Select(bounds => new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, TopMost = true, ShowInTaskbar = false, MinimumSize = new Size(1, 1), Bounds = bounds })];
+            try
+            {
+                foreach (Form form in forms)
+                {
+                    form.Show();
+                    _ = SetWindowPos(form.Handle, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+                }
+
+                return forms.Find(form => form.Bounds != covers[forms.IndexOf(form)]) is { } misplaced ? $"a covering window misplaced at {misplaced.Bounds}" : notice.Why();
+            }
+            finally
+            {
+                foreach (Form form in forms)
+                {
+                    form.Close();
+                    form.Dispose();
+                }
+            }
+        });
+
+        string? middle = Under(new Rectangle(placed.Left + (placed.Width / 2) - 40, placed.Top - 10, 80, placed.Height + 20));
+        h.Equal(middle, "covered by another window over its words", "a window over its middle covers it");
+        int third = words.Width / 3;
+        string? sides = Under(new Rectangle(words.Left - 5, placed.Top - 10, third + 5, placed.Height + 20), new Rectangle(words.Right - third, placed.Top - 10, third + 5, placed.Height + 20));
+        h.Equal(sides, "covered by another window over its words", "two windows over the two ends of its words, the middle left clear, cover it: any of its words hidden is enough");
+        // Over the dot and a little round it, never as far as the words, 8 pixels on; at least 16 each way, Windows' smallest here.
+        string? overDot = Under(new Rectangle(dot.Left - 4, dot.Top - 4, dot.Width + 6, dot.Height + 8));
+        h.Equal(overDot, "covered by another window over its dot", "a window over its dot alone covers it");
+        string? beside = Under(new Rectangle(placed.Left, placed.Top - 60, placed.Width, 50));
+        h.Equal(beside, null, "a window just above it, touching none of it, does not");
+        h.Expect(Eventually.Reaches(() => notice.IsShowing ? 1 : 0, 1, TimeSpan.FromSeconds(3)), "and with those windows gone, it is seen again");
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
     }
 
     private static void Words(Harness h)
     {
-        h.Section("a sentence wider than the work area wraps and is never cut, and Narrator reads the notice (W35-S11-AC1)");
+        h.Section("a sentence wider than the work area wraps and is never cut, and Narrator reads the notice and is told when it changes (W35-S11-AC1)");
 
+        using var alerts = new AccessibilityTests.AlertListener();
         using var ui = new InterfaceThread();
         Rectangle narrow = new(0, 0, 420, 700);
         using var notice = new WindowsExamNotice(ui, () => _ridge with { DisplayName = new string('W', 60) }, new IndicatorSettings(() => false, () => 100), () => narrow);
@@ -174,13 +355,22 @@ internal static class ExamNoticeTests
         int dpi = drawn.Dpi;
         h.Expect(drawn.Bounds.Width <= narrow.Width - (2 * Px(20, dpi)) && drawn.Bounds.Height > Px(34, dpi), $"it wraps within the work area, the notice growing up by it ({drawn.Bounds} in {narrow})");
         using var face = new Font("Segoe UI Semibold", drawn.FaceSize);
-        h.Expect(new Rectangle(Point.Empty, drawn.Bounds.Size).Contains(drawn.Words) && TextRenderer.MeasureText(line, face, new Size(drawn.Words.Width, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix).Height <= drawn.Words.Height + 1, "and every word is inside it: none is cut");
+        Size needed = TextRenderer.MeasureText(line, face, new Size(drawn.Words.Width, int.MaxValue), Wrapping);
+        h.Expect(new Rectangle(Point.Empty, drawn.Bounds.Size).Contains(drawn.Words) && needed.Width <= drawn.Words.Width && needed.Height <= drawn.Words.Height + 1, $"and every word is inside it, its widest line within the words' width: none is cut ({needed} in {drawn.Words.Size})");
 
-        AccessibleObject? read = ui.Run(() => Control.FromHandle(notice.Handle)?.AccessibilityObject);
-        h.Expect(ui.Run(() => read?.Name) == line && ui.Run(() => read?.Role) == AccessibleRole.StaticText, "Narrator reads its sentence, as the Mac's VoiceOver reads its own");
+        nint window = notice.Handle;
+        AccessibleObject? read = ui.Run(() => Control.FromHandle(window)?.AccessibilityObject);
+        h.Expect(ui.Run(() => read?.Name) == line && ui.Run(() => read?.Role) == AccessibleRole.Alert, "Narrator reads its sentence, as the Mac's VoiceOver reads its own, and it is an alert, as the banner is");
+        h.Expect(alerts.WaitFor(window, 1), "shown: Windows is told of an alert from it, which Narrator reads by its name");
+        _ = notice.Show(line);
+        h.Expect(!alerts.WaitFor(window, 2, TimeSpan.FromMilliseconds(500)), "shown again saying the same, it is not announced again");
         string other = StudentExamCopy.Notice("Ridge High", ExamAllowance.Neither);
         _ = notice.Show(other);
-        h.Expect(notice.Drawing().Line == other && ui.Run(() => read?.Name) == other, "and when the sentence changes, it is the new one that is drawn and read");
+        h.Expect(notice.Drawing().Line == other && ui.Run(() => read?.Name) == other && alerts.WaitFor(window, 2), "when the sentence changes, it is the new one that is drawn, read and announced");
+        _ = notice.Clear();
+        _ = notice.Show(other);
+        h.Expect(alerts.WaitFor(window, 3), "cleared and shown again, it is announced again, though the words are the same");
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
     }
 
     // Each way the notice can differ from the Mac's at a scale and text size.
@@ -198,14 +388,14 @@ internal static class ExamNoticeTests
             faults.Add($"{drawn.Bounds.Height} high, not {grown(34)}");
         }
 
-        if (drawn.Words.Left != Px(32, dpi) || drawn.Bounds.Width - drawn.Words.Right != Px(14, dpi))
+        if (drawn.Dot.Left != Px(14, dpi) || drawn.Dot.Width != grown(10) || drawn.Dot.Height != grown(10) || Math.Abs((drawn.Dot.Top + (drawn.Dot.Height / 2)) - (drawn.Bounds.Height / 2)) > 1)
         {
-            faults.Add($"words at {drawn.Words.Left} to {drawn.Bounds.Width - drawn.Words.Right} from the right");
+            faults.Add($"the dot at {drawn.Dot}, not {grown(10)} across, {Px(14, dpi)} in and centred");
         }
 
-        if (drawn.Dot.Left != Px(14, dpi) || Math.Abs(drawn.Dot.Width - grown(10)) > 1 || Math.Abs((drawn.Dot.Top + (drawn.Dot.Height / 2)) - (drawn.Bounds.Height / 2)) > 1)
+        if (drawn.Words.Left - drawn.Dot.Right != grown(8) || drawn.Bounds.Width - drawn.Words.Right != grown(24))
         {
-            faults.Add($"the dot at {drawn.Dot}");
+            faults.Add($"words {drawn.Words.Left - drawn.Dot.Right} past the dot and {drawn.Bounds.Width - drawn.Words.Right} from the right, not {grown(8)} and {grown(24)}");
         }
 
         if (drawn.Border != Px(2, dpi))
@@ -229,12 +419,19 @@ internal static class ExamNoticeTests
             faults.Add($"in {drawn.Back} and {drawn.Fore}");
         }
 
-        // What is really drawn: the border and the dot in the words' colour, the fill in the accent.
-        Color border = picture.GetPixel(0, picture.Height / 2), dot = picture.GetPixel(drawn.Dot.Left + (drawn.Dot.Width / 2), drawn.Dot.Top + (drawn.Dot.Height / 2));
-        Color fill = picture.GetPixel(drawn.Dot.Right + ((drawn.Words.Left - drawn.Dot.Right) / 2), Px(5, dpi));
-        if (!Near(border, drawn.Fore) || !Near(dot, drawn.Fore) || !Near(fill, drawn.Back))
+        // What is really drawn: the border on all four edges and the dot in the words' colour, the fill in the accent.
+        Color left = picture.GetPixel(0, picture.Height / 2), right = picture.GetPixel(picture.Width - 1, picture.Height / 2);
+        Color top = picture.GetPixel(picture.Width / 2, 0), bottom = picture.GetPixel(picture.Width / 2, picture.Height - 1);
+        if (!Near(left, drawn.Fore) || !Near(right, drawn.Fore) || !Near(top, drawn.Fore) || !Near(bottom, drawn.Fore))
         {
-            faults.Add($"drawn {border} at the border, {dot} at the dot and {fill} on the fill");
+            faults.Add($"the border drawn {left} left, {right} right, {top} at the top and {bottom} at the bottom");
+        }
+
+        Color dot = picture.GetPixel(drawn.Dot.Left + (drawn.Dot.Width / 2), drawn.Dot.Top + (drawn.Dot.Height / 2));
+        Color fill = picture.GetPixel(drawn.Dot.Right + ((drawn.Words.Left - drawn.Dot.Right) / 2), Px(5, dpi));
+        if (!Near(dot, drawn.Fore) || !Near(fill, drawn.Back))
+        {
+            faults.Add($"drawn {dot} at the dot and {fill} on the fill");
         }
 
         return faults;

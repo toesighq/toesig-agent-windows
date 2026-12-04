@@ -181,7 +181,7 @@ internal static class AccessibilityTests
     }
 
     // The alerts Windows tells screen readers of, heard as Narrator hears them: an out-of-context hook on a thread of its own.
-    private sealed class AlertListener : IDisposable
+    internal sealed class AlertListener : IDisposable
     {
         private readonly Lock _gate = new();
         private readonly List<IntPtr> _from = [];

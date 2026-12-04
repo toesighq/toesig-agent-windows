@@ -929,9 +929,9 @@ public sealed class AgentSession : IFrameSink, IDisposable
         string? notStopped = (examStopped, videoRunning) switch
         {
             (true, null) => null,
-            (false, null) => "the exam's camera or microphone did not stop",
+            (false, null) => "the exam's camera or microphone did not stop, or its notice did not clear",
             (true, { } video) => video,
-            (false, { } video) => $"the exam's camera or microphone did not stop; {video}",
+            (false, { } video) => $"the exam's camera or microphone did not stop, or its notice did not clear; {video}",
         };
         if (notStopped is not null)
         {

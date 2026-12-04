@@ -271,13 +271,13 @@ internal static class LiveVideoTests
         h.Expect(running.Wait(TimeSpan.FromSeconds(10)), "and the connection ends when the agent stops");
     }
 
-    private static string Admit(Guid membership) =>
+    internal static string Admit(Guid membership) =>
         $$"""{"type":"admit","membershipId":"{{membership:D}}","roomId":"room-1","roomName":"Grade 9 Mathematics","roomType":"SUPERVISED_STUDY","admittedAt":"2026-12-03T05:00:00.000Z","profile":{"captureScope":"FULL_DESKTOP","windowTitleDetail":"APP_AND_DOMAIN","recordingEligible":false},"effects":["INDICATOR_SHOW","CAPTURE_START"]}""";
 
     private static string Start(Guid membership, string span) =>
         $$"""{"type":"liveVideoStart","membershipId":"{{membership:D}}","spanId":"{{span}}","maxWidth":1920,"maxFps":10,"maxBitsPerSecond":1500000}""";
 
-    private static string? Until(TestRelay relay, string kind)
+    internal static string? Until(TestRelay relay, string kind)
     {
         for (int i = 0; i < 30; i++)
         {
@@ -295,7 +295,7 @@ internal static class LiveVideoTests
         return null;
     }
 
-    private static string? Field(string? text, string name)
+    internal static string? Field(string? text, string name)
     {
         if (text is null)
         {
@@ -306,7 +306,7 @@ internal static class LiveVideoTests
         return document.RootElement.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     }
 
-    private sealed class LineIndicator : IIndicatorSurface
+    internal sealed class LineIndicator : IIndicatorSurface
     {
         private IndicatorContent? _shown;
 
@@ -319,7 +319,7 @@ internal static class LiveVideoTests
         public void Clear() => Volatile.Write(ref _shown, null);
     }
 
-    private sealed class NoSource : ICaptureSource
+    internal sealed class NoSource : ICaptureSource
     {
         public ICaptureSurface Capture(int displayIndex, CaptureScope scope, int maximumWidth) => throw new InvalidOperationException("nothing is captured in the live video test");
 

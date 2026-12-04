@@ -276,16 +276,15 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         };
     }
 
-    // Exam mode (W35-S11): Windows' own privacy settings read, and the exam notice drawn as the Mac's (ADR-0091). Until the camera and the
-    // microphone are built, neither is, and nor is the question asking the student what they allow: each says so, so the grant is reported
-    // as the computer's (unavailable), every effect that needs a device is reported failed with its reason, and the notice says the exam is
-    // running with both off.
+    // Exam mode (W35-S11): Windows' own privacy settings read, and the exam notice drawn as the Mac's (ADR-0091). The camera, the microphone
+    // and the question asking the student what they allow are not built yet: each says so, so the grant is reported as the computer's
+    // (unavailable), every effect that needs a device is reported failed with its reason, and the notice says the exam is running with both
+    // off. Made where the tests make it, so they drive this wiring.
     private Toesig.Agent.Core.Exam.ExamController Exam(ThemeCache theme)
     {
-        var none = new Toesig.Agent.Core.Exam.NotYetBuilt();
-        _examNotice = new WindowsExamNotice(_ui!, theme.Read);
         Toesig.Agent.Core.Exam.PrivacySettings privacy = Toesig.Agent.Core.Exam.PrivacySettings.ForThisUser();
-        return new Toesig.Agent.Core.Exam.ExamController(_examNotice, none, none, none, () => (privacy.Camera(), privacy.Microphone()), () => theme.Read()?.DisplayName);
+        (Toesig.Agent.Core.Exam.ExamController controller, _examNotice) = WindowsExamMode.Make(_ui!, theme.Read, () => (privacy.Camera(), privacy.Microphone()));
+        return controller;
     }
 
     // The browser extension's channel (W35-S14-AC2, AC3): this user's pipe, each frame checked by the channel and what it carries passed to
@@ -432,8 +431,8 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         _themeStop.Dispose();
         _status?.Dispose();
         _chatPanel?.Dispose();
-        _examNotice?.Dispose();
         _session?.Dispose();
+        _examNotice?.Dispose();
         _source?.Dispose();
         _indicator?.Dispose();
         _ui?.Dispose();

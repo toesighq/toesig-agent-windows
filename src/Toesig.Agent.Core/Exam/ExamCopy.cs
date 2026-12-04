@@ -72,9 +72,12 @@ public static class StudentExamCopy
         _ => "this exam is running, and your camera and microphone are off",
     };
 
-    /// <summary>The notice's line: the school's name and the sentence, or Toesig's own name when the school's branding is not kept.</summary>
+    /// <summary>
+    /// The notice's line: the school's name and the sentence, or, when the school's branding is not kept, the banner's words for that and the
+    /// sentence, as the Mac's notice says it: a blank or generic-looking notice would look deliberate.
+    /// </summary>
     public static string Notice(string? school, ExamAllowance allowance) =>
-        $"{(string.IsNullOrWhiteSpace(school) ? "Toesig" : school.Trim())}: {Sentence(allowance)}";
+        string.IsNullOrWhiteSpace(school) ? $"{Surfaces.IndicatorContent.BrandingUnavailable} - {Sentence(allowance)}" : $"{school.Trim()}: {Sentence(allowance)}";
 
     /// <summary>What the student is told when this computer will not allow the camera (the Mac's words).</summary>
     public const string CameraBlocked = "This computer would not allow the camera. Your teacher has been told, and you can ask them what to do next.";

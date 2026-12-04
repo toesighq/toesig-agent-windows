@@ -42,7 +42,7 @@ internal static class ExamTests
         h.Expect(StudentExamCopy.Sentence(ExamAllowance.CameraOnly) == "your camera is on for this exam, and your microphone is off", "the camera only");
         h.Expect(StudentExamCopy.Sentence(ExamAllowance.MicOnly) == "your camera is off for this exam, and your teacher can listen at any time", "the microphone only");
         h.Expect(StudentExamCopy.Sentence(ExamAllowance.Neither) == "this exam is running, and your camera and microphone are off", "neither");
-        h.Expect(StudentExamCopy.Notice("Greenside High", ExamAllowance.CameraOnly) == "Greenside High: your camera is on for this exam, and your microphone is off" && StudentExamCopy.Notice(null, ExamAllowance.Neither).StartsWith("Toesig: ", StringComparison.Ordinal), "after the school's name, or Toesig's own when the school's is not kept");
+        h.Expect(StudentExamCopy.Notice("Greenside High", ExamAllowance.CameraOnly) == "Greenside High: your camera is on for this exam, and your microphone is off" && StudentExamCopy.Notice(null, ExamAllowance.Neither) == "School branding unavailable - this exam is running, and your camera and microphone are off", "after the school's name, or, when the school's branding is not kept, saying so as the Mac's notice does");
         h.Expect(StudentExamCopy.WithoutCamera(ExamAllowance.CameraAndMic) == ExamAllowance.MicOnly && StudentExamCopy.WithoutCamera(ExamAllowance.CameraOnly) == ExamAllowance.Neither, "and said without the camera when it will not open");
     }
 
@@ -108,7 +108,7 @@ internal static class ExamTests
         var builtNone = new NotYetBuilt();
         var today = new ExamController(builtNone, builtNone, builtNone, builtNone, () => (PrivacyState.Allowed, PrivacyState.Allowed), () => null);
         var windowsToday = today.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
-        h.Expect(windowsToday is { Grant: { Camera: GrantState.Unavailable, Mic: GrantState.Unavailable } } && windowsToday.Outcome.Applied.Count == 0 && windowsToday.Outcome.Failed.Count == 2, "the stand-in for what this Windows build has not built (the camera, the microphone and the question; the notice too, before ADR-0091) says so: every effect failed with its reason, the grant unavailable");
+        h.Expect(windowsToday is { Grant: { Camera: GrantState.Unavailable, Mic: GrantState.Unavailable } } && windowsToday.Outcome.Applied.Count == 0 && windowsToday.Outcome.Failed.Count == 2, "the stand-in for what this Windows build has not built (the camera, the microphone and the question), used as its notice too, says so: every effect failed with its reason, the grant unavailable");
     }
 
     private static void Listening(Harness h)
@@ -131,6 +131,8 @@ internal static class ExamTests
         h.Expect(granted.Listen(_session, "span-2") is null && ears.Mic.IsOn, "a new span opens it again");
         granted.ConnectionLost();
         h.Expect(!ears.Mic.IsOn && ears.Camera.IsOn, "a lost connection closes the microphone; the camera and the exam carry on");
+        _ = ears.Notice.Clear();
+        h.Expect(granted.Listen(_session, "span-3") is { } unseen && unseen.Contains("notice is not on the screen", StringComparison.Ordinal) && !ears.Mic.IsOn, "with the exam notice off the screen, the microphone is not opened: a teacher never listens unannounced");
     }
 
     private static void Ending(Harness h)
@@ -163,6 +165,12 @@ internal static class ExamTests
         _ = stubborn.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
         held.Camera.WillNotClose = true;
         h.Expect(!stubborn.StopForRelease() && held.Notice.IsShowing, "a camera that will not stop is said as not stopped, and its notice stays on the screen");
+        (ExamController unanswered, Fakes frozen) = Make();
+        frozen.Answer = new ExamGrant(GrantState.Granted, GrantState.Granted);
+        _ = unanswered.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        frozen.Notice.Stuck = true;
+        EffectOutcome unsure = unanswered.End(_session, _endEffects);
+        h.Expect(unsure.Failed.Any(f => f.Effect == ExamController.CameraIndicatorClear && f.Detail.Contains("may still be", StringComparison.Ordinal)) && !unanswered.StopForRelease(), "a notice that cannot say it is off, as when the interface does not answer, is never said to be cleared, by an exam's end or a release, though asking whether it shows says no (the senior review of W35-S11)");
 
         (ExamController asking, Fakes waiting) = Make();
         waiting.Hold = new TaskCompletionSource<ExamGrant?>();
@@ -316,6 +324,9 @@ internal static class ExamTests
 
             public bool Refuses { get; set; }
 
+            /// <summary>Cleared but unable to say it is off, as when the interface does not answer: asked whether it shows, it then says no.</summary>
+            public bool Stuck { get; set; }
+
             public string? Show(string line)
             {
                 if (Refuses)
@@ -328,10 +339,11 @@ internal static class ExamTests
                 return null;
             }
 
-            public void Clear()
+            public string? Clear()
             {
                 fakes.Events.Add("notice cleared");
                 IsShowing = false;
+                return Stuck ? "the test's notice may still be on the screen" : null;
             }
         }
 

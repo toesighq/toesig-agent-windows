@@ -16,8 +16,8 @@ namespace Toesig.Agent.Surfaces;
 /// <para>
 /// <see cref="IsShowing"/> is asked of Windows and the screen each time, without asking which window is under a point, since a window clicks
 /// pass through is never the answer: visible, above other windows and at full opacity, not on another virtual desktop, inside the main
-/// display's work area, on the desktop the student is using, no full-screen game in front, no visible window above it in Windows' order
-/// covering its middle, and its words wholly inside it at a size a person can read, in a colour that can be told from its fill.
+/// display's work area, on the desktop the student is using, no full-screen game in front, its dot and its words covered by no visible window
+/// above it in Windows' order and its words wholly inside it at a size a person can read, in a colour that can be told from its fill.
 /// </para>
 /// </summary>
 public sealed class WindowsExamNotice(InterfaceThread ui, Func<ThemeTokens?> theme) : IExamNotice, IDisposable
@@ -28,6 +28,7 @@ public sealed class WindowsExamNotice(InterfaceThread ui, Func<ThemeTokens?> the
     private readonly Func<Rectangle>? _workingArea;
     private readonly Func<IntPtr, int>? _scaleOf;
     private NoticeForm? _form;
+    private bool _disposed;
 
     /// <summary>The notice with the student's settings, the display's working area and Windows' scale given, for the tests.</summary>
     internal WindowsExamNotice(InterfaceThread ui, Func<ThemeTokens?> theme, IndicatorSettings settings, Func<Rectangle>? workingArea = null, Func<IntPtr, int>? scaleOf = null)
@@ -54,10 +55,26 @@ public sealed class WindowsExamNotice(InterfaceThread ui, Func<ThemeTokens?> the
     }
 
     /// <summary>How many times something took the notice from the screen and the watchdog put it back.</summary>
-    public int Restorations => _ui.Run(() => _form?.Restorations ?? 0);
+    public int Restorations
+    {
+        get
+        {
+            try
+            {
+                return _ui.Run(() => _form?.Restorations ?? 0);
+            }
+            catch (Exception problem) when (problem is TimeoutException or ObjectDisposedException or InvalidOperationException)
+            {
+                return 0;
+            }
+        }
+    }
 
     /// <summary>The window's handle, for the tests that ask Windows about it directly.</summary>
     internal IntPtr Handle => _ui.Run(() => _form?.Handle ?? IntPtr.Zero);
+
+    /// <summary>Why the student cannot see the notice, or null when they can, for the tests.</summary>
+    internal string? Why() => _ui.Run(() => _form is { IsDisposed: false } form ? form.Unseen() : "no notice");
 
     /// <summary>What the notice drew, for the tests.</summary>
     internal NoticeDrawing Drawing() => _ui.Run(() => _form?.Drawing() ?? new NoticeDrawing("", Rectangle.Empty, Rectangle.Empty, Rectangle.Empty, Color.Empty, Color.Empty, 0, 0f, Rectangle.Empty, 0));
@@ -80,6 +97,17 @@ public sealed class WindowsExamNotice(InterfaceThread ui, Func<ThemeTokens?> the
         {
             return _ui.Run(() =>
             {
+                if (_disposed)
+                {
+                    return "the exam notice has been closed for good";
+                }
+
+                // A window something destroyed is replaced, never kept: every later show would otherwise fail for a reason it would not say.
+                if (_form is { IsDisposed: true })
+                {
+                    _form = null;
+                }
+
                 _form ??= new NoticeForm(_settings, _workingArea, _scaleOf);
                 _form.Present(line, tokens);
                 return _form.Unseen() is { } unseen ? $"the exam notice is not on the screen after being shown: {unseen}" : null;
@@ -91,15 +119,26 @@ public sealed class WindowsExamNotice(InterfaceThread ui, Func<ThemeTokens?> the
         }
     }
 
-    public void Clear()
+    /// <summary>Takes it off the screen: null when it is off, else why it may still be on.</summary>
+    public string? Clear()
     {
         try
         {
-            _ui.Run(() => _form?.Withdraw());
+            return _ui.Run(() =>
+            {
+                if (_form is not { IsDisposed: false } form)
+                {
+                    return null;
+                }
+
+                form.Withdraw();
+                return NativeMethods.IsWindowVisible(form.Handle) ? "the exam notice is still on the screen after being cleared" : null;
+            });
         }
         catch (Exception problem) when (problem is TimeoutException or ObjectDisposedException or InvalidOperationException)
         {
-            // The interface is stuck or gone; the thread's own end takes the window with it.
+            // Never said to be off when it could not be asked: an exam's end or a release waits on this answer (the senior review of W35-S11).
+            return "the interface did not answer, so the exam notice may still be on the screen";
         }
     }
 
@@ -109,6 +148,7 @@ public sealed class WindowsExamNotice(InterfaceThread ui, Func<ThemeTokens?> the
         {
             _ui.Run(() =>
             {
+                _disposed = true;
                 _form?.Withdraw();
                 _form?.Dispose();
                 _form = null;
@@ -146,18 +186,20 @@ public sealed class WindowsExamNotice(InterfaceThread ui, Func<ThemeTokens?> the
 
     private sealed class NoticeForm : Form
     {
-        // The Mac's measures (CameraIndicatorSurface.swift), in logical pixels: 13-pixel semibold words, 34 high, a 10-pixel dot 14 in from
-        // the left, the words 32 in from the left and 14 short of the right, a 2-pixel border, 24 up from the bottom of the work area, and 20
-        // from each side of it at most.
+        // The Mac's measures (CameraIndicatorSurface.swift), in logical pixels: 13-pixel semibold words in a panel 34 high, a 10-pixel dot 14
+        // in from the left, 8 between the dot and the words (so the words start 32 in), 24 from the words' end to the right edge (the Mac's
+        // panel is its words and 56), a 2-pixel border, 24 up from the bottom of the work area and 20 from each side of it at most. The dot,
+        // the gap and the panel's height grow with Windows' text size, as the words do.
         private const float Words = 9.75f;
-        private const int Height34 = 34;
+        private const int PanelHeight = 34;
         private const int DotLeft = 14;
         private const int DotSide = 10;
-        private const int WordsLeft = 32;
-        private const int WordsRight = 14;
+        private const int DotGap = 8;
+        private const int WordsRight = 24;
         private const int Border = 2;
         private const int EdgeInset = 24;
         private const int SideInset = 20;
+        private const TextFormatFlags Wrapping = TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
 
         private readonly System.Windows.Forms.Timer _watchdog = new() { Interval = 1000 };
         private readonly IndicatorSettings _settings;
@@ -191,7 +233,8 @@ public sealed class WindowsExamNotice(InterfaceThread ui, Func<ThemeTokens?> the
             _systemDpi = DeviceDpi;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             _face = Face(100, 1f);
-            AccessibleRole = AccessibleRole.StaticText;
+            // An alert, as the banner is, so Narrator speaks it when it appears or its sentence changes.
+            AccessibleRole = AccessibleRole.Alert;
             Text = "Toesig";
             _watchdog.Tick += (_, _) => Guard();
         }
@@ -345,47 +388,91 @@ public sealed class WindowsExamNotice(InterfaceThread ui, Func<ThemeTokens?> the
                 return "not on the desktop the student is using";
             }
 
-            return Covered(window, bounds);
+            var words = new Rectangle(bounds.Left + _words.Left, bounds.Top + _words.Top, _words.Width, _words.Height);
+            var dot = new Rectangle(bounds.Left + _dot.Left, bounds.Top + _dot.Top, _dot.Width, _dot.Height);
+            return Covered(window, words, dot);
         }
 
-        // A visible window above this one in Windows' order that covers its middle: asked by walking the order, since the mouse goes through
-        // this window and Windows never names it as the window under a point.
-        private static string? Covered(IntPtr window, Rectangle bounds)
+        // Whether any visible window above this one in Windows' order covers any of its dot or its words (the security review of W35-S11):
+        // asked of a snapshot of every top-level window, top first, since the mouse goes through this window and Windows never names it as
+        // the window under a point. The parts left uncovered are a region: each covering window's rectangle taken from it. Too many windows to
+        // tell, or this window missing from the snapshot, is covered: the answer fails closed.
+        private static string? Covered(IntPtr window, Rectangle words, Rectangle dot)
         {
-            var middle = new NativeMethods.Point { X = bounds.Left + (bounds.Width / 2), Y = bounds.Top + (bounds.Height / 2) };
-            IntPtr above = NativeMethods.GetWindow(window, NativeMethods.Previous);
-            for (int seen = 0; above != IntPtr.Zero && seen < 4096; seen++, above = NativeMethods.GetWindow(above, NativeMethods.Previous))
+            var order = new List<IntPtr>();
+            bool complete = NativeMethods.EnumWindows((found, _) =>
             {
-                if (!NativeMethods.IsWindowVisible(above) || NativeMethods.IsIconic(above)
-                    || (NativeMethods.DwmGetWindowAttribute(above, 14, out int cloaked, sizeof(int)) == 0 && cloaked != 0))
-                {
-                    continue;
-                }
-
-                // A window clicks go through and nothing is drawn by (fully transparent) is not one that hides it.
-                long style = NativeMethods.GetWindowLongPtrW(above, NativeMethods.ExtendedStyle).ToInt64();
-                if ((style & NativeMethods.Layered) != 0 && NativeMethods.GetLayeredWindowAttributes(above, out _, out byte alpha, out uint how) && (how & NativeMethods.LayeredAlpha) != 0 && alpha == 0)
-                {
-                    continue;
-                }
-
-                if (NativeMethods.GetWindowRect(above, out NativeMethods.Rect rect) && middle.X >= rect.Left && middle.X < rect.Right && middle.Y >= rect.Top && middle.Y < rect.Bottom)
-                {
-                    return "covered by another window at its middle";
-                }
+                order.Add(found);
+                return order.Count < 65536;
+            }, IntPtr.Zero) && order.Count < 65536;
+            int own = order.IndexOf(window);
+            if (!complete || own < 0)
+            {
+                return "Windows' order of windows could not be read whole";
             }
 
-            return null;
+            IntPtr open = NativeMethods.CreateRectRgn(Math.Min(words.Left, dot.Left), Math.Min(words.Top, dot.Top), Math.Max(words.Right, dot.Right), Math.Max(words.Bottom, dot.Bottom));
+            IntPtr cut = NativeMethods.CreateRectRgn(0, 0, 0, 0), part = NativeMethods.CreateRectRgn(0, 0, 0, 0);
+            try
+            {
+                for (int i = 0; i < own; i++)
+                {
+                    IntPtr above = order[i];
+                    if (!NativeMethods.IsWindowVisible(above) || NativeMethods.IsIconic(above)
+                        || (NativeMethods.DwmGetWindowAttribute(above, 14, out int cloaked, sizeof(int)) == 0 && cloaked != 0))
+                    {
+                        continue;
+                    }
+
+                    // A window drawn wholly transparent by its own setting draws nothing over this one; any other above it counts, the
+                    // rest of what Windows cannot say about a window's look counting as covering, so the answer fails closed.
+                    long style = NativeMethods.GetWindowLongPtrW(above, NativeMethods.ExtendedStyle).ToInt64();
+                    if ((style & NativeMethods.Layered) != 0 && NativeMethods.GetLayeredWindowAttributes(above, out _, out byte alpha, out uint how) && (how & NativeMethods.LayeredAlpha) != 0 && (how & NativeMethods.LayeredColourKey) == 0 && alpha == 0)
+                    {
+                        continue;
+                    }
+
+                    // Its visible frame, as Windows' compositor draws it, not its invisible resizing border; where that cannot be asked, its
+                    // whole rectangle, which errs toward covering.
+                    if (NativeMethods.DwmGetWindowAttribute(above, 9, out NativeMethods.Rect rect, Marshal.SizeOf<NativeMethods.Rect>()) == 0
+                        || NativeMethods.GetWindowRect(above, out rect))
+                    {
+                        _ = NativeMethods.SetRectRgn(cut, rect.Left, rect.Top, rect.Right, rect.Bottom);
+                        _ = NativeMethods.CombineRgn(open, open, cut, NativeMethods.Difference);
+                    }
+                }
+
+                foreach (Rectangle needed in new[] { words, dot })
+                {
+                    _ = NativeMethods.SetRectRgn(part, needed.Left, needed.Top, needed.Right, needed.Bottom);
+                    if (NativeMethods.CombineRgn(part, part, open, NativeMethods.Difference) != NativeMethods.EmptyRegion)
+                    {
+                        return needed == words ? "covered by another window over its words" : "covered by another window over its dot";
+                    }
+                }
+
+                return null;
+            }
+            finally
+            {
+                NativeMethods.DeleteObject(part);
+                NativeMethods.DeleteObject(cut);
+                NativeMethods.DeleteObject(open);
+            }
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics graphics = e.Graphics;
             graphics.Clear(BackColor);
-            int border = Px(Border);
-            using (var pen = new Pen(ForeColor, border) { Alignment = System.Drawing.Drawing2D.PenAlignment.Inset })
+            int border = Px(Border), width = ClientSize.Width, height = ClientSize.Height;
+            using (var edge = new SolidBrush(ForeColor))
             {
-                graphics.DrawRectangle(pen, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+                // Flush to all four edges, as the Mac's border is.
+                graphics.FillRectangle(edge, 0, 0, width, border);
+                graphics.FillRectangle(edge, 0, height - border, width, border);
+                graphics.FillRectangle(edge, 0, 0, border, height);
+                graphics.FillRectangle(edge, width - border, 0, border, height);
             }
 
             System.Drawing.Drawing2D.SmoothingMode was = graphics.SmoothingMode;
@@ -396,13 +483,20 @@ public sealed class WindowsExamNotice(InterfaceThread ui, Func<ThemeTokens?> the
             }
 
             graphics.SmoothingMode = was;
-            TextRenderer.DrawText(graphics, _line, _face, _words, ForeColor, BackColor, TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(graphics, _line, _face, _words, ForeColor, BackColor, Wrapping | TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
         }
 
         protected override void WndProc(ref Message m)
         {
             switch (m.Msg)
             {
+                case NativeMethods.QueryEndSession:
+                    // Windows Forms would mark the window as closing for the end of the session and let any close through after (the security
+                    // review of W35-S11): answered yes without it, since the agent's own window hears the real end and ends the process.
+                    m.Result = new IntPtr(1);
+                    return;
+                case NativeMethods.EndSession:
+                    return;
                 case NativeMethods.SystemCommandMessage:
                     // Close, minimise, maximise, move and size from the system menu or a program: refused.
                     int command = (int)(m.WParam.ToInt64() & 0xFFF0);
@@ -456,12 +550,9 @@ public sealed class WindowsExamNotice(InterfaceThread ui, Func<ThemeTokens?> the
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            // Only the agent takes the notice away, by clearing it.
-            if (Meant && e.CloseReason != CloseReason.WindowsShutDown)
-            {
-                e.Cancel = true;
-            }
-
+            // Only the agent takes the notice away, by clearing it and, at its end, disposing of it, which closes nothing: no close is let
+            // through for any reason, a session's end included, which another program can claim.
+            e.Cancel = true;
             base.OnFormClosing(e);
         }
 
@@ -480,7 +571,8 @@ public sealed class WindowsExamNotice(InterfaceThread ui, Func<ThemeTokens?> the
         }
 
         // The sentence laid out at the window's scale and the student's text size: one line where the work area allows, else wrapped at the
-        // widest it may be, the notice growing up by it; never cut. Placed at the bottom centre of the work area, 24 up.
+        // widest it may be (a word too long for the line broken too, never cut), the notice growing up by it. Placed at the bottom centre of
+        // the work area, 24 up.
         private void LayOut(string line)
         {
             (BackColor, ForeColor) = Palette(_tokens, _settings.HighContrast());
@@ -490,19 +582,19 @@ public sealed class WindowsExamNotice(InterfaceThread ui, Func<ThemeTokens?> the
             _face = next;
             old.Dispose();
 
+            int grown(int logical) => Px(logical) * percent / 100;
+            int dot = grown(DotSide), wordsLeft = Px(DotLeft) + dot + grown(DotGap), wordsRight = grown(WordsRight);
             Rectangle area = PrimaryArea();
             int widest = Math.Max(Px(120), area.Width - (2 * Px(SideInset)));
-            int textWidest = Math.Max(Px(40), widest - Px(WordsLeft) - Px(WordsRight));
+            int textWidest = Math.Max(Px(40), widest - wordsLeft - wordsRight);
             Size single = TextRenderer.MeasureText(line, _face, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
             int textWidth = Math.Min(single.Width, textWidest);
-            int textHeight = TextRenderer.MeasureText(line, _face, new Size(textWidth, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.WordBreak).Height;
+            Size wrapped = TextRenderer.MeasureText(line, _face, new Size(textWidth, int.MaxValue), Wrapping);
             int lineHeight = TextRenderer.MeasureText("Ag", _face, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Height;
-            int height = Math.Max(Px(Height34) * percent / 100, textHeight + Px(Height34) - lineHeight);
-            int width = Px(WordsLeft) + textWidth + Px(WordsRight);
-            _fits = height <= area.Height / 2;
-            Size = new Size(width, Math.Min(height, Math.Max(Px(16), area.Height / 2)));
-            _words = new Rectangle(Px(WordsLeft), (ClientSize.Height - textHeight) / 2, textWidth, textHeight);
-            int dot = Px(DotSide) * percent / 100;
+            int height = Math.Max(grown(PanelHeight), wrapped.Height + grown(PanelHeight) - lineHeight);
+            _fits = height <= area.Height / 2 && wrapped.Width <= textWidth;
+            Size = new Size(wordsLeft + textWidth + wordsRight, Math.Min(height, Math.Max(Px(16), area.Height / 2)));
+            _words = new Rectangle(wordsLeft, (ClientSize.Height - wrapped.Height) / 2, textWidth, wrapped.Height);
             _dot = new Rectangle(Px(DotLeft), (ClientSize.Height - dot) / 2, dot, dot);
             Location = IndicatorLayout.Clamp(new Point(area.Left + Math.Max(0, (area.Width - Width) / 2), area.Bottom - Px(EdgeInset) - Height), Size, area);
         }
@@ -643,6 +735,10 @@ public sealed class WindowsExamNotice(InterfaceThread ui, Func<ThemeTokens?> the
         public const int CornerPreference = 33;
         public const int RoundSmall = 3;
         public const uint Previous = 3;
+        public const int QueryEndSession = 0x0011;
+        public const int EndSession = 0x0016;
+        public const int Difference = 4;
+        public const int EmptyRegion = 1;
         public const int SystemCommandMessage = 0x0112;
         public const int ShowWindowMessage = 0x0018;
         public const int SizeMessage = 0x0005;
@@ -763,10 +859,26 @@ public sealed class WindowsExamNotice(InterfaceThread ui, Func<ThemeTokens?> the
 
         [DllImport("gdi32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetRectRgn(IntPtr region, int left, int top, int right, int bottom);
+
+        [DllImport("gdi32.dll")]
+        public static extern int CombineRgn(IntPtr destination, IntPtr first, IntPtr second, int mode);
+
+        public delegate bool EnumWindowsProc(IntPtr window, IntPtr parameter);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool EnumWindows(EnumWindowsProc found, IntPtr parameter);
+
+        [DllImport("gdi32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool DeleteObject(IntPtr gdiObject);
 
         [DllImport("dwmapi.dll")]
         public static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out Rect value, int size);
 
         [DllImport("dwmapi.dll")]
         public static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);

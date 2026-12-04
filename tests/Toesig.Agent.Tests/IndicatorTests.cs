@@ -47,6 +47,24 @@ internal static class IndicatorTests
 
         NativeMethods.SendMessageW(window, Close, IntPtr.Zero, IntPtr.Zero);
         h.Expect(indicator.IsShowing, "a close sent by another program is refused");
+        IntPtr asked = NativeMethods.SendMessageW(window, 0x0011, IntPtr.Zero, IntPtr.Zero);
+        NativeMethods.SendMessageW(window, Close, IntPtr.Zero, IntPtr.Zero);
+        NativeMethods.SendMessageW(window, 0x0016, new IntPtr(1), IntPtr.Zero);
+        NativeMethods.SendMessageW(window, Close, IntPtr.Zero, IntPtr.Zero);
+        h.Expect(asked == 1 && indicator.IsShowing && indicator.Handle == window, "a session's end claimed by another program, Windows' question and its notice each followed by a close, is answered yes and closes nothing: the session is never held back, and only the agent's own end-of-session window ends the agent (the security review of W35-S11)");
+        using (var replaced = new WindowsIndicator(ui))
+        {
+            replaced.Show(full);
+            IntPtr first = replaced.Handle;
+            replaced.Clear();
+            NativeMethods.SendMessageW(first, Close, IntPtr.Zero, IntPtr.Zero);
+            bool shownAgain = Tried(() => replaced.Show(full));
+            h.Expect(shownAgain && replaced.IsShowing && replaced.Handle == first, "a close sent while it is cleared closes nothing either: shown again, it is the same window");
+            IntPtr current = replaced.Handle;
+            ui.Run(() => System.Windows.Forms.Control.FromHandle(current)?.Dispose());
+            bool cleared = Tried(replaced.Clear), shown = Tried(() => replaced.Show(full));
+            h.Expect(cleared && shown && replaced.IsShowing && replaced.Handle != current, "a window something destroyed is cleared without complaint and replaced at the next show, never kept");
+        }
         foreach (int command in (int[])[0xF060, 0xF020, 0xF030, 0xF010])
         {
             NativeMethods.SendMessageW(window, SystemCommand, command, IntPtr.Zero);
@@ -113,6 +131,20 @@ internal static class IndicatorTests
     private struct Rect
     {
         public int Left, Top, Right, Bottom;
+    }
+
+    // Whether the banner did what it was asked, its refusal being an answer the test reads rather than one that ends the suite.
+    private static bool Tried(Action action)
+    {
+        try
+        {
+            action();
+            return true;
+        }
+        catch (IndicatorException)
+        {
+            return false;
+        }
     }
 
     private static class NativeMethods
