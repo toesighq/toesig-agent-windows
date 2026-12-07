@@ -168,7 +168,7 @@ internal static class RunModelTests
 #else
         h.Section("a release build reads none of the development hooks, and its binaries do not name them");
 
-        string[] hooks = ["TOESIG_TEST_LOG_DIRECTORY", "TOESIG_TEST_LOCK_SUFFIX", "TOESIG_TEST_AGENT_PATH", "TOESIG_TEST_WAIT_MS", "TOESIG_TEST_RELEASE_FILE", "TOESIG_TEST_EXIT_CODES", "TOESIG_TEST_COUNTER", "TOESIG_TEST_CRASH", "TOESIG_TEST_SESSION_ENDING", "TOESIG_TEST_SESSION_GOES_ON", "TOESIG_TEST_CONFIGURATION", "TOESIG_TEST_CREDENTIAL"];
+        string[] hooks = ["TOESIG_TEST_LOG_DIRECTORY", "TOESIG_TEST_LOCK_SUFFIX", "TOESIG_TEST_AGENT_PATH", "TOESIG_TEST_WAIT_MS", "TOESIG_TEST_RELEASE_FILE", "TOESIG_TEST_EXIT_CODES", "TOESIG_TEST_COUNTER", "TOESIG_TEST_CRASH", "TOESIG_TEST_SESSION_ENDING", "TOESIG_TEST_SESSION_GOES_ON", "TOESIG_TEST_CONFIGURATION", "TOESIG_TEST_CREDENTIAL", "TOESIG_TEST_DATA_FOLDER"];
         try
         {
             foreach (string hook in hooks)
@@ -178,7 +178,8 @@ internal static class RunModelTests
 
             h.Expect(DevelopmentHooks.LogDirectory is null && DevelopmentHooks.LockSuffix.Length == 0 && DevelopmentHooks.AgentPath is null
                 && DevelopmentHooks.Wait(TimeSpan.FromSeconds(10)) == TimeSpan.FromSeconds(10) && !DevelopmentHooks.CrashIn("agent") && !DevelopmentHooks.SessionEnding
-                && DevelopmentHooks.NextExitCode() is null && DevelopmentHooks.ConfigurationPath is null && DevelopmentHooks.CredentialPath is null, "even with every hook set, a release build reads none of them");
+                && DevelopmentHooks.NextExitCode() is null && DevelopmentHooks.ConfigurationPath is null && DevelopmentHooks.CredentialPath is null
+                && DevelopmentHooks.DataFolder is null, "even with every hook set, a release build reads none of them");
         }
         finally
         {

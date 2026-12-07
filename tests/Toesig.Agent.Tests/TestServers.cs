@@ -26,6 +26,7 @@ internal sealed class TestAuthority : IDisposable
     private readonly ECDsa _rootKey;
     private readonly ECDsa? _intermediateKey;
     private readonly CngKey _serverKey;
+    private readonly string _serverName;
 
     /// <param name="revocationList">Where the server's certificate says its issuer publishes its revocation list.</param>
     /// <param name="intermediateAt">Where the server's certificate says its issuer is: an intermediate the server never presents.</param>
@@ -33,8 +34,10 @@ internal sealed class TestAuthority : IDisposable
     /// An intermediate the server presents, whose certificate says the root publishes its revocation list here; an empty string for
     /// one that names no list.
     /// </param>
-    public TestAuthority(string? revocationList = null, string? intermediateAt = null, string? presentedIntermediate = null)
+    /// <param name="serverName">The name the server's certificate is issued for; the reserved host unless a test names another.</param>
+    public TestAuthority(string? revocationList = null, string? intermediateAt = null, string? presentedIntermediate = null, string? serverName = null)
     {
+        _serverName = serverName ?? Host;
         DateTimeOffset now = DateTimeOffset.UtcNow;
         string run = Guid.NewGuid().ToString("N");
         _rootKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -178,9 +181,9 @@ internal sealed class TestAuthority : IDisposable
     private X509Certificate2 Issue(string? revocationList, string? intermediateAt, X509Certificate2 issuer, DateTimeOffset now)
     {
         using var serverKey = new ECDsaCng(_serverKey);
-        var server = new CertificateRequest("CN=" + Host, serverKey, HashAlgorithmName.SHA256);
+        var server = new CertificateRequest("CN=" + _serverName, serverKey, HashAlgorithmName.SHA256);
         var names = new SubjectAlternativeNameBuilder();
-        names.AddDnsName(Host);
+        names.AddDnsName(_serverName);
         server.CertificateExtensions.Add(names.Build());
         server.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, false));
         server.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(issuer, true, false));

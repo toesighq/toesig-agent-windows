@@ -46,6 +46,14 @@ if (InstallMode.Asked(args))
     return InstallMode.Run(args, log, Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown");
 }
 
+#if TOESIG_DEVELOPMENT
+// Setup's steps without its window, for the live runs against the dev stack: a development build's mode only (W35-S2-AC5).
+if (DevelopmentEnrolment.Asked(args))
+{
+    return DevelopmentEnrolment.Run(args, log, Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown");
+}
+#endif
+
 // Setup (W35-S8): its own mode, opened by the installer or the parent, which takes no session lock and starts no link to the relay.
 if (SetupArguments.Asked(args))
 {
@@ -184,7 +192,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             log("the agent's own signature does not match its publisher's; the hello says so, and the agent keeps running");
         }
 
-        var theme = new ThemeCache(ThemeCache.DefaultFolder, connection.Tenant);
+        var theme = new ThemeCache(DevelopmentHooks.DataFolder ?? ThemeCache.DefaultFolder, connection.Tenant);
 
         // The conversation with the teacher (W35-S9), its panel on the interface thread; cleared with the indicator at a release. In the
         // website's typefaces, registered the first time it draws, and the school's colours from the cache the indicator reads (ADR-0086).
@@ -206,7 +214,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         (int Width, int Height) checkAt = source.SizeFor(LiveVideoController.WidestPixels) ?? (1280, 720);
         string? noVideo = EncoderCheck.Run(
             () => MediaFoundationH264.Check(checkAt.Width, checkAt.Height),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Toesig", "live-video-check"),
+            Path.Combine(DevelopmentHooks.DataFolder ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Toesig"), "live-video-check"),
             Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown",
             ScreenLiveVideo.OpenPatience);
         log(noVideo is null ? "live video: a hardware H.264 encoder starts on this computer" : $"live video is not offered: {noVideo}");

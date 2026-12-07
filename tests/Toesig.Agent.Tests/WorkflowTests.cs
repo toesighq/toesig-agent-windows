@@ -11,7 +11,9 @@ namespace Toesig.Agent.Tests;
 /// this suite. And the build settings the release depends on, which only the root Directory.Build.props may set. @ac(W35-S16-AC3)
 /// @ac(W35-S16-AC5) The package built for x64 and Arm64 on every push and checked: an untouched copy accepted, each planted copy refused by
 /// its own rule alone; and the package built before the tests and given, with its version, to both test runs. No step may carry on after
-/// it fails.
+/// it fails. @ac(W35-S18-AC7) The packaged x64 agent itself, once built, run as a family runs it: a configuration it can use taken first,
+/// then a plain address and a trust anchor each refused by its own reason with its code for no usable configuration, from a Release start;
+/// the step kept in the workflow and those asks kept in its script.
 /// </summary>
 internal static partial class WorkflowTests
 {
@@ -32,6 +34,28 @@ internal static partial class WorkflowTests
     private const string PlantCheck = "if res=$(check); then";
     private const string PlantRefusal = "[ \"$(grep -c '^REFUSED' <<< \"$res\")\" = \"${4:-1}\" ] && grep -qF -- \"REFUSED: $3\" <<< \"$res\" || { echo \"$res\"; echo \"$1: refused, but not by its own rule alone\"; exit 1; }";
     private const string PackagesGiven = "TOESIG_PACKAGES: ${{ runner.temp }}/package\n          TOESIG_PACKAGE_VERSION: 0.0.1";
+    private const string ReleaseAgentCheck = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-release-agent.ps1 -Package \"${{ runner.temp }}/package/toesig-agent-windows-x64\"";
+
+    // What the packaged agent's check must still ask of it (W35-S18-AC7), each in a line that runs: its code for no usable configuration,
+    // a Release build's start, first a configuration it can use taken (so a check refusing everything fails), and only where the agent has
+    // never run: on GitHub's runner alone unless told otherwise (CI=true by itself is not enough), never where its folder or the browser
+    // bridge's registration already exists. And each refusal by its own reason, inside the cases it runs.
+    private static readonly string[] _releaseAgentAsks =
+    [
+        "if ($process.ExitCode -eq 77) { Pass ",
+        "if (Test-ReleaseStart $text) { Pass ",
+        "if ((Read-AgentLog).Contains('no connection to the relay: this computer is not enrolled')) { $taken = $true",
+        "if (Test-Path -LiteralPath $folder) { throw",
+        "if (-not $ThrowawayMachine -and ($env:CI -ne 'true' -or $env:GITHUB_ACTIONS -ne 'true')) { throw ",
+        "if ($registeredBefore.Count -gt 0) { Remove-Item -LiteralPath $folder -Recurse -Force; throw ",
+    ];
+
+    private static readonly string[] _releaseAgentReasons =
+    [
+        "Reason = 'the server must use https://'",
+        "Reason = 'the relay must use wss://'",
+        "Reason = 'a release build accepts no trust anchor'",
+    ];
 
     // Each plant exactly as the workflow runs it: what is planted, and the one refusal that must say why. Weakening a plant's command or
     // its expected refusal fails this suite as surely as leaving the plant out.
@@ -83,6 +107,7 @@ internal static partial class WorkflowTests
             "            " + PlantRefusal,
             "          }",
             "          " + string.Join("\n          ", _plants));
+        string releaseAgentStep = "      - name: the packaged agent\n        run: " + ReleaseAgentCheck;
         string good = string.Join('\n',
             "on:", "  push:", "    branches: [main]", "  pull_request:",
             "permissions:", "  contents: read",
@@ -92,6 +117,7 @@ internal static partial class WorkflowTests
             "      - run: dotnet build Toesig.Agent.slnx --no-restore --configuration Release",
             "      - run: dotnet format Toesig.Agent.slnx --verify-no-changes --no-restore",
             packageStep,
+            releaseAgentStep,
             "      - name: test",
             "        env:",
             "          " + PackagesGiven,
@@ -159,6 +185,25 @@ internal static partial class WorkflowTests
         h.Expect(Problems(good.Replace("          " + PositiveControl, "          # " + PositiveControl)).Count > 0, "and one that never shows an untouched copy accepted, so a check refusing everything would pass");
         h.Expect(Problems(good.Replace(PackageBase, "base=\"$out/toesig-agent-windows-arm64\"")).Count > 0, "and one that plants into a copy of another package");
         h.Expect(Problems(good.Replace("        shell: bash\n        run: |\n          " + PackageLoop, "        shell: bash\n        continue-on-error: true\n        run: |\n          " + PackageLoop)).Count > 0, "and one whose step carries on after it fails");
+        h.Expect(Problems(good.Replace("        run: " + ReleaseAgentCheck, "        run: echo skipped")).Count > 0, "a workflow that never runs the packaged agent's own check is refused (W35-S18-AC7)");
+        h.Expect(Problems(good.Replace(ReleaseAgentCheck, ReleaseAgentCheck.Replace("toesig-agent-windows-x64", "toesig-agent-windows-arm64", StringComparison.Ordinal))).Count > 0, "and one that runs it on a package this runner cannot run");
+        string early = good.Replace(releaseAgentStep + "\n", "", StringComparison.Ordinal).Replace(packageStep, releaseAgentStep + "\n" + packageStep, StringComparison.Ordinal);
+        h.Expect(early != good && Problems(early).Count > 0, "and one that runs it before the package is built");
+        h.Expect(Problems(good.Replace(releaseAgentStep, "      - name: the packaged agent\n        if: false\n        run: " + ReleaseAgentCheck, StringComparison.Ordinal)).Count > 0, "and one whose step may be skipped on a condition");
+        h.Expect(Problems(good.Replace(releaseAgentStep, "      - if: false\n        name: the packaged agent\n        run: " + ReleaseAgentCheck, StringComparison.Ordinal)).Count > 0, "and one whose condition is on the step's first line");
+        string gate = "if (-not $ThrowawayMachine -and ($env:CI -ne 'true' -or $env:GITHUB_ACTIONS -ne 'true')) { throw 'x' }\n";
+        string registered = "if ($registeredBefore.Count -gt 0) { Remove-Item -LiteralPath $folder -Recurse -Force; throw 'x' }\n";
+        string script = gate + "if ($process.ExitCode -eq 77) { Pass 'x' } else { Fail 'y' }\nif (Test-ReleaseStart $text) { Pass 'x' }\nif ((Read-AgentLog).Contains('no connection to the relay: this computer is not enrolled')) { $taken = $true; break }\nif (Test-Path -LiteralPath $folder) { throw 'x' }\n" + registered + "$cases = @(\n  @{ Reason = 'the server must use https://' },\n  @{ Reason = 'the relay must use wss://' },\n  @{ Reason = 'a release build accepts no trust anchor' }\n)\n";
+        h.Expect(DroppedAsks(script).Length == 0, "a check that asks everything passes (planted)");
+        h.Expect(DroppedAsks(script.Replace(gate, "# " + gate, StringComparison.Ordinal)).Length == 1, "and one that would run anywhere is refused");
+        h.Expect(DroppedAsks(script.Replace(" -or $env:GITHUB_ACTIONS -ne 'true'", "", StringComparison.Ordinal)).Length == 1, "and one that takes CI=true alone for GitHub's runner");
+        h.Expect(DroppedAsks(script.Replace(registered, "", StringComparison.Ordinal)).Length == 1, "and one that runs where the browser bridge is already registered");
+        h.Expect(DroppedAsks(script.Replace("  @{ Reason = 'the relay", "  # @{ Reason = 'the relay", StringComparison.Ordinal)).Length == 1, "and one whose refusal is commented out is refused");
+        h.Expect(DroppedAsks(script.Replace("  @{ Reason = 'the relay must use wss://' },\n", "", StringComparison.Ordinal) + "Write-Output \"Reason = 'the relay must use wss://'\"\n").Length == 1, "and one that names a reason only outside its cases");
+        h.Expect(DroppedAsks(script.Replace("if ($process.ExitCode -eq 77)", "# if ($process.ExitCode -eq 77)", StringComparison.Ordinal)).Length == 1, "and one whose code check is commented out");
+        h.Expect(DroppedAsks(script.Replace("if ($process.ExitCode -eq 77) { Pass 'x' } else { Fail 'y' }", "if ($process.ExitCode -eq 77) { Fail 'y' } else { Pass 'x' }", StringComparison.Ordinal)).Length == 1, "and one whose code check is turned the other way round");
+        h.Expect(DroppedAsks(script.Replace("if (Test-ReleaseStart $text) { Pass 'x' }\n", "<#\nif (Test-ReleaseStart $text) { Pass 'x' }\n#>\n", StringComparison.Ordinal)).Length == 1, "and one whose Release-start check sits in a block comment");
+        h.Expect(DroppedAsks(script.Replace("if (Test-ReleaseStart $text) { Pass 'x' }\n", "Write-Output 'if (Test-ReleaseStart $text) { Pass x }'\n", StringComparison.Ordinal)).Length == 1, "and one that only echoes it");
         h.Expect(Commands("run: |\n  a\n  # b\n\n  c\nnext: d\nrun: e # f\n").SequenceEqual(["a", "c", "e # f"]), "commands are read from run blocks and lines, comments and blank lines skipped");
 
         h.Section("the repository's own CI workflow and build settings");
@@ -167,6 +212,11 @@ internal static partial class WorkflowTests
         string workflow = File.ReadAllText(Path.Combine(root, ".github", "workflows", "ci.yml"));
         List<string> problems = Problems(workflow);
         h.Expect(problems.Count == 0, problems.Count == 0 ? "ci.yml keeps every rule" : string.Join("; ", problems));
+
+        string[] dropped = DroppedAsks(File.ReadAllText(Path.Combine(root, "scripts", "check-release-agent.ps1")));
+        h.Expect(dropped.Length == 0, dropped.Length == 0
+            ? "the packaged agent's check still asks every refusal by its reason, its code and a Release start, after a positive control (W35-S18-AC7)"
+            : "the packaged agent's check no longer asks: " + string.Join("; ", dropped));
 
         string props = File.ReadAllText(Path.Combine(root, "Directory.Build.props"));
         h.Expect(props.Contains("<TreatWarningsAsErrors>true</TreatWarningsAsErrors>", StringComparison.Ordinal), "every analyser warning is an error (Directory.Build.props)");
@@ -197,6 +247,42 @@ internal static partial class WorkflowTests
     }
 
     private static bool DefinesDevelopment(string source) => DevelopmentDefine().IsMatch(source);
+
+    // What the packaged agent's check no longer asks, read only from lines that run (comments and blank lines dropped), each reason only from
+    // inside the cases it runs.
+    private static string[] DroppedAsks(string script)
+    {
+        // The lines that run: comment lines, <# ... #> blocks and blank lines dropped. Each ask must begin one, with what follows it (a Pass,
+        // a throw), so one echoed, quoted, commented out or turned the other way round does not count.
+        var lines = new List<string>();
+        bool inBlock = false;
+        foreach (string raw in script.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'))
+        {
+            string line = raw.Trim();
+            if (inBlock)
+            {
+                inBlock = !line.Contains("#>", StringComparison.Ordinal);
+                continue;
+            }
+
+            if (line.StartsWith("<#", StringComparison.Ordinal))
+            {
+                inBlock = !line.Contains("#>", StringComparison.Ordinal);
+                continue;
+            }
+
+            if (line.Length > 0 && !line.StartsWith('#'))
+            {
+                lines.Add(line);
+            }
+        }
+
+        int open = lines.FindIndex(l => l.StartsWith("$cases = @(", StringComparison.Ordinal));
+        int close = open < 0 ? -1 : lines.FindIndex(open + 1, l => l == ")");
+        List<string> cases = open >= 0 && close > open ? lines.GetRange(open + 1, close - open - 1) : [];
+        return [.. _releaseAgentAsks.Where(ask => !lines.Any(l => l.StartsWith(ask, StringComparison.Ordinal))),
+            .. _releaseAgentReasons.Where(reason => !cases.Any(l => l.StartsWith("@{", StringComparison.Ordinal) && l.Contains(reason, StringComparison.Ordinal)))];
+    }
 
     private static List<string> Shadowing(IEnumerable<string> tracked) =>
         [.. tracked.Where(f => Path.GetFileName(f).StartsWith("Directory.Build.", StringComparison.OrdinalIgnoreCase) && f != "Directory.Build.props")];
@@ -333,9 +419,22 @@ internal static partial class WorkflowTests
             problems.Add("the plants do not go into a copy of the x64 package, or an untouched copy is never shown accepted");
         }
 
+        // W35-S18-AC7: the packaged agent itself shown refusing a plain address and a trust anchor, on the x64 package, once it is built.
+        int checkedAgent = commands.IndexOf(ReleaseAgentCheck);
+        if (checkedAgent < 0 || checkedAgent < packaged)
+        {
+            problems.Add("the packaged agent itself is never shown refusing a plain address and a trust anchor, after the package is built");
+        }
+
         if (Regex.IsMatch(workflow, @"^\s*continue-on-error:", RegexOptions.Multiline))
         {
             problems.Add("a step carries on after it fails");
+        }
+
+        // No step runs only on a condition: one that may be skipped, the packaged agent's check among them, holds nothing.
+        if (Regex.IsMatch(workflow, @"^\s*(-\s+)?if:", RegexOptions.Multiline))
+        {
+            problems.Add("a step runs only on a condition, so it may never run");
         }
 
         if (!Regex.IsMatch(workflow, @"^\s+push:\s*\n\s+branches:\s*\[main\]", RegexOptions.Multiline) || !Regex.IsMatch(workflow, @"^\s+pull_request:", RegexOptions.Multiline))
