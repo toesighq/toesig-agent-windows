@@ -305,7 +305,7 @@ public sealed partial class WindowsAppInventory : IAppInventory
             string name;
             try
             {
-                name = FileVersionInfo.GetVersionInfo(file).FileDescription is { Length: > 0 } description ? description : Path.GetFileNameWithoutExtension(file);
+                name = NameOf(FileVersionInfo.GetVersionInfo(file).FileDescription, file);
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
@@ -321,6 +321,18 @@ public sealed partial class WindowsAppInventory : IAppInventory
             _ = CloseHandle(handle);
         }
     }
+
+    /// <summary>
+    /// An application's name: its file's description with the spaces around it taken off, or its program's name where the description is
+    /// missing or holds nothing visible (spaces, or only invisible characters, which read as a blank just the same). A program built with no
+    /// description carries one space as its description (the C# compiler's default version resource), and was named as a blank in the
+    /// proctor's timeline and list until the live suite's block list showed it.
+    /// </summary>
+    internal static string NameOf(string? description, string file) =>
+        description is null || !description.Any(Visible) ? Path.GetFileNameWithoutExtension(file) : description.Trim();
+
+    private static bool Visible(char c) =>
+        !char.IsWhiteSpace(c) && char.GetUnicodeCategory(c) is not (System.Globalization.UnicodeCategory.Format or System.Globalization.UnicodeCategory.Control);
 
     private delegate bool EnumWindowsProc(IntPtr window, IntPtr parameter);
 

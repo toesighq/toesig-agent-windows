@@ -103,6 +103,17 @@ internal static class InventoryTests
         ui.Run(() => window!.Close());
         h.Expect(Eventually.Reaches(() => inventory.Running().Any(app => app.Pid == self) ? 0 : 1, 1), "closed, it is no longer listed: the list is read afresh, never kept");
         h.Expect(ui.Faults == 0, "and nothing on the interface thread failed throughout");
+
+        // A program built with no description of its own carries one space as its description (the C# compiler's default version
+        // resource), which named it as a blank in the proctor's timeline and list (found by the live suite's block list, 2026-12-07).
+        string program = Path.Combine(@"C:\Programs", "toesig-blocked-live-test.exe");
+        h.Expect(WindowsAppInventory.NameOf("Notepad", program) == "Notepad", "an application is named by its file's description");
+        h.Expect(WindowsAppInventory.NameOf("  Notepad  ", program) == "Notepad", "with the spaces around it taken off");
+        h.Expect(WindowsAppInventory.NameOf(null, program) == "toesig-blocked-live-test" && WindowsAppInventory.NameOf(string.Empty, program) == "toesig-blocked-live-test", "and by its program's name where it has none");
+        h.Expect(WindowsAppInventory.NameOf(" ", program) == "toesig-blocked-live-test", "a description of nothing but a space names it by its program, never as a blank");
+        h.Expect(WindowsAppInventory.NameOf("\t\u00a0 ", program) == "toesig-blocked-live-test", "nor one of tabs and no-break spaces");
+        h.Expect(WindowsAppInventory.NameOf("\u200b\u200d\ufeff", program) == "toesig-blocked-live-test", "nor one of nothing but invisible characters, which would read as a blank too (both reviews)");
+        h.Expect(WindowsAppInventory.NameOf("Note\u200bpad", program) == "Note\u200bpad", "a description with visible letters is kept as it is written");
     }
 
 #if TOESIG_DEVELOPMENT
