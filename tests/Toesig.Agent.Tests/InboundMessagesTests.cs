@@ -116,6 +116,7 @@ internal static class InboundMessagesTests
         }
 
         PolicyBundleWithDomain(schema, inbound, h);
+        AdmitRoomName(schema, inbound, h);
 
         // A newer relay's fields at every depth, in objects and in array items: all dropped, every declared sibling kept.
         string[] leaky = [.. received.Where(n => ProtocolMessages.Roles[n] == MessageRole.Receives).Where(n =>
@@ -239,6 +240,22 @@ internal static class InboundMessagesTests
             new Dictionary<string, MessageRole> { ["M"] = MessageRole.Receives },
             "cannot narrow"))];
         h.Expect(built.Length == 0, built.Length == 0 ? "a received message holding a union, an object or array that declares nothing, or a value with no type refuses to build, since the check could not narrow it" : "built: " + string.Join(", ", built));
+    }
+
+    // @ac(W35-S21-AC1) An admission's room name is held to 200 characters in protocol 1.17, as the policy bundle's is (ADR-0090, D133):
+    // longer, the admission is refused before anything acts on it, and said by the keyword and the field, never by the name.
+    private static void AdmitRoomName(ProtocolSchema schema, InboundMessages inbound, Harness h)
+    {
+        h.Section("an admission whose room name is longer than 200 characters is refused before anything acts on it (W35-S21-AC1, ADR-0090)");
+
+        JsonNode admit = SchemaSamples.Generate(schema.Messages["AdmitDirective"])!;
+        admit["roomName"] = new string('r', 200);
+        h.Expect(inbound.Accept(admit.ToJsonString()) is AcceptedMessage { Body: var kept } && kept.GetProperty("roomName").GetString() == new string('r', 200), "a name of exactly 200 characters is accepted whole");
+        admit["roomName"] = new string('r', 201);
+        h.Expect(inbound.Accept(admit.ToJsonString()) is RefusedMessage { Reason: var reason } && reason.Contains("maxLength at /roomName", StringComparison.Ordinal) && !reason.Contains("rrr", StringComparison.Ordinal), "one of 201 is refused, said as the keyword and the field, never with the name itself");
+        JsonNode bundle = SchemaSamples.Generate(schema.Messages["PolicyBundle"])!;
+        bundle["roomName"] = new string('r', 201);
+        h.Expect(inbound.Accept(bundle.ToJsonString()) is RefusedMessage { Reason: var bundleReason } && bundleReason.Contains("maxLength at /roomName", StringComparison.Ordinal), "the same limit the policy bundle's room name has always had");
     }
 
     private static string EmbeddedFrame()

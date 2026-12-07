@@ -80,6 +80,10 @@ public static class ProtocolMessages
         ["ListenFailed"] = MessageRole.Sends,
         ["LiveVideoFailed"] = MessageRole.Sends,
 
+        // Protocol 1.17 (ADR-0093, 2026-12-07): the exam camera stopping itself. The Windows agent sends it; the macOS agent's half is a Mac
+        // session's.
+        ["CameraStopped"] = MessageRole.Sends,
+
         // Between the agent and the browser extension, never over the network.
         ["ExtensionHello"] = MessageRole.ExtensionChannel,
         ["LocalDirective"] = MessageRole.ExtensionChannel,

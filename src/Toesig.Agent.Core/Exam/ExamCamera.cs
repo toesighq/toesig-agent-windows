@@ -39,6 +39,25 @@ public enum NoticeSight
 }
 
 /// <summary>
+/// Why the exam camera stopped itself, as the relay is told it (protocol 1.17, ADR-0093): a reason from the protocol's fixed list, so no
+/// camera's own words reach the server. Their order is the copy's, which a test checks.
+/// </summary>
+public enum CameraStopReason
+{
+    /// <summary>The exam notice was taken off the screen, or says the camera is off.</summary>
+    NoticeRemoved,
+
+    /// <summary>The membership it opened under ended, or another became the one held.</summary>
+    MembershipEnded,
+
+    /// <summary>The camera failed, or was unplugged.</summary>
+    CameraFailed,
+}
+
+/// <summary>The camera stopping itself: the reason the relay is told, and <paramref name="Why"/>, for the agent's log only.</summary>
+public sealed record CameraStop(CameraStopReason Reason, string Why);
+
+/// <summary>
 /// Whether a camera picture is sent (ADR-0092 decision 3, as the Mac's camera change detector, held to ADR-0016's ceiling): the first
 /// always; then one whose encoded size differs by 6% or more from the last picture sent, once two seconds have passed since it, and any
 /// once 30 seconds have. A webcam's picture is never the same twice, so its size stands for how much changed. Compared with the last
@@ -154,8 +173,9 @@ public sealed class ExamCamera : IExamDevice, IDisposable
         _epoch = time.GetTimestamp();
     }
 
-    /// <summary>Raised, on the turn's thread and holding nothing, when the camera stopped itself, with why in fixed words.</summary>
-    public event Action<string>? StoppedOnItsOwn;
+    /// <summary>Raised, on the turn's thread and holding nothing, when the camera stopped itself: the reason from the protocol's list, and
+    /// why in the agent's own words, for its log.</summary>
+    public event Action<CameraStop>? StoppedOnItsOwn;
 
     /// <summary>Whether the camera is on: opened for an exam, or a close that has not yet let the camera go (said, so a release that could not
     /// stop it stays owed rather than looking done).</summary>
@@ -263,8 +283,8 @@ public sealed class ExamCamera : IExamDevice, IDisposable
             // The gate again, every turn and not only at the start: the notice can be taken away under a running camera. One drawn but not
             // seen now holds the picture back and waits.
             NoticeSight sight = Sight();
-            string? stop = sight == NoticeSight.Gone ? "the exam notice was taken off the screen"
-                : !identity.Membership.IsActive || !ReferenceEquals(_held(), identity.Membership) ? "the membership it opened under is no longer held"
+            CameraStop? stop = sight == NoticeSight.Gone ? new CameraStop(CameraStopReason.NoticeRemoved, "the exam notice was taken off the screen")
+                : !identity.Membership.IsActive || !ReferenceEquals(_held(), identity.Membership) ? new CameraStop(CameraStopReason.MembershipEnded, "the membership it opened under is no longer held")
                 : null;
             if (stop is null && sight == NoticeSight.Seen)
             {
@@ -276,8 +296,9 @@ public sealed class ExamCamera : IExamDevice, IDisposable
                 catch (Exception failure)
 #pragma warning restore CA1031
                 {
-                    // The camera's own words where they are the agent's (the source's failures and refusals), else its kind.
-                    stop = failure is InvalidOperationException or Toesig.Agent.Core.Capture.Windows.ComFailedException ? $"the camera failed: {failure.Message}" : $"the camera failed ({failure.GetType().Name})";
+                    // The camera's own words where they are the agent's (the source's failures and refusals), else its kind; in the log
+                    // only, since the relay is told the reason alone.
+                    stop = new CameraStop(CameraStopReason.CameraFailed, failure is InvalidOperationException or Toesig.Agent.Core.Capture.Windows.ComFailedException ? $"the camera failed: {failure.Message}" : $"the camera failed ({failure.GetType().Name})");
                 }
             }
 
@@ -326,7 +347,7 @@ public sealed class ExamCamera : IExamDevice, IDisposable
         }
     }
 
-    private void StopItself(FrameIdentity identity, string why)
+    private void StopItself(FrameIdentity identity, CameraStop stop)
     {
         lock (_gate)
         {
@@ -338,10 +359,10 @@ public sealed class ExamCamera : IExamDevice, IDisposable
         }
 
         Close();
-        _log($"the exam camera stopped itself: {why}");
+        _log($"the exam camera stopped itself: {stop.Why}");
         try
         {
-            StoppedOnItsOwn?.Invoke(why);
+            StoppedOnItsOwn?.Invoke(stop);
         }
 #pragma warning disable CA1031 // Whatever the one told does with it never reaches the camera's timer.
         catch (Exception problem)

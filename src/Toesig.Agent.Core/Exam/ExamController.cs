@@ -73,6 +73,10 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
     private volatile ExamAllowance _allowance = ExamAllowance.Neither;
     private Guid? _asking;
 
+    // The last stop of the camera's own told for the relay; read through StandingStop, which holds it to the exam running and a camera
+    // still off, so it is never cleared by hand.
+    private (Guid Exam, CameraStopReason Reason)? _toldStop;
+
     // The question on the screen's own take-down, for the exam being asked about: cancelled by that exam's end or a release, so a take-down
     // never reaches another exam's question, and one that comes before the question is drawn keeps it from being drawn (the reviews).
     private Action? _askTakeDown;
@@ -483,11 +487,48 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
     }
 
     /// <summary>
-    /// The camera stopped itself (ADR-0092 decision 4: the notice left the screen, the membership ended or the camera failed): while an
-    /// exam is running, the notice is drawn again saying the camera is off, so it never says the camera is on when it is not.
+    /// Raised, holding nothing, when the camera stopped itself under a notice that said it was on: the exam running and the reason, for the
+    /// relay to be told (ADR-0093, W35-S21-AC2). The one told sends it in its turn, and only if <see cref="CameraOffIn"/> still says so.
     /// </summary>
-    public void CameraStopped(string why)
+    public event Action<Guid, CameraStopReason>? CameraStoppedItself;
+
+    /// <summary>
+    /// Whether <paramref name="examSession"/> is the exam running and the camera is off now: asked again before a stop is told, so a stop
+    /// whose turn comes once a start has opened the camera again, the exam has ended or another has begun is never told (ADR-0093).
+    /// </summary>
+    public bool CameraOffIn(Guid examSession)
     {
+        lock (_gate)
+        {
+            return _active?.ExamSession == examSession && !camera.IsOn;
+        }
+    }
+
+    /// <summary>
+    /// The camera's stop on its own that still stands, the exam and why, or none: the last one told, while that exam is still the one
+    /// running and the camera still off. What a new connection tells the relay again, since a stop sent while the link was down is lost
+    /// and an ordinary reconnect is sent nothing for an exam the agent still holds (ADR-0093 as built).
+    /// </summary>
+    public (Guid Exam, CameraStopReason Reason)? StandingStop
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _toldStop is { } stop && _active?.ExamSession == stop.Exam && !camera.IsOn ? stop : null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The camera stopped itself (ADR-0092 decision 4: the notice left the screen, the membership ended or the camera failed): while an
+    /// exam is running, the notice is drawn again saying the camera is off, so it never says the camera is on when it is not, and the relay
+    /// is to be told why (ADR-0093). Only when the notice said the camera was on: a stop said again, or late, draws and tells nothing.
+    /// </summary>
+    public void CameraStopped(CameraStop stop)
+    {
+        ArgumentNullException.ThrowIfNull(stop);
+        Guid exam;
         lock (_gate)
         {
             if (_active is null || camera.IsOn || !StudentExamCopy.HasCamera(_allowance))
@@ -495,9 +536,15 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                 return;
             }
 
+            exam = _active.ExamSession;
+            _toldStop = (exam, stop.Reason);
             _allowance = StudentExamCopy.WithoutCamera(_allowance);
             _ = notice.Show(StudentExamCopy.Notice(school(), _allowance));
         }
+
+        // Outside the lock: the one told queues a message, and nothing it does may hold the exam's state. What it throws, the camera's
+        // own catch keeps from its timer.
+        CameraStoppedItself?.Invoke(exam, stop.Reason);
     }
 
     private static string? Stopped(IExamDevice device)

@@ -402,7 +402,8 @@
       },
       "roomName": {
         "type": "string",
-        "minLength": 1
+        "minLength": 1,
+        "maxLength": 200
       },
       "roomType": {
         "type": "string",
@@ -2429,6 +2430,53 @@
     ],
     "additionalProperties": false
   },
+  "CameraStopped": {
+    "title": "CameraStopped",
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "type": {
+        "type": "string",
+        "const": "cameraStopped"
+      },
+      "tenantId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "deviceId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "protocolVersion": {
+        "type": "string",
+        "minLength": 1
+      },
+      "examSessionId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "reason": {
+        "type": "string",
+        "enum": [
+          "notice_removed",
+          "membership_ended",
+          "camera_failed"
+        ]
+      }
+    },
+    "required": [
+      "type",
+      "tenantId",
+      "deviceId",
+      "protocolVersion",
+      "examSessionId",
+      "reason"
+    ],
+    "additionalProperties": false
+  },
   "ExamEndDirective": {
     "title": "ExamEndDirective",
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -3622,7 +3670,7 @@
     ]
   },
   "$frame": {
-    "protocolVersion": "1.16",
+    "protocolVersion": "1.17",
     "headerBytes": 76,
     "maxPayloadBytes": 262144,
     "streamKinds": {

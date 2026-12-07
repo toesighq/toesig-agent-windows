@@ -45,6 +45,9 @@ internal static class CameraTests
         try
         {
             OverTheWire(h, folder);
+            string again = Path.Combine(folder, "again");
+            _ = Directory.CreateDirectory(again);
+            ToldAgain(h, again);
         }
         finally
         {
@@ -167,14 +170,15 @@ internal static class CameraTests
 
     private static void Stopping(Harness h)
     {
-        h.Section("the camera stops itself on the first look that finds the notice gone, the membership no longer held or the camera failing, and says why (W35-S11-AC2, ADR-0092 decision 4)");
+        h.Section("the camera stops itself on the first look that finds the notice gone, the membership no longer held or the camera failing, and says why: a reason from the protocol's fixed list, its own words only in the log (W35-S11-AC2, ADR-0092 decision 4, W35-S21-AC2, ADR-0093)");
 
-        foreach ((string what, Action<Situation> make, string expected) in new (string, Action<Situation>, string)[]
+        foreach ((string what, Action<Situation> make, CameraStopReason reason, string expected) in new (string, Action<Situation>, CameraStopReason, string)[]
         {
-            ("the notice was taken off the screen", s => s.Sight = NoticeSight.Gone, "the exam notice was taken off the screen"),
-            ("the membership was released", s => s.Membership.Release(), "the membership it opened under is no longer held"),
-            ("another membership is held", s => s.Membership = new HeldMembership(Guid.NewGuid()), "the membership it opened under is no longer held"),
-            ("the camera failed", s => s.Source.Throw = new InvalidOperationException("the camera's stream ended"), "the camera failed: the camera's stream ended"),
+            ("the notice was taken off the screen", s => s.Sight = NoticeSight.Gone, CameraStopReason.NoticeRemoved, "the exam notice was taken off the screen"),
+            ("the membership was released", s => s.Membership.Release(), CameraStopReason.MembershipEnded, "the membership it opened under is no longer held"),
+            ("another membership is held", s => s.Membership = new HeldMembership(Guid.NewGuid()), CameraStopReason.MembershipEnded, "the membership it opened under is no longer held"),
+            ("the camera failed", s => s.Source.Throw = new InvalidOperationException("the camera's stream ended"), CameraStopReason.CameraFailed, "the camera failed: the camera's stream ended"),
+            ("the camera failed in a way nobody foresaw", s => s.Source.Throw = new ArgumentException("the driver's own words"), CameraStopReason.CameraFailed, "the camera failed (ArgumentException)"),
         })
         {
             var clock = new TestClock();
@@ -182,21 +186,21 @@ internal static class CameraTests
             var said = new List<string>();
             var situation = new Situation();
             using var camera = new ExamCamera(situation.Source, () => situation.Sight, () => situation.Membership, () => sink, _tenant, () => _device, clock, said.Add);
-            var stopped = new List<string>();
+            var stopped = new List<CameraStop>();
             camera.StoppedOnItsOwn += stopped.Add;
             _ = camera.Open();
             _ = clock.AdvanceTo(ExamCamera.FirstTurn);
             make(situation);
             situation.Source.Next = Jpeg(5000);
             clock.Advance(ExamCamera.Turn * 2);
-            h.Expect(!camera.IsOn && !situation.Source.IsOpen && stopped.SequenceEqual([expected]) && sink.Count == 1 && said.Contains("the exam camera stopped itself: " + expected), $"{what}: the camera stopped and said so as '{expected}', and two seconds on, when a changed picture would have gone, it sent nothing");
+            h.Expect(!camera.IsOn && !situation.Source.IsOpen && stopped.SequenceEqual([new CameraStop(reason, expected)]) && sink.Count == 1 && said.Contains("the exam camera stopped itself: " + expected), $"{what}: the camera stopped and said so, as {reason} and in the log as '{expected}', and two seconds on, when a changed picture would have gone, it sent nothing");
         }
 
         var pausedClock = new TestClock();
         var pausedSink = new Frames();
         var paused = new Situation();
         using var waiting = new ExamCamera(paused.Source, () => paused.Sight, () => paused.Membership, () => pausedSink, _tenant, () => _device, pausedClock, _ => { });
-        var pausedStops = new List<string>();
+        var pausedStops = new List<CameraStop>();
         waiting.StoppedOnItsOwn += pausedStops.Add;
         _ = waiting.Open();
         _ = pausedClock.AdvanceTo(ExamCamera.FirstTurn);
@@ -236,7 +240,7 @@ internal static class CameraTests
         using var grabbing = new ManualResetEventSlim();
         var source = new StandInCamera { Next = Jpeg(1000), Hold = hold, Grabbing = grabbing };
         using var camera = new ExamCamera(source, () => NoticeSight.Seen, () => membership, () => sink, _tenant, () => _device, new TestClock(), _ => { });
-        var stopped = new List<string>();
+        var stopped = new List<CameraStop>();
         camera.StoppedOnItsOwn += stopped.Add;
         _ = camera.Open();
         Task looking = Task.Run(camera.TurnOnce);
@@ -251,7 +255,7 @@ internal static class CameraTests
         using var grabbingAgain = new ManualResetEventSlim();
         var failing = new StandInCamera { Next = Jpeg(1000), Hold = holdAgain, Grabbing = grabbingAgain };
         using var closing = new ExamCamera(failing, () => NoticeSight.Seen, () => membership, () => sink, _tenant, () => _device, new TestClock(), _ => { });
-        var stoppedAgain = new List<string>();
+        var stoppedAgain = new List<CameraStop>();
         closing.StoppedOnItsOwn += stoppedAgain.Add;
         _ = closing.Open();
         Task reading = Task.Run(closing.TurnOnce);
@@ -324,7 +328,7 @@ internal static class CameraTests
 
     private static void Controlled(Harness h)
     {
-        h.Section("when the camera stops itself, the exam's notice is drawn again saying the camera is off, never left saying it is on (W35-S11-AC2, ADR-0092 decision 4)");
+        h.Section("when the camera stops itself, the exam's notice is drawn again saying the camera is off, never left saying it is on, and the relay is to be told once, naming the exam (W35-S11-AC2, ADR-0092 decision 4, W35-S21-AC2, ADR-0093)");
 
         var notice = new LineNotice();
         var source = new StandInCamera { Next = Jpeg(1000) };
@@ -333,22 +337,27 @@ internal static class CameraTests
         var none = new NotYetBuilt();
         var exam = new ExamController(notice, camera, none, new Granting(), () => (PrivacyState.Allowed, PrivacyState.Allowed), () => "Ridge High");
         camera.StoppedOnItsOwn += exam.CameraStopped;
+        var told = new List<(Guid Exam, CameraStopReason Reason)>();
+        exam.CameraStoppedItself += (stopped, reason) => told.Add((stopped, reason));
         Guid session = Guid.NewGuid();
         ExamStarted? started = exam.StartAsync(new ExamStart(session, membership.Id, [ExamController.CameraIndicatorShow, ExamController.CameraStart], false), id => id == membership.Id).GetAwaiter().GetResult();
-        h.Expect(started is { Outcome.Failed.Count: 0 } && camera.IsOn && notice.Line == StudentExamCopy.Notice("Ridge High", ExamAllowance.CameraOnly), "granted, the notice says the camera is on and then the camera opens");
+        h.Expect(started is { Outcome.Failed.Count: 0 } && camera.IsOn && notice.Line == StudentExamCopy.Notice("Ridge High", ExamAllowance.CameraOnly) && !exam.CameraOffIn(session), "granted, the notice says the camera is on and then the camera opens");
         notice.IsShowing = false;
         camera.TurnOnce();
         h.Expect(!camera.IsOn && notice.IsShowing && notice.Line == StudentExamCopy.Notice("Ridge High", ExamAllowance.Neither), "the notice gone, the camera stops itself, and the notice is drawn again saying the camera is off");
+        h.Expect(told.SequenceEqual([(session, CameraStopReason.NoticeRemoved)]) && exam.CameraOffIn(session) && !exam.CameraOffIn(Guid.NewGuid()), "and the exam says so for the relay, once, naming itself and why; its camera is off in that exam and no other");
+        h.Expect(exam.StandingStop == (session, CameraStopReason.NoticeRemoved), "and the stop stands, for a new connection to tell again (the senior review of W35's forty-eighth milestone)");
         int drawn = notice.Shows;
-        exam.CameraStopped("said again");
-        h.Equal(notice.Shows, drawn, "told again, the notice already says the camera is off and is not drawn again");
+        exam.CameraStopped(new CameraStop(CameraStopReason.CameraFailed, "said again"));
+        h.Expect(notice.Shows == drawn && told.Count == 1, "told again, the notice already says the camera is off: it is not drawn again, and the relay is not told twice");
         _ = exam.StartAsync(new ExamStart(session, membership.Id, [ExamController.CameraIndicatorShow, ExamController.CameraStart], false), id => id == membership.Id).GetAwaiter().GetResult();
-        bool reopenedOn = camera.IsOn;
-        exam.CameraStopped("a stop said late, after the camera opened again");
-        h.Expect(reopenedOn && camera.IsOn && notice.Line == StudentExamCopy.Notice("Ridge High", ExamAllowance.CameraOnly), "a stop said late, once the camera has opened again, never draws the notice saying it is off over a running camera");
+        bool reopenedOn = camera.IsOn && !exam.CameraOffIn(session);
+        exam.CameraStopped(new CameraStop(CameraStopReason.NoticeRemoved, "a stop said late, after the camera opened again"));
+        h.Expect(reopenedOn && camera.IsOn && notice.Line == StudentExamCopy.Notice("Ridge High", ExamAllowance.CameraOnly) && told.Count == 1, "a stop said late, once the camera has opened again, never draws the notice saying it is off over a running camera, nor tells the relay it stopped");
+        h.Expect(exam.StandingStop is null, "and with the camera open again, no stop stands");
         _ = exam.End(session, [ExamController.CameraStop, ExamController.CameraIndicatorClear]);
-        exam.CameraStopped("after the exam");
-        h.Expect(!notice.IsShowing, "and with no exam running, a camera stopping draws no notice");
+        exam.CameraStopped(new CameraStop(CameraStopReason.MembershipEnded, "after the exam"));
+        h.Expect(!notice.IsShowing && told.Count == 1 && !exam.CameraOffIn(session), "and with no exam running, a camera stopping draws no notice and tells nothing");
 
         // An exam whose camera its own end stopped, still allowed it when the end came: a stop said late, as a turn that raced the end
         // would say it, draws nothing after the exam is over.
@@ -356,8 +365,34 @@ internal static class CameraTests
         _ = exam.StartAsync(new ExamStart(later, membership.Id, [ExamController.CameraIndicatorShow, ExamController.CameraStart], false), id => id == membership.Id).GetAwaiter().GetResult();
         bool reopened = camera.IsOn;
         _ = exam.End(later, [ExamController.CameraStop, ExamController.CameraIndicatorClear]);
-        exam.CameraStopped("said after the exam's end");
-        h.Expect(reopened && !camera.IsOn && !notice.IsShowing, "an exam ended with its camera on, then told the camera stopped, draws no notice after it is over");
+        exam.CameraStopped(new CameraStop(CameraStopReason.NoticeRemoved, "said after the exam's end"));
+        h.Expect(reopened && !camera.IsOn && !notice.IsShowing && told.Count == 1, "an exam ended with its camera on, then told the camera stopped, draws no notice and tells nothing after it is over");
+
+        // A stop that stood when its exam ended stands no longer: the exam it stopped in is over.
+        Guid stoppedThenEnded = Guid.NewGuid();
+        _ = exam.StartAsync(new ExamStart(stoppedThenEnded, membership.Id, [ExamController.CameraIndicatorShow, ExamController.CameraStart], false), id => id == membership.Id).GetAwaiter().GetResult();
+        notice.IsShowing = false;
+        camera.TurnOnce();
+        bool stood = exam.StandingStop == (stoppedThenEnded, CameraStopReason.NoticeRemoved);
+        _ = exam.End(stoppedThenEnded, [ExamController.CameraStop, ExamController.CameraIndicatorClear]);
+        h.Expect(stood && exam.StandingStop is null, "a stop that stood when its exam ended stands no longer");
+
+        // Another exam whose student refused the camera, started while the last one's camera ran: the last camera is closed by the
+        // controller, not stopped on its own, and a stop said late is not this exam's camera stopping.
+        Guid refusing = Guid.NewGuid();
+        var answering = new Granting();
+        var replacedNotice = new LineNotice();
+        using var replacedCamera = new ExamCamera(new StandInCamera { Next = Jpeg(1000) }, () => replacedNotice.IsShowing ? NoticeSight.Seen : NoticeSight.Gone, () => membership, () => null, _tenant, () => _device, new TestClock(), _ => { });
+        var replaced = new ExamController(replacedNotice, replacedCamera, none, answering, () => (PrivacyState.Allowed, PrivacyState.Allowed), () => "Ridge High");
+        replacedCamera.StoppedOnItsOwn += replaced.CameraStopped;
+        var toldReplaced = new List<(Guid Exam, CameraStopReason Reason)>();
+        replaced.CameraStoppedItself += (stopped, reason) => toldReplaced.Add((stopped, reason));
+        _ = replaced.StartAsync(new ExamStart(Guid.NewGuid(), membership.Id, [ExamController.CameraIndicatorShow, ExamController.CameraStart], false), id => id == membership.Id).GetAwaiter().GetResult();
+        bool firstOn = replacedCamera.IsOn;
+        answering.Camera = GrantState.Refused;
+        _ = replaced.StartAsync(new ExamStart(refusing, membership.Id, [ExamController.CameraIndicatorShow, ExamController.CameraStart], false), id => id == membership.Id).GetAwaiter().GetResult();
+        replaced.CameraStopped(new CameraStop(CameraStopReason.CameraFailed, "the last exam's camera, said late"));
+        h.Expect(firstOn && !replacedCamera.IsOn && toldReplaced.Count == 0, "a new exam that closed the last one's camera tells nothing, and a stop said late is not told against the new exam, whose notice never said the camera was on");
     }
 
     private static void Guarded(Harness h)
@@ -435,17 +470,99 @@ internal static class CameraTests
 
         _ = notice.Clear();
         h.Expect(Eventually.Reaches(() => camera.IsOn ? 0 : 1, 1, TimeSpan.FromSeconds(5)) && Eventually.Reaches(() => notice.IsShowing && notice.Drawing().Line == StudentExamCopy.Notice("Ridge High", ExamAllowance.Neither) ? 1 : 0, 1, TimeSpan.FromSeconds(5)), "the notice taken off the screen, the camera stops itself within a second, and the notice is drawn again saying the camera is off");
+        string? stopped = LiveVideoTests.Until(relay, "cameraStopped");
+        h.Expect(stopped is not null && LiveVideoTests.Field(stopped, "examSessionId") == first.ToString("D") && LiveVideoTests.Field(stopped, "reason") == "notice_removed" && ExamWire.Problem(Encoding.UTF8.GetBytes(stopped), "CameraStopped") is null, "and the relay is told: cameraStopped, naming the exam and why from the protocol's list, in a message that meets the schema copy (W35-S21-AC2, ADR-0093)");
 
         h.Expect(camera.Open() is { } refusedNow && refusedNow.StartsWith("refused", StringComparison.Ordinal) && !camera.IsOn, "and with the notice on the screen but saying the camera is off, the camera itself refuses to open: its gate asks what the notice says, not only that it shows");
 
-        relay.Send(Begin(Guid.NewGuid()));
+        Guid second = Guid.NewGuid();
+        relay.Send(Begin(second));
         h.Expect(LiveVideoTests.Until(relay, "examStartAck") is not null && Eventually.Reaches(() => camera.IsOn ? 1 : 0, 1, TimeSpan.FromSeconds(5)), "another exam: the camera open again");
+
+        // Reports whose turn comes only once the camera is open again, as one queued behind a start would: neither is sent.
+        built.ReportCameraStopped(second, CameraStopReason.NoticeRemoved);
+        built.ReportCameraStopped(first, CameraStopReason.CameraFailed);
         relay.Send($$"""{"type":"release","membershipId":"{{_member:D}}","releasedAt":"2026-12-04T05:10:00.000Z","reason":"proctor","effects":["CAPTURE_STOP","INDICATOR_CLEAR"]}""");
-        string? released = LiveVideoTests.Until(relay, "releaseAck");
+        List<string>? heard = HeardUntil(relay, "releaseAck");
+        string? released = heard?[^1];
         bool offAtRelease = !camera.IsOn && !source.IsOpen;
         h.Expect(released is not null && offAtRelease && !released.Contains("\"failed\":[{", StringComparison.Ordinal), "a release closes the camera before it is acknowledged, with nothing failed");
+        h.Expect(heard is not null && !heard.Exists(text => LiveVideoTests.Field(text, "type") == "cameraStopped"), "and nothing told the relay the camera stopped on its own: not a report whose turn came once the camera was open again, for its exam or the last, and not the release's closing of it (W35-S21-AC2)");
         stop.Cancel();
         h.Expect(running.Wait(TimeSpan.FromSeconds(10)) && ui.Faults == 0, "and the connection ends when the agent stops, nothing on the interface thread having failed");
+    }
+
+    private static void ToldAgain(Harness h, string folder)
+    {
+        h.Section("a camera's stop that still stands is told again on the next connection, since one sent while the link was down is lost (W35-S21-AC2, ADR-0093 as built, the senior review of W35's forty-eighth milestone, development build)");
+
+        using var authority = new TestAuthority();
+        LaunchConfiguration where = LaunchConfiguration.Create("https://" + TestAuthority.Host, "wss://" + TestAuthority.Host + "/ws", Guid.NewGuid().ToString("D"), [TestAuthority.PinOf(authority.Server)], authority.WriteRoot(folder)).Configuration
+            ?? throw new InvalidOperationException("the test's configuration is refused");
+        var store = new CredentialStore(Path.Combine(folder, "credential"));
+        store.Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
+        string admit = LiveVideoTests.Admit(_member).Replace("SUPERVISED_STUDY", "ASSESSMENT", StringComparison.Ordinal);
+
+        // The relay ends the first connection as soon as it has heard the first stop, as a link that dropped would have ended it.
+        int stops = 0;
+        using var relay = new TestRelay(
+            authority,
+            TestRelay.Greeting("10", "300"),
+            answer: text => LiveVideoTests.Field(text, "type") == "hello" ? admit : null,
+            closeAfter: text => LiveVideoTests.Field(text, "type") == "cameraStopped" && Interlocked.Increment(ref stops) == 1);
+        var connection = new RelayConnection(where, store, "0.1.0", null, relay.Connect, null) { ScreenPermission = () => "granted" };
+        using var ui = new InterfaceThread();
+        var source = new StandInCamera { Next = Jpeg(1000) };
+        AgentSession? session = null;
+        var ridge = new ThemeTokens("Ridge High", "#1a4d8f", "#ffffff", false, 1, null, null);
+        (ExamController exam, WindowsExamNotice made, ExamCamera? madeCamera) = WindowsExamMode.Make(
+            ui,
+            () => ridge,
+            () => (PrivacyState.Allowed, PrivacyState.Allowed),
+            WindowsExamMode.SessionCamera(source, () => session, connection, TimeProvider.System, _ => { }),
+            new Granting());
+        using WindowsExamNotice notice = made;
+        using ExamCamera camera = madeCamera ?? throw new InvalidOperationException("no camera was made");
+        DisplayInfo[] displays = [new(0, "display", 1920, 1080, true)];
+        using var built = new AgentSession(connection, where.Tenant, new LiveVideoTests.LineIndicator(), sink => new CaptureService(new LiveVideoTests.NoSource(), () => displays, sink, where.Tenant, () => connection.Device ?? Guid.Empty, TimeProvider.System, TimeSpan.FromHours(1)), _ => { }, exam: exam);
+        session = built;
+        using var stop = new CancellationTokenSource();
+        Task running = new RelayLink(connection, null, new Backoff(random: () => 0.0)).RunAsync(stop.Token);
+        h.Expect(LiveVideoTests.Until(relay, "admitAck") is not null, "admitted to an assessment room");
+
+        Guid examSession = Guid.NewGuid();
+        relay.Send(Begin(examSession));
+        h.Expect(LiveVideoTests.Until(relay, "examStartAck") is not null && Eventually.Reaches(() => camera.IsOn ? 1 : 0, 1, TimeSpan.FromSeconds(5)), "the camera open for the exam");
+
+        _ = notice.Clear();
+        string? first = LiveVideoTests.Until(relay, "cameraStopped");
+        h.Expect(first is not null && LiveVideoTests.Field(first, "reason") == "notice_removed", "the notice taken away: the stop is told, and the relay ends that connection");
+        string? again = LiveVideoTests.Until(relay, "cameraStopped");
+        h.Expect(again is not null && relay.Connections >= 2 && LiveVideoTests.Field(again, "examSessionId") == examSession.ToString("D") && LiveVideoTests.Field(again, "reason") == "notice_removed" && !camera.IsOn, "the next connection tells it again: the same exam and reason, with the camera still off");
+
+        stop.Cancel();
+        h.Expect(running.Wait(TimeSpan.FromSeconds(10)) && ui.Faults == 0, "and the link ends when the agent stops, nothing on the interface thread having failed");
+    }
+
+    // Every message the relay hears up to and including the first of the kind given; null if it never comes.
+    private static List<string>? HeardUntil(TestRelay relay, string kind)
+    {
+        var heard = new List<string>();
+        for (int i = 0; i < 30; i++)
+        {
+            if (relay.Next() is not { } text)
+            {
+                return null;
+            }
+
+            heard.Add(text);
+            if (LiveVideoTests.Field(text, "type") == kind)
+            {
+                return heard;
+            }
+        }
+
+        return null;
     }
 
     // The next camera frame the relay has, skipping the stills.

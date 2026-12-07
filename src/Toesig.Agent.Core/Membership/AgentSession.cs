@@ -137,6 +137,11 @@ public sealed class AgentSession : IFrameSink, IDisposable
         connection.NewConnection += _capture.SayTopology;
         connection.ConnectionLost += ExamConnectionLost;
         connection.ActiveMembership = () => _effects.Held is { IsActive: true } held ? held.Id : null;
+        if (exam is not null)
+        {
+            exam.CameraStoppedItself += CameraStoppedItself;
+            connection.NewConnection += TellStandingStop;
+        }
 
         // Last, once everything it uses is in place.
         _appTimer = inventory is null ? null : _time.CreateTimer(_ => SampleApps(), null, SampleEvery, SampleEvery);
@@ -170,6 +175,12 @@ public sealed class AgentSession : IFrameSink, IDisposable
         _connection.Received -= Handle;
         _connection.NewConnection -= _capture.SayTopology;
         _connection.ConnectionLost -= ExamConnectionLost;
+        if (_exam is not null)
+        {
+            _exam.CameraStoppedItself -= CameraStoppedItself;
+            _connection.NewConnection -= TellStandingStop;
+        }
+
         _examWork.Writer.TryComplete();
         _video?.Dispose();
         _ = _exam?.StopForRelease();
@@ -841,6 +852,40 @@ public sealed class AgentSession : IFrameSink, IDisposable
 
             return Task.CompletedTask;
         });
+    }
+
+    // The camera stopped itself under a notice that said it was on: told in its turn behind the exam work before it, and only if the
+    // camera is still off then (ADR-0093, W35-S21-AC2). The check in its turn is what the tests show; the queue keeps that check and the
+    // send from straddling a start that opens the camera again, which no test can arrange without a hook.
+    private void CameraStoppedItself(Guid examSession, CameraStopReason reason) => Queue(() =>
+    {
+        ReportCameraStopped(examSession, reason);
+        return Task.CompletedTask;
+    });
+
+    // A new connection: a camera's stop that still stands is told again, in its turn, since one sent while the link was down is lost
+    // and an ordinary reconnect is sent nothing for an exam the agent still holds (ADR-0093 as built, the senior review of W35's
+    // forty-eighth milestone). The relay keeps the time it first recorded.
+    private void TellStandingStop()
+    {
+        if (_exam?.StandingStop is { } stop)
+        {
+            CameraStoppedItself(stop.Exam, stop.Reason);
+        }
+    }
+
+    /// <summary>
+    /// Tells the relay that <paramref name="examSession"/>'s camera stopped itself, only if it is still that exam's camera and still off:
+    /// once a start has opened it again, the exam has ended or another has begun, nothing is told. Internal so a test can give it a late turn.
+    /// </summary>
+    internal void ReportCameraStopped(Guid examSession, CameraStopReason reason)
+    {
+        if (_exam is null || _connection.Device is not { } device || device == Guid.Empty || !_exam.CameraOffIn(examSession))
+        {
+            return;
+        }
+
+        SendExam(ExamWire.CameraStopped(_tenant, device, examSession, reason), "CameraStopped", "the camera's stop");
     }
 
     // A listening span's stop: the microphone closed at once, never behind other exam work, and the span never opened after it.

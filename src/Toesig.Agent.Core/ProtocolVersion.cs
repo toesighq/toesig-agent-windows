@@ -4,5 +4,5 @@ namespace Toesig.Agent.Core;
 public static class ProtocolVersion
 {
     /// <summary>"MAJOR.MINOR". It must equal <c>protocol/VERSION</c>, the version the schema copy was taken at.</summary>
-    public const string Current = "1.16";
+    public const string Current = "1.17";
 }

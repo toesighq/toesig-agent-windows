@@ -7,7 +7,8 @@ namespace Toesig.Agent.Surfaces;
 
 /// <summary>
 /// Exam mode as the agent builds it (W35-S11): the controller with the exam notice drawn as the Mac's (ADR-0091). With it go the camera when
-/// one is given (ADR-0092), told when it stops itself so the notice is drawn again saying it is off, and the question asking the student what
+/// one is given (ADR-0092), told when it stops itself so the notice is drawn again saying it is off and the relay is told why (ADR-0093,
+/// through the session that holds the controller), and the question asking the student what
 /// they allow when one is given (ADR-0094; the agent gives WindowsExamQuestion, a test may give its own). The microphone is not built, and
 /// says so. The agent and its tests both make it here, so the tests drive the wiring the agent runs (the senior review of W35-S11).
 /// </summary>

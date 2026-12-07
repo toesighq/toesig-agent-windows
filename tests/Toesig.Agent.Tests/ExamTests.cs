@@ -1,7 +1,10 @@
 using System.Runtime.Versioning;
+using System.Text.Json;
 using Microsoft.Win32;
+using Toesig.Agent.Core;
 using Toesig.Agent.Core.Exam;
 using Toesig.Agent.Core.Membership;
+using Toesig.Agent.Core.Protocol;
 
 namespace Toesig.Agent.Tests;
 
@@ -335,6 +338,23 @@ internal static class ExamTests
         h.Expect(ExamWire.Problem(ExamWire.EndAck(tenant, device, _session, outcome), "ExamEndAck") is null, "the end's");
         h.Expect(ExamWire.Problem(ExamWire.Grant(tenant, device, _session, new ExamGrant(GrantState.Unavailable, GrantState.Granted, new string('d', 300))), "ExamGrantReport") is null, "the grant, its detail held to the schema's length");
         h.Expect(ExamWire.Problem(ExamWire.ListenFailed(tenant, device, _session, "span-1", "the microphone was not granted for this exam"), "ListenFailed") is null, "and a listening span that could not open");
+
+        // @ac(W35-S21-AC2) The camera's stop on its own, with a reason from the protocol's fixed list (ADR-0093): the agent's reasons are
+        // exactly the copy's, in its order, so a reason the protocol adds or drops fails here, and no camera's own words can be one.
+        CameraStopReason[] reasons = Enum.GetValues<CameraStopReason>();
+        string?[] sent = [.. reasons.Select(reason => Field(ExamWire.CameraStopped(tenant, device, _session, reason), "reason"))];
+        string?[] listed = [.. ProtocolSchema.Embedded.Messages["CameraStopped"].Properties!["reason"].Enum!.Select(value => value.GetString())];
+        h.Expect(sent.SequenceEqual(listed) && sent.SequenceEqual(["notice_removed", "membership_ended", "camera_failed"]), "the camera's stops are told by the protocol's three reasons, exactly the copy's list: " + string.Join(", ", sent));
+        h.Expect(reasons.All(reason => ExamWire.Problem(ExamWire.CameraStopped(tenant, device, _session, reason), "CameraStopped") is null), "and each message meets the copy's CameraStopped");
+        byte[] said = ExamWire.CameraStopped(tenant, device, _session, CameraStopReason.CameraFailed);
+        h.Expect(Field(said, "type") == "cameraStopped" && Field(said, "examSessionId") == _session.ToString("D") && Field(said, "deviceId") == device.ToString("D") && Field(said, "protocolVersion") == ProtocolVersion.Current, "naming the exam and this computer, at this agent's protocol version");
+    }
+
+    // A text property of a message the agent built, or null; this suite's own, so it builds in every configuration.
+    private static string? Field(byte[] message, string name)
+    {
+        using JsonDocument document = JsonDocument.Parse(message);
+        return document.RootElement.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     }
 
     private sealed class Fakes

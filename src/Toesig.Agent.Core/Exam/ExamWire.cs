@@ -4,7 +4,8 @@ using Toesig.Agent.Core.Membership;
 
 namespace Toesig.Agent.Core.Exam;
 
-/// <summary>What the agent tells the relay about an exam (W35-S11): the grant, each acknowledgement, and a listening span it could not open.</summary>
+/// <summary>What the agent tells the relay about an exam (W35-S11): the grant, each acknowledgement, a listening span it could not open, and
+/// the camera stopping itself (W35-S21).</summary>
 public static class ExamWire
 {
     public static byte[] StartAck(Guid tenant, Guid device, Guid examSession, EffectOutcome outcome) => Ack("examStartAck", tenant, device, examSession, outcome);
@@ -36,8 +37,21 @@ public static class ExamWire
         });
     }
 
+    /// <summary>The exam's camera stopped itself (protocol 1.17, ADR-0093): the reason alone, from the protocol's list.</summary>
+    public static byte[] CameraStopped(Guid tenant, Guid device, Guid examSession, CameraStopReason reason) =>
+        Build("cameraStopped", tenant, device, examSession, writer => writer.WriteString("reason", Wire(reason)));
+
     /// <summary>Why a message does not meet the schema copy's <paramref name="schema"/>, or null when it does.</summary>
     public static string? Problem(byte[] message, string schema) => Outbound.Problem(message, schema);
+
+    // The protocol's words for each reason (its CameraStopReasonSchema), which a test holds to the copy's list.
+    private static string Wire(CameraStopReason reason) => reason switch
+    {
+        CameraStopReason.NoticeRemoved => "notice_removed",
+        CameraStopReason.MembershipEnded => "membership_ended",
+        CameraStopReason.CameraFailed => "camera_failed",
+        _ => throw new ArgumentOutOfRangeException(nameof(reason), reason, "not one of the protocol's reasons"),
+    };
 
     private static byte[] Ack(string type, Guid tenant, Guid device, Guid examSession, EffectOutcome outcome)
     {
