@@ -4,8 +4,8 @@ namespace Toesig.Agent.Core.Connection;
 /// Reconnect backoff (W35-S4-AC3, as W2-S4-AC2): full jitter, a delay drawn evenly between zero and min(cap, base times 2^attempt),
 /// as the macOS agent draws it, base one second and cap one minute. Not a fixed interval with a little noise: forty computers
 /// reconnecting the moment the power comes back would meet again on every retry, each collision lining them up for the next; full
-/// jitter spreads them on the first retry and keeps them spread. The attempt count is the connection's, reset when the relay answers
-/// with <c>serverHello</c>.
+/// jitter spreads them on the first retry and keeps them spread. The attempt count is the connection's, reset once the relay has
+/// acknowledged a beat (ADR-0080), so a relay that greets and then drops the connection does not reset it.
 /// </summary>
 public sealed class Backoff
 {

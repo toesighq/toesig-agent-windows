@@ -209,6 +209,18 @@ internal static class UpdateTests
         h.Expect(updater.CheckAsync().GetAwaiter().GetResult() == UpdateOutcome.Deferred && VersionPointer.Read(programs) is null && !Directory.Exists(Path.Combine(VersionPointer.VersionsOf(programs), "1.1.0")), "a membership that begins while the build is checked: nothing made current, nothing left in its place");
         steps.MemberAfterHealth = false;
 
+        // Something holding what an earlier try left there (an antivirus scan, say): the good build waits for the next check, and no failure
+        // is kept for it, so it is never cooled off for a day (the senior review of the whole of W35, L5).
+        string holding = Path.Combine(VersionPointer.VersionsOf(programs), "1.1.0");
+        Directory.CreateDirectory(holding);
+        using (var locked = new FileStream(Path.Combine(holding, "held.dll"), FileMode.Create, FileAccess.ReadWrite, FileShare.None))
+        {
+            h.Expect(updater.CheckAsync().GetAwaiter().GetResult() == UpdateOutcome.Deferred && VersionPointer.Read(programs) is null && said.Any(line => line.Contains("could not be cleared yet", StringComparison.Ordinal)), "a version's folder something still holds: the update waits, nothing made current, and that is said");
+            h.Expect(new Updater(steps, programs, Path.Combine(root, "workspace"), clock, said.Add).CheckAsync().GetAwaiter().GetResult() == UpdateOutcome.Deferred, "and no failure is kept for it: a new agent tries the build again rather than cooling it off for a day");
+        }
+
+        ReleasePackage.RemoveQuietly(holding);
+
         string leftover = Path.Combine(VersionPointer.VersionsOf(programs), "1.1.0");
         Directory.CreateDirectory(leftover);
         File.WriteAllText(Path.Combine(leftover, "half.dll"), "an earlier try's");
@@ -484,6 +496,9 @@ internal static class UpdateTests
             ("/api/agent/release", "none") => new ServedAnswer(200, """{"version":null}"""),
             ("/api/agent/release", _) => new ServedAnswer(500, "{}"),
             ("/builds/toesig-2.0.0.zip", _) => new ServedAnswer(200, Bytes: build, ContentType: "application/zip"),
+            ("/builds/moved.zip", _) => new ServedAnswer(302, Location: Address(TestAuthority.Host + "/builds/toesig-2.0.0.zip")),
+            ("/builds/to-plain.zip", _) => new ServedAnswer(302, Location: "http" + "://" + TestAuthority.Host + "/builds/toesig-2.0.0.zip"),
+            ("/builds/round.zip", _) => new ServedAnswer(302, Location: Address(TestAuthority.Host + "/builds/round.zip")),
             _ => new ServedAnswer(404),
         });
         string folder = Path.Combine(root, "server");
@@ -510,6 +525,12 @@ internal static class UpdateTests
         string downloaded = Path.Combine(folder, "build.zip");
         h.Expect(offered is not null && steps.DownloadAsync(offered, downloaded).GetAwaiter().GetResult() is null && File.ReadAllBytes(downloaded).SequenceEqual(build), "the build is downloaded whole");
         h.Expect(offered is not null && steps.DownloadAsync(offered with { Url = new Uri(Address(TestAuthority.Host + "/builds/missing.zip")) }, Path.Combine(folder, "missing.zip")).GetAwaiter().GetResult() is { } missing && missing.Contains("404", StringComparison.Ordinal), "and one not there is said as not downloaded");
+
+        // Redirects followed by the download step, to https alone (the security review of the whole of W35, L8).
+        h.Expect(offered is not null && steps.DownloadAsync(offered with { Url = new Uri(Address(TestAuthority.Host + "/builds/moved.zip")) }, Path.Combine(folder, "moved.zip")).GetAwaiter().GetResult() is null && File.ReadAllBytes(Path.Combine(folder, "moved.zip")).SequenceEqual(build), "a download sent on to another https address is followed, and the build downloaded whole");
+        int asked = server.Requests.Count;
+        h.Expect(offered is not null && steps.DownloadAsync(offered with { Url = new Uri(Address(TestAuthority.Host + "/builds/to-plain.zip")) }, Path.Combine(folder, "plain.zip")).GetAwaiter().GetResult() is { } plain && plain.Contains("not https", StringComparison.Ordinal) && server.Requests.Count == asked + 1 && !File.Exists(Path.Combine(folder, "plain.zip")), "one sent on to a plain address is refused before that address is asked for, and nothing is saved");
+        h.Expect(offered is not null && steps.DownloadAsync(offered with { Url = new Uri(Address(TestAuthority.Host + "/builds/round.zip")) }, Path.Combine(folder, "round.zip")).GetAwaiter().GetResult() is { } round && round.Contains("too many", StringComparison.Ordinal) && server.Requests.Count == asked + 1 + 1 + WindowsUpdateSteps.MostRedirects, "and one sent round and round is given up after five hops");
     }
 #endif
 

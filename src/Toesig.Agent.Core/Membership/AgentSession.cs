@@ -1043,8 +1043,12 @@ public sealed class AgentSession : IFrameSink, IDisposable
         // The exam's camera and microphone stopped before the release is confirmed (CLAUDE.md section 8), the membership marked first so no
         // exam work behind the release opens anything under it; one that would not stop is said as capture not stopped, as on the Mac.
         _releasing = membership;
-        string? videoRunning = _effects.Held is not { IsActive: true } held || held.Id == membership ? _video?.StopAll() : null;
-        bool examStopped = _exam?.StopForRelease() ?? true;
+
+        // Only a release of the membership held, or with none held, stops what runs for it: an earlier membership's release sent again late
+        // never stops the exam or the live video of the one held now (the senior review of the whole of W35, L4).
+        bool forHeld = _effects.Held is not { IsActive: true } held || held.Id == membership;
+        string? videoRunning = forHeld ? _video?.StopAll() : null;
+        bool examStopped = !forHeld || (_exam?.StopForRelease() ?? true);
         EffectOutcome outcome = _effects.ApplyRelease(membership, Effects(body));
         string? notStopped = (examStopped, videoRunning) switch
         {

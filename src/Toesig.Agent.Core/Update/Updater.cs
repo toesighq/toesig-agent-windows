@@ -15,7 +15,7 @@ public enum UpdateOutcome
     /// <summary>The build offered failed within the last day, so it is not tried again yet.</summary>
     CoolingOff,
 
-    /// <summary>A membership is active, so nothing is changed now.</summary>
+    /// <summary>A membership is active, the agent is stopping, or something holds the version's folder, so nothing is changed now.</summary>
     Deferred,
 
     /// <summary>The build was refused: its hash, its package or its signature was not as it must be. Never installed.</summary>
@@ -199,8 +199,16 @@ public sealed class Updater(IUpdateSteps steps, string programs, string workspac
                 return UpdateOutcome.Deferred;
             }
 
-            // The version this agent is not (the offer is newer), so its place is free to take, whatever an earlier try left there.
+            // The version this agent is not (the offer is newer), so its place is free to take, whatever an earlier try left there. Something
+            // still holding what was left (an antivirus scan, say) is no fault of the build's: it waits for the next check, never a day (the
+            // senior review of the whole of W35, L5).
             ReleasePackage.RemoveQuietly(folder);
+            if (Directory.Exists(folder))
+            {
+                log($"version {offered}'s folder could not be cleared yet, something still holding it, so the update waits for the next check");
+                return UpdateOutcome.Deferred;
+            }
+
             Directory.Move(fresh, folder);
             VersionPointer.Point(programs, offered.ToString(3));
             VersionPointer.Prune(programs, RunningFrom);

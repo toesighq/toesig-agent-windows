@@ -444,7 +444,8 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         Version running = Version.TryParse(said.Split('+')[0], out Version? parsed) ? parsed : new Version(0, 0, 0);
         // Plain invokers, never HttpClient, which would read a whole body into memory before the download's own size limit could apply.
         var pinned = new HttpMessageInvoker(AgentConnections.Handler(connection.Where, log));
-        var download = new HttpMessageInvoker(new SocketsHttpHandler { AllowAutoRedirect = true, MaxAutomaticRedirections = 5, ConnectTimeout = TimeSpan.FromSeconds(30) });
+        // Redirects are followed by the download step itself, to https alone, never by the handler (the security review of the whole of W35).
+        var download = new HttpMessageInvoker(new SocketsHttpHandler { AllowAutoRedirect = false, ConnectTimeout = TimeSpan.FromSeconds(30) });
         var steps = new Toesig.Agent.Core.Update.WindowsUpdateSteps(connection.Where, connection.Store, pinned, download, running, () => session.InMembership, UpdateReady.Set, log);
         var updater = new Toesig.Agent.Core.Update.Updater(steps, programs, Path.Combine(Path.GetTempPath(), "toesig-updates"), TimeProvider.System, log)
         {

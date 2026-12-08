@@ -105,8 +105,48 @@ public sealed class WindowsUpdateSteps(
     {
         ArgumentNullException.ThrowIfNull(release);
         using var within = new CancellationTokenSource(DownloadTimeout);
-        using var request = new HttpRequestMessage(HttpMethod.Get, release.Url);
-        using HttpResponseMessage response = await download.SendAsync(request, within.Token).ConfigureAwait(false);
+
+        // Redirects followed here, five at most and each to https alone, so a hop to anything else is refused before it is asked for and
+        // never reaches into the family's own network (the security review of the whole of W35, L8).
+        Uri at = release.Url;
+        HttpResponseMessage response = await GetAsync(at, within.Token).ConfigureAwait(false);
+        for (int hops = 0; IsRedirect(response.StatusCode); hops++)
+        {
+            Uri? next = response.Headers.Location is { } location ? new Uri(at, location) : null;
+            response.Dispose();
+            if (next is null || next.Scheme != Uri.UriSchemeHttps)
+            {
+                return "the download was sent somewhere that is not https";
+            }
+
+            if (hops >= MostRedirects)
+            {
+                return "the download was sent on too many times";
+            }
+
+            at = next;
+            response = await GetAsync(at, within.Token).ConfigureAwait(false);
+        }
+
+        using HttpResponseMessage answered = response;
+        return await SaveAsync(answered, path, within.Token).ConfigureAwait(false);
+    }
+
+    // One request of the download's, its message disposed once the answer's headers are in; the answer is the caller's.
+    private async Task<HttpResponseMessage> GetAsync(Uri at, CancellationToken cancel)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, at);
+        return await download.SendAsync(request, cancel).ConfigureAwait(false);
+    }
+
+    /// <summary>The most redirects a download follows.</summary>
+    public const int MostRedirects = 5;
+
+    private static bool IsRedirect(HttpStatusCode status) =>
+        status is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect;
+
+    private static async Task<string?> SaveAsync(HttpResponseMessage response, string path, CancellationToken cancel)
+    {
         if (response.StatusCode != HttpStatusCode.OK)
         {
             return $"the download answered {(int)response.StatusCode}";
@@ -122,12 +162,12 @@ public sealed class WindowsUpdateSteps(
             return "the download is larger than allowed";
         }
 
-        await using Stream from = await response.Content.ReadAsStreamAsync(within.Token).ConfigureAwait(false);
+        await using Stream from = await response.Content.ReadAsStreamAsync(cancel).ConfigureAwait(false);
         await using var to = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         byte[] buffer = new byte[81920];
         long total = 0;
         int read;
-        while ((read = await from.ReadAsync(buffer, within.Token).ConfigureAwait(false)) > 0)
+        while ((read = await from.ReadAsync(buffer, cancel).ConfigureAwait(false)) > 0)
         {
             total += read;
             if (total > ReleasePackage.LargestDownload)
@@ -135,7 +175,7 @@ public sealed class WindowsUpdateSteps(
                 return "the download is larger than allowed";
             }
 
-            await to.WriteAsync(buffer.AsMemory(0, read), within.Token).ConfigureAwait(false);
+            await to.WriteAsync(buffer.AsMemory(0, read), cancel).ConfigureAwait(false);
         }
 
         return null;

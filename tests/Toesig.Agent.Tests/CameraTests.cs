@@ -479,6 +479,13 @@ internal static class CameraTests
         relay.Send(Begin(second));
         h.Expect(LiveVideoTests.Until(relay, "examStartAck") is not null && Eventually.Reaches(() => camera.IsOn ? 1 : 0, 1, TimeSpan.FromSeconds(5)), "another exam: the camera open again");
 
+        // An earlier membership's release, sent again late while this one's exam runs, never stops this exam's camera (the senior review of
+        // the whole of W35, L4).
+        Guid earlier = Guid.NewGuid();
+        relay.Send($$"""{"type":"release","membershipId":"{{earlier:D}}","releasedAt":"2026-12-04T05:09:00.000Z","reason":"proctor","effects":["CAPTURE_STOP","INDICATOR_CLEAR"]}""");
+        string? staleAck = LiveVideoTests.Until(relay, "releaseAck");
+        h.Expect(staleAck is not null && LiveVideoTests.Field(staleAck, "membershipId") == earlier.ToString("D") && camera.IsOn && notice.IsShowing, "an earlier membership's release sent again is acknowledged and leaves this exam's camera on and its notice up");
+
         // Reports whose turn comes only once the camera is open again, as one queued behind a start would: neither is sent.
         built.ReportCameraStopped(second, CameraStopReason.NoticeRemoved);
         built.ReportCameraStopped(first, CameraStopReason.CameraFailed);
