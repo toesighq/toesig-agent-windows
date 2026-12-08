@@ -114,6 +114,37 @@ internal static class AgentSessionTests
         h.Expect(session.Capture.IsCapturing && indicator.IsShowing, "capture and the indicator carried on across the reconnect");
         h.Expect(frame is { Length: > 76 } && Convert.ToHexString(frame, 52, 16) == "11223344556647788899AABBCCDDEEFF" && string.Equals(Convert.ToHexString(frame, 36, 16), device.ToString("N"), StringComparison.OrdinalIgnoreCase), "and frames reach the relay on the new connection as binary messages in their envelope, naming the device and the membership");
 
+        // @ac(W35-S23-AC5) (W28-S2-AC4, W29-S4-AC2): a display plugged in during the session, said by Windows to the indicator on the screen, is
+        // followed: the displays read again and the topology sent again, naming both.
+        displays = [new(0, "display", 1920, 1080, true), new(1, "second display", 1280, 1024, false)];
+        indicator.SayDisplaysChanged();
+
+        // The next topology that names both displays, read past any earlier one still waiting (the senior review of W35's fifty-second
+        // milestone, M2): a one-display topology after the change would be the refresh reading the old displays, and is not taken for it.
+        string? followed = null;
+        for (int i = 0; i < 6 && (followed is null || Displays(followed) != 2); i++)
+        {
+            followed = Until(relay, "displayTopology");
+        }
+
+        h.Expect(followed is not null && Field(followed, "membershipId") == _membership.ToString("D") && Displays(followed) == 2, "a display added during the session, as the indicator heard Windows say it, sends the topology again with both displays");
+
+        // A flood of the message, as any program running as the student could send it, settles into one refresh (the security review of
+        // W35's fifty-second milestone, L2).
+        for (int i = 0; i < 20; i++)
+        {
+            indicator.SayDisplaysChanged();
+        }
+
+        int flood = 0;
+        DateTime listenUntil = DateTime.UtcNow + TimeSpan.FromSeconds(3);
+        while (DateTime.UtcNow < listenUntil)
+        {
+            flood += Kind(relay.Next(TimeSpan.FromMilliseconds(200))) == "displayTopology" ? 1 : 0;
+        }
+
+        h.Expect(flood == 1, $"twenty changes said at once send the topology once, not twenty times ({flood})");
+
         // The release, sent by the relay on the new connection: the test asks the relay to send it now.
         relay.Send(Release());
         string? released = Until(relay, "releaseAck");
@@ -442,6 +473,8 @@ internal static class AgentSessionTests
     {
         private IndicatorContent? _shown;
 
+        public event Action? DisplaysChanged;
+
         public IndicatorContent? Shown => Volatile.Read(ref _shown);
 
         public bool IsShowing => Shown is not null;
@@ -449,6 +482,16 @@ internal static class AgentSessionTests
         public void Show(IndicatorContent content) => Volatile.Write(ref _shown, content);
 
         public void Clear() => Volatile.Write(ref _shown, null);
+
+        // What the real indicator does when Windows tells the window on the screen the displays changed.
+        public void SayDisplaysChanged() => DisplaysChanged?.Invoke();
+    }
+
+    // How many displays a displayTopology names.
+    private static int Displays(string text)
+    {
+        using JsonDocument document = JsonDocument.Parse(text);
+        return document.RootElement.TryGetProperty("displays", out JsonElement displays) && displays.ValueKind == JsonValueKind.Array ? displays.GetArrayLength() : -1;
     }
 
     private sealed class QuietSource : ICaptureSource

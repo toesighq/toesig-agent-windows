@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Text.RegularExpressions;
 using Toesig.Agent.Core.Surfaces;
 using Toesig.Agent.Surfaces;
 
@@ -16,6 +17,7 @@ internal static class IndicatorTests
 {
     private const uint Close = 0x0010;
     private const uint SystemCommand = 0x0112;
+    private const uint DisplayChange = 0x007E;
 
     public static void Run(Harness h)
     {
@@ -108,8 +110,20 @@ internal static class IndicatorTests
         h.Expect(indicator.IsShowing && wide.Right - wide.Left <= area.Right - area.Left && wide.Left >= area.Left, "a room's name too long for one line wraps, and the bar stays on the screen");
         h.Expect(indicator.Handle == window, "showing it again changes what it says, in the same window");
 
+        // @ac(W35-S23-AC5) (W28-S2-AC4, W29-S4-AC2): Windows' own display-change message, sent to this window as Windows sends it to every
+        // top-level window, is heard while the banner is on the screen, so capture can follow the displays (the session test shows it does).
+        int heard = 0;
+        indicator.DisplaysChanged += () => Interlocked.Increment(ref heard);
+        NativeMethods.SendMessageW(window, DisplayChange, new IntPtr(32), new IntPtr((1080 << 16) | 1920));
+        h.Expect(Eventually.Reaches(() => Volatile.Read(ref heard), 1, TimeSpan.FromSeconds(5)) && indicator.IsShowing, "a change of displays, as Windows says it to the window on the screen, is heard once, and the banner stays");
+        string program = File.ReadAllText(Path.Combine(Repository.Root(), "src", "Toesig.Agent", "Program.cs"));
+        h.Expect(Regex.IsMatch(program, @"_indicator = new WindowsIndicator\(_ui\);") && Regex.IsMatch(program, @"new AgentSession\(\s*connection,\s*connection\.Tenant,\s*_indicator,"), "and the agent hands the session this very indicator, unwrapped, so the session that follows a change of displays hears this window");
+
         indicator.Clear();
         h.Expect(!indicator.IsShowing && !NativeMethods.IsWindowVisible(window), "cleared, Windows says it is gone");
+        NativeMethods.SendMessageW(window, DisplayChange, new IntPtr(32), new IntPtr((1080 << 16) | 1920));
+        Thread.Sleep(300);
+        h.Expect(Volatile.Read(ref heard) == 1, "and with no banner on the screen, so nothing captured, a change of displays is not passed on");
         Thread.Sleep(1500);
         h.Expect(!NativeMethods.IsWindowVisible(window) && !indicator.IsShowing, "and the watchdog, whose tick is a second, does not bring it back once cleared");
         indicator.Clear();

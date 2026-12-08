@@ -4,10 +4,9 @@ namespace Toesig.Agent.Core.Connection;
 
 /// <summary>
 /// The agent's answer to the relay's greeting (ADR-0079 decision 8): what the schema requires (the tenant, the device id the store
-/// kept, the protocol version, the agent's version and the platform), with the signature's status unknown and no membership or exam
-/// held, since a start holds nothing; the screen permission and the distribution tier of ADR-0081 on every hello. It is checked against the
-/// schema copy before it is sent. The signature's
-/// own check and any capability join it with the stories that own them.
+/// kept, the protocol version, the agent's version and the platform), the membership and the exam the agent holds, none at a start,
+/// since a start holds nothing; the screen permission and the distribution tier of ADR-0081 on every hello. It is checked against the
+/// schema copy before it is sent. The signature's own check and any capability join it with the stories that own them.
 /// </summary>
 public static class AgentHello
 {
@@ -29,7 +28,15 @@ public static class AgentHello
     /// The hello offering live video when <paramref name="liveVideo"/> (W35-S12-AC1), as the macOS agent's does: the capability the relay
     /// reads, and nothing at all when this computer cannot send it.
     /// </summary>
-    public static byte[] Build(Guid tenant, Guid device, string agentVersion, string distributionTier, string screenPermission, Guid? activeMembership, string signatureStatus, bool liveVideo)
+    public static byte[] Build(Guid tenant, Guid device, string agentVersion, string distributionTier, string screenPermission, Guid? activeMembership, string signatureStatus, bool liveVideo) =>
+        Build(tenant, device, agentVersion, distributionTier, screenPermission, activeMembership, signatureStatus, liveVideo, null);
+
+    /// <summary>
+    /// The hello naming the exam the agent holds as well (W35-S23-AC4), as the macOS agent's does: the relay then sends a reconnect in the
+    /// middle of an exam only what is still owed, rather than the whole exam again, and stands down an exam it no longer has; null when
+    /// the agent holds none, which the relay reads as an agent that started again holding nothing.
+    /// </summary>
+    public static byte[] Build(Guid tenant, Guid device, string agentVersion, string distributionTier, string screenPermission, Guid? activeMembership, string signatureStatus, bool liveVideo, Guid? activeExam)
     {
         signatureStatus = signatureStatus is "valid" or "mismatch" or "unsigned" ? signatureStatus : "unknown";
         using var body = new MemoryStream();
@@ -51,7 +58,15 @@ public static class AgentHello
             {
                 writer.WriteNull("activeMembershipId");
             }
-            writer.WriteNull("activeExamSessionId");
+            if (activeExam is { } exam)
+            {
+                writer.WriteString("activeExamSessionId", exam.ToString("D"));
+            }
+            else
+            {
+                writer.WriteNull("activeExamSessionId");
+            }
+
             writer.WriteString("screenPermission", screenPermission);
             writer.WriteString("distributionTier", distributionTier);
             if (liveVideo)

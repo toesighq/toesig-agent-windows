@@ -184,6 +184,9 @@ public sealed class RelayConnection
     /// <summary>The membership the agent holds, asked at each greeting so the hello names it (W35-S7-AC3); null when it holds none.</summary>
     public Func<Guid?>? ActiveMembership { get; set; }
 
+    /// <summary>The exam the agent holds, asked at each greeting so the hello names it (W35-S23-AC4); null when it holds none.</summary>
+    public Func<Guid?>? ActiveExamSession { get; set; }
+
     /// <summary>
     /// What the hello reports for the screen permission (ADR-0081, ADR-0082 decision 7): <c>granted</c>, <c>denied</c> or
     /// <c>unknown</c>, asked at each greeting; anything else, or none given, is <c>unknown</c>.
@@ -530,7 +533,7 @@ public sealed class RelayConnection
                 break;
             case AcceptedMessage { Schema: "ServerHello" } greeting:
                 // The screen permission as the agent's hook reports it (ADR-0082 decision 7), unknown without one, and the membership held.
-                byte[] hello = AgentHello.Build(_where.Tenant, device, _agentVersion, Tier, Permission(), Held(), SignatureStatus, LiveVideo);
+                byte[] hello = AgentHello.Build(_where.Tenant, device, _agentVersion, Tier, Permission(), Held(), SignatureStatus, LiveVideo, HeldExam());
                 if (AgentHello.Problem(hello) is { } problem)
                 {
                     Say($"the agent's own hello does not meet the schema ({problem}), so it was not sent");
@@ -848,6 +851,19 @@ public sealed class RelayConnection
         try
         {
             return ActiveMembership?.Invoke();
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
+
+    // As Held: an exam that cannot be read is named as none, which the relay answers by sending the whole exam again, the safe direction.
+    private Guid? HeldExam()
+    {
+        try
+        {
+            return ActiveExamSession?.Invoke();
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {

@@ -111,6 +111,16 @@ public interface IIndicatorSurface
 
     /// <summary>Takes the indicator off the screen; throws if it is still showing afterwards.</summary>
     void Clear();
+
+    /// <summary>
+    /// Raised when Windows says the displays changed while the indicator is on the screen, which it is whenever anything is captured, so
+    /// capture follows them (W35-S23-AC5). By default never, for a surface that hears no such message.
+    /// </summary>
+    event Action? DisplaysChanged
+    {
+        add { }
+        remove { }
+    }
 }
 
 /// <summary>An indicator that could not be put on the screen or taken off it, saying which.</summary>

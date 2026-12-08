@@ -46,6 +46,12 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
     private readonly Func<IntPtr, int>? _scaleOf;
     private IndicatorForm? _form;
 
+    /// <summary>
+    /// Windows said the displays changed, to the banner while it is on the screen (W35-S23-AC5): raised on the interface thread once the
+    /// banner has been laid out for the new screen, for capture to follow the displays as the macOS agent's display-change observer has it.
+    /// </summary>
+    public event Action? DisplaysChanged;
+
     public bool IsShowing
     {
         get
@@ -118,7 +124,7 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
                     _form = null;
                 }
 
-                _form ??= new IndicatorForm(_settings, _workingArea, _scaleOf);
+                _form ??= new IndicatorForm(_settings, _workingArea, _scaleOf) { HeardDisplayChange = () => DisplaysChanged?.Invoke() };
                 _form.Present(content);
                 return _form.Unseen();
             });
@@ -406,6 +412,10 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
 
         public int Restorations { get; private set; }
 
+        /// <summary>Told when Windows says the displays changed while the banner is meant to be on the screen, after it is laid out again.</summary>
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public Action? HeardDisplayChange { get; init; }
+
         protected override bool ShowWithoutActivation => true;
 
         protected override CreateParams CreateParams
@@ -647,6 +657,12 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
                     }
 
                     BeginInvoke(Relayout);
+                    if (m.Msg == NativeMethods.DisplayChange && HeardDisplayChange is { } heard)
+                    {
+                        // After the layout, so capture reads the displays the banner has just been placed on (W35-S23-AC5).
+                        BeginInvoke(heard);
+                    }
+
                     return;
             }
 

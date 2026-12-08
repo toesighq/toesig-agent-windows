@@ -28,6 +28,11 @@ public sealed class AgentSession : IFrameSink, IDisposable
     private readonly Guid _tenant;
     private readonly Action<string> _log;
     private readonly CaptureService _capture;
+    private readonly IIndicatorSurface _indicator;
+
+    // How long a change of displays settles before they are read again, and whether a refresh is waiting (W35-S23-AC5).
+    private static readonly TimeSpan _displaysSettle = TimeSpan.FromSeconds(1);
+    private int _displaysPending;
     private readonly MembershipEffects _effects;
     private readonly ChatController? _chat;
     private readonly EvasionScanner? _scanner;
@@ -114,6 +119,8 @@ public sealed class AgentSession : IFrameSink, IDisposable
         _capture = capture(this);
         _chat = chat;
         _effects = new MembershipEffects(indicator, _capture, admission => Content(theme, admission), chat is null ? null : chat.Clear, policy);
+        _indicator = indicator;
+        indicator.DisplaysChanged += IndicatorDisplaysChanged;
         _video = liveVideo is null ? null : new Video.LiveVideoController(liveVideo(this), time ?? TimeProvider.System, LiveVideoFailed, (membership, on) => _effects.ShowLiveVideo(membership, on));
         if (policy is not null)
         {
@@ -139,6 +146,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
         connection.NewConnection += _capture.SayTopology;
         connection.ConnectionLost += ExamConnectionLost;
         connection.ActiveMembership = () => _effects.Held is { IsActive: true } held ? held.Id : null;
+        connection.ActiveExamSession = () => HeldExam;
         if (exam is not null)
         {
             exam.CameraStoppedItself += CameraStoppedItself;
@@ -161,6 +169,12 @@ public sealed class AgentSession : IFrameSink, IDisposable
     /// </summary>
     public HeldMembership? Held => _effects.Held is { IsActive: true } held && !(_releasing is Guid releasing && releasing == held.Id) ? held : null;
 
+    /// <summary>
+    /// The exam this computer holds, or none (W35-S23-AC4): the one started and not yet ended, whose camera carries on across a lost link,
+    /// as the macOS agent's exam controller holds it; none once its end is applied or a release has stopped it.
+    /// </summary>
+    public Guid? HeldExam => _exam?.Active;
+
     /// <summary>The capture service, which the beat asks whether capture is interrupted.</summary>
     public CaptureService Capture => _capture;
 
@@ -181,6 +195,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
     {
         _disposed = true;
         _appTimer?.Dispose();
+        _indicator.DisplaysChanged -= IndicatorDisplaysChanged;
         _connection.Received -= Handle;
         _connection.NewConnection -= _capture.SayTopology;
         _connection.ConnectionLost -= ExamConnectionLost;
@@ -822,6 +837,40 @@ public sealed class AgentSession : IFrameSink, IDisposable
     }
 
     private void Queue(Func<Task> work) => _ = _examWork.Writer.TryWrite(work);
+
+    // Windows said the displays changed, as the indicator on the screen heard it (W35-S23-AC5): the capture service reads them again and
+    // sends the topology again, which it does only while capturing, off the interface thread that heard it, as the macOS agent's
+    // display-change observer has it (W28-S2-AC4). What reading them throws is said, never thrown into the interface thread.
+    private void IndicatorDisplaysChanged()
+    {
+        // One refresh waiting at most, a second after the first message, however many come meanwhile: Windows says a change once or a few
+        // times, and a flood of the message, which any program running as the student can send the window, costs the family's link no more
+        // than one topology a second (the security review of W35's fifty-second milestone, L2).
+        if (_disposed || Interlocked.Exchange(ref _displaysPending, 1) == 1)
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(_displaysSettle, _time).ConfigureAwait(false);
+
+                // Cleared before the displays are read, so a change said while they are read waits for a refresh of its own.
+                _ = Interlocked.Exchange(ref _displaysPending, 0);
+                if (!_disposed)
+                {
+                    _capture.DisplaysChanged();
+                }
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                _ = Interlocked.Exchange(ref _displaysPending, 0);
+                _log($"the displays changed and could not be read again ({error.GetType().Name})");
+            }
+        });
+    }
 
     // A lost connection: the microphone stops at once, whatever else exam work is doing; the camera and the exam carry on.
     private void ExamConnectionLost()

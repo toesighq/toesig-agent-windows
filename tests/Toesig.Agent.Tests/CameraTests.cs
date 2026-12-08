@@ -48,6 +48,9 @@ internal static class CameraTests
             string again = Path.Combine(folder, "again");
             _ = Directory.CreateDirectory(again);
             ToldAgain(h, again);
+            string held = Path.Combine(folder, "held");
+            _ = Directory.CreateDirectory(held);
+            HeldInTheHello(h, held);
         }
         finally
         {
@@ -546,6 +549,73 @@ internal static class CameraTests
         h.Expect(first is not null && LiveVideoTests.Field(first, "reason") == "notice_removed", "the notice taken away: the stop is told, and the relay ends that connection");
         string? again = LiveVideoTests.Until(relay, "cameraStopped");
         h.Expect(again is not null && relay.Connections >= 2 && LiveVideoTests.Field(again, "examSessionId") == examSession.ToString("D") && LiveVideoTests.Field(again, "reason") == "notice_removed" && !camera.IsOn, "the next connection tells it again: the same exam and reason, with the camera still off");
+
+        stop.Cancel();
+        h.Expect(running.Wait(TimeSpan.FromSeconds(10)) && ui.Faults == 0, "and the link ends when the agent stops, nothing on the interface thread having failed");
+    }
+
+    // @ac(W35-S23-AC4) The hello names the exam the agent holds, and none once its end is applied or a release has stopped it.
+    private static void HeldInTheHello(Harness h, string folder)
+    {
+        h.Section("the hello names the exam the agent holds, as the Mac's does, and none once its end is applied or a release has stopped it: a reconnect in the middle of an exam is not sent the whole exam again, and an exam the server no longer has can be stood down (W35-S23-AC4, W21-S2-AC4, W9-S3-AC2, development build)");
+
+        using var authority = new TestAuthority();
+        LaunchConfiguration where = LaunchConfiguration.Create("https://" + TestAuthority.Host, "wss://" + TestAuthority.Host + "/ws", Guid.NewGuid().ToString("D"), [TestAuthority.PinOf(authority.Server)], authority.WriteRoot(folder)).Configuration
+            ?? throw new InvalidOperationException("the test's configuration is refused");
+        var store = new CredentialStore(Path.Combine(folder, "credential"));
+        store.Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
+        string admit = LiveVideoTests.Admit(_member).Replace("SUPERVISED_STUDY", "ASSESSMENT", StringComparison.Ordinal);
+
+        // The relay ends the connection once the exam's start is acknowledged, once its end is and once the second exam's start is, as
+        // a dropped link would have ended each.
+        int closes = 0;
+        using var relay = new TestRelay(
+            authority,
+            TestRelay.Greeting("10", "300"),
+            answer: text => LiveVideoTests.Field(text, "type") == "hello" ? admit : null,
+            closeAfter: text => LiveVideoTests.Field(text, "type") is "examStartAck" or "examEndAck" && Interlocked.Increment(ref closes) <= 3);
+        var connection = new RelayConnection(where, store, "0.1.0", null, relay.Connect, null) { ScreenPermission = () => "granted" };
+        using var ui = new InterfaceThread();
+        var source = new StandInCamera { Next = Jpeg(1000) };
+        AgentSession? session = null;
+        var ridge = new ThemeTokens("Ridge High", "#1a4d8f", "#ffffff", false, 1, null, null);
+        (ExamController exam, WindowsExamNotice made, ExamCamera? madeCamera) = WindowsExamMode.Make(
+            ui,
+            () => ridge,
+            () => (PrivacyState.Allowed, PrivacyState.Allowed),
+            WindowsExamMode.SessionCamera(source, () => session, connection, TimeProvider.System, _ => { }),
+            new Granting());
+        using WindowsExamNotice notice = made;
+        using ExamCamera camera = madeCamera ?? throw new InvalidOperationException("no camera was made");
+        DisplayInfo[] displays = [new(0, "display", 1920, 1080, true)];
+        using var built = new AgentSession(connection, where.Tenant, new LiveVideoTests.LineIndicator(), sink => new CaptureService(new LiveVideoTests.NoSource(), () => displays, sink, where.Tenant, () => connection.Device ?? Guid.Empty, TimeProvider.System, TimeSpan.FromHours(1)), _ => { }, exam: exam);
+        session = built;
+        using var stop = new CancellationTokenSource();
+        Task running = new RelayLink(connection, null, new Backoff(random: () => 0.0)).RunAsync(stop.Token);
+        string? hello = LiveVideoTests.Until(relay, "hello");
+        h.Expect(hello is not null && LiveVideoTests.Field(hello, "activeExamSessionId") is null, "before any exam, the hello names none");
+        h.Expect(LiveVideoTests.Until(relay, "admitAck") is not null, "admitted to an assessment room");
+
+        Guid examSession = Guid.NewGuid();
+        relay.Send(Begin(examSession));
+        h.Expect(LiveVideoTests.Until(relay, "examStartAck") is not null && Eventually.Reaches(() => camera.IsOn ? 1 : 0, 1, TimeSpan.FromSeconds(5)), "the camera open for the exam, and the relay ends that connection");
+        string? again = LiveVideoTests.Until(relay, "hello");
+        h.Expect(again is not null && LiveVideoTests.Field(again, "activeExamSessionId") == examSession.ToString("D") && camera.IsOn, "the next connection's hello names the exam, whose camera carried on across the lost link");
+        h.Expect(again is not null && AgentHello.Problem(Encoding.UTF8.GetBytes(again)) is null, "in a hello that meets the schema copy");
+
+        relay.Send($$"""{"type":"examEnd","examSessionId":"{{examSession:D}}","membershipId":"{{_member:D}}","endedAt":"2026-12-04T05:30:00.000Z","reason":"ENDED_BY_PROCTOR","effects":["MIC_STOP","CAMERA_STOP","CAMERA_INDICATOR_CLEAR"]}""");
+        h.Expect(LiveVideoTests.Until(relay, "examEndAck") is not null && !camera.IsOn, "the exam's end applied, the camera off, and the relay ends that connection");
+        string? ended = LiveVideoTests.Until(relay, "hello");
+        h.Expect(ended is not null && LiveVideoTests.Field(ended, "activeExamSessionId") is null && LiveVideoTests.Field(ended, "activeMembershipId") == _member.ToString("D"), "the next hello names no exam, and still the membership");
+
+        Guid secondExam = Guid.NewGuid();
+        relay.Send(Begin(secondExam));
+        h.Expect(LiveVideoTests.Until(relay, "examStartAck") is not null && Eventually.Reaches(() => camera.IsOn ? 1 : 0, 1, TimeSpan.FromSeconds(5)), "another exam's camera open, and the relay ends that connection");
+        string? second = LiveVideoTests.Until(relay, "hello");
+        h.Expect(second is not null && LiveVideoTests.Field(second, "activeExamSessionId") == secondExam.ToString("D"), "the next hello names the new exam");
+        relay.Send($$"""{"type":"release","membershipId":"{{_member:D}}","releasedAt":"2026-12-04T05:40:00.000Z","reason":"proctor","effects":["CAPTURE_STOP","INDICATOR_CLEAR"]}""");
+        h.Expect(LiveVideoTests.Until(relay, "releaseAck") is not null && !camera.IsOn, "a release stops it");
+        h.Expect(Eventually.Reaches(() => built.HeldExam is null ? 1 : 0, 1, TimeSpan.FromSeconds(5)), "and the exam the hello would name is none: a release that stopped the camera ends the exam's claim as well");
 
         stop.Cancel();
         h.Expect(running.Wait(TimeSpan.FromSeconds(10)) && ui.Faults == 0, "and the link ends when the agent stops, nothing on the interface thread having failed");

@@ -8,7 +8,8 @@ using System.Security.Cryptography;
 namespace Toesig.Agent.Surfaces;
 
 /// <summary>
-/// The website's two typefaces, for the setup window and the chat panel and nothing else (ADR-0086): the Mac's own files, embedded in this
+/// The website's two typefaces, for the setup window, the chat panel, the exam's question and the notice of a withdrawn consent and nothing
+/// else (ADR-0086 and its amendment of 2026-12-08; TypefacesTests holds the list): the Mac's own files, embedded in this
 /// library. Each is read once into memory; its length, its first four bytes and its SHA-256 are checked against what is compiled in here;
 /// and those very bytes are registered for this process, with GDI (which Windows' own text boxes draw with) and GDI+ (which Windows Forms
 /// draws everything else with). Nothing is read from a file, so nothing can change between the check and the use. It never throws: a face

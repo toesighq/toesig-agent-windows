@@ -173,6 +173,7 @@ internal static class StudentPanelTests
         (string Name, string Text, Size Size, bool Separator)[] named = icon.MenuItems();
         h.Expect(named.Any(i => i.Text.StartsWith("Maths && Science", StringComparison.Ordinal) && i.Name.StartsWith("Maths & Science", StringComparison.Ordinal)), "an ampersand in a name is drawn as one, never taken as a keyboard shortcut");
         h.Expect(named.All(i => i.Text.Split('\n').All(part => part.Length <= 57)), "and a name with no spaces is broken to the menu's width, never running off the screen");
+        h.Expect(named.Where(i => !i.Separator).All(i => Squeezed(i.Text.Replace("&&", "&", StringComparison.Ordinal)) == Squeezed(i.Name)), "and nothing of any line is lost to the wrapping: the lines drawn, joined, are the whole sentence Narrator reads (W26-S3-AC2 on Windows)");
         admitted = admitted with { RoomName = "Grade 9 Mathematics" };
 
         unread = 3;
@@ -222,6 +223,9 @@ internal static class StudentPanelTests
 
     private static IEnumerable<string> Constants(Type type) =>
         type.GetFields(BindingFlags.Public | BindingFlags.Static).Where(f => f.IsLiteral && f.FieldType == typeof(string)).Select(f => (string)f.GetRawConstantValue()!);
+
+    // A line with its spaces and line breaks taken out, so a sentence wrapped across lines compares with the same sentence whole.
+    private static string Squeezed(string text) => string.Concat(text.Where(c => c is not ' ' and not '\n' and not '\r'));
 
     private static string WindowsIndicatorDescription() =>
         (string)typeof(WindowsIndicator).Assembly.GetType("Toesig.Agent.Surfaces.WindowsIndicator+IndicatorForm")!.GetField("Description", BindingFlags.NonPublic | BindingFlags.Static)!.GetRawConstantValue()!;
