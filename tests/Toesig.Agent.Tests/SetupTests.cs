@@ -893,8 +893,10 @@ internal static class SetupTests
         try
         {
             h.Expect(Eventually.Reaches(() => ui.Run(() => told.Ready) ? 1 : 0, 1) && !ui.Run(() => told.ActionEnabled), "with no screen reader running the accept starts closed");
-            // Whatever the window posted to itself as it settled has run before the screen reader starts, as it would have long before a person
-            // could start one.
+            // The step's own announcement made before the screen reader starts, as it would be long before a person could start one: on a slow
+            // computer it came after the window said it was ready, and was then the last thing said (CI run 48017943014, its first attempt).
+            h.Expect(Eventually.Reaches(() => ui.Run(() => told.Announced.Any(said => said.StartsWith(SetupCopy.SpokenEyebrow(SetupStep.Disclosure), StringComparison.Ordinal))) ? 1 : 0, 1), "and the notice's step has been announced as the window settled");
+            // Whatever else the window posted to itself as it settled has run before the screen reader starts.
             ui.Run(() => { });
             reader = true;
             ui.Run(() => WindowMessages.Send(told.Handle, 0x001A, 0, 0, 2000));
