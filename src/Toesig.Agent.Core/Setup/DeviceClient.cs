@@ -8,6 +8,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Toesig.Agent.Core.Configuration;
 using Toesig.Agent.Core.Enrolment;
+using Toesig.Agent.Core.Transport;
 
 namespace Toesig.Agent.Core.Setup;
 
@@ -32,7 +33,7 @@ public enum DeviceAnswer
     /// <summary>Consent for this student was withdrawn (409 consent_withdrawn): only a new enrolment code from the school can start again.</summary>
     Withdrawn,
 
-    /// <summary>The server's certificate was not the pinned one.</summary>
+    /// <summary>The server's certificate did not validate, or an authority's key matched and it could not be shown not revoked.</summary>
     CertificateRefused,
 
     /// <summary>The server could not be reached, or did not answer in time.</summary>
@@ -40,6 +41,15 @@ public enum DeviceAnswer
 
     /// <summary>Any other answer, or one not as the protocol says.</summary>
     Failed,
+
+    /// <summary>The server's certificate validated and was not the school's server this copy was set up for (W35-S22-AC11).</summary>
+    ServerNotRecognised,
+
+    /// <summary>The connection could not be made secure for a reason below the agent's own check, which refused nothing (W35-S22-AC11).</summary>
+    ConnectionNotSetUp,
+
+    /// <summary>The server was reached and did not answer within the call's wait (W35-S22-AC10).</summary>
+    TimedOut,
 }
 
 /// <summary>The disclosure the server shows now: its version, its text, and whether this student's family has accepted one that stands.</summary>
@@ -52,10 +62,13 @@ public sealed record Disclosure(int Version, string Text, bool Accepted);
 /// the network or the server does. Nothing here is kept: the server's word and the credential say where setup is.
 /// </summary>
 [SupportedOSPlatform("windows")]
-public sealed class DeviceClient(LaunchConfiguration where, CredentialStore store, HttpMessageInvoker http, Action<string>? log = null)
+public sealed class DeviceClient(LaunchConfiguration where, CredentialStore store, HttpMessageInvoker http, Action<string>? log = null, HandshakeVerdicts? verdicts = null)
 {
     /// <summary>How long one call may take.</summary>
     public static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(20);
+
+    /// <summary>How long one call of this client's may take: <see cref="RequestTimeout"/>, shorter in the tests.</summary>
+    public TimeSpan Wait { get; init; } = RequestTimeout;
 
     // The most of an answer that is read: a disclosure is text a parent reads, never megabytes.
     private const int LargestAnswer = 256 * 1024;
@@ -155,10 +168,10 @@ public sealed class DeviceClient(LaunchConfiguration where, CredentialStore stor
             return (DeviceAnswer.NoCredential, null);
         }
 
+        using var within = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        within.CancelAfter(Wait);
         try
         {
-            using var within = CancellationTokenSource.CreateLinkedTokenSource(cancel);
-            within.CancelAfter(RequestTimeout);
             using var request = new HttpRequestMessage(method, new Uri(where.Server, path));
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Base64Url.EncodeToString(secret));
             if (json is not null)
@@ -167,6 +180,7 @@ public sealed class DeviceClient(LaunchConfiguration where, CredentialStore stor
                 request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             }
 
+            verdicts?.Forget();
             using HttpResponseMessage response = await http.SendAsync(request, within.Token).ConfigureAwait(false);
             byte[]? body = await Read(response, within.Token).ConfigureAwait(false);
             return (response.StatusCode, body) switch
@@ -184,10 +198,23 @@ public sealed class DeviceClient(LaunchConfiguration where, CredentialStore stor
                 _ => (DeviceAnswer.Failed, null),
             };
         }
-        catch (HttpRequestException error) when (error.HttpRequestError == HttpRequestError.SecureConnectionError && error.InnerException is AuthenticationException)
+        catch (HttpRequestException error) when (error.HttpRequestError == HttpRequestError.SecureConnectionError && (verdicts is not null || error.InnerException is AuthenticationException))
         {
-            log?.Invoke("setup's call was refused because the school's server could not be trusted");
-            return (DeviceAnswer.CertificateRefused, null);
+            // Which of three it was decides where the parent is sent (W35-S22-AC11, as the Mac's W18-S7-AC2).
+            HandshakeFailure failure = HandshakeVerdicts.Of(error, verdicts);
+            log?.Invoke($"setup's call was refused because the connection to the school's server could not be made secure ({failure})");
+            return (failure switch
+            {
+                HandshakeFailure.ServerNotRecognised => DeviceAnswer.ServerNotRecognised,
+                HandshakeFailure.ConnectionNotSetUp => DeviceAnswer.ConnectionNotSetUp,
+                _ => DeviceAnswer.CertificateRefused,
+            }, null);
+        }
+        catch (OperationCanceledException) when (!cancel.IsCancellationRequested && within.IsCancellationRequested)
+        {
+            // The call's own wait ran out: a server that did not answer in time, never one that could not be reached (W35-S22-AC10).
+            log?.Invoke("setup's call to the school's server was not answered in time");
+            return (DeviceAnswer.TimedOut, null);
         }
         catch (Exception error) when ((error is HttpRequestException or OperationCanceledException or IOException) && !cancel.IsCancellationRequested)
         {

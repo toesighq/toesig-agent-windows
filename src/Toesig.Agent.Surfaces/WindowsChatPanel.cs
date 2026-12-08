@@ -88,6 +88,15 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
     /// <summary>What the transcript shows now, line by line, for the tests.</summary>
     internal string[] Transcript() => _ui.Run(() => _form?.Transcript() ?? []);
 
+    /// <summary>How far the transcript is scrolled, and how far it could be, for the tests (W35-S22-AC5).</summary>
+    internal (int Scrolled, int Most) ScrollPosition() => _ui.Run(() => _form?.ScrollPosition() ?? (0, 0));
+
+    /// <summary>Scrolls the transcript to its top, as a student reading back does, for the tests.</summary>
+    internal void ScrollToTop() => _ui.Run(() => _form?.ScrollToTop());
+
+    /// <summary>Scrolls the transcript to its end, as a student does, for the tests.</summary>
+    internal void ScrollToEnd() => _ui.Run(() => _form?.ScrollToEnd());
+
     /// <summary>The links the transcript offers, by their accessible names, for the tests.</summary>
     internal string[] LinkNames() => _ui.Run(() => _form?.LinkNames() ?? []);
 
@@ -401,6 +410,9 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
         private readonly Typefaces? _faces;
         private readonly int _percent;
         private readonly FlowLayoutPanel _transcript;
+
+        // How many entries the transcript was last drawn with, so a redraw can tell a new message from an acknowledgement.
+        private int _drawnCount;
         private readonly WrappedText _eyebrow;
         private readonly WrappedText _scope;
         private readonly WrappedText _notice;
@@ -553,6 +565,13 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
             // The away button's words are set before anything is measured, so the button is sized for the words it shows.
             _awayNow = away;
             _away.Text = away ? StudentChatCopy.BackButton : StudentChatCopy.AwayButton;
+
+            // Where the student had scrolled to, and whether that was the end, taken before the rows are made again (W18-S8-AC11,
+            // W35-S22-AC5): the transcript follows a new message only when the student was at its end or the message is their own, so a
+            // teacher's message never pulls a student who is reading back, and an acknowledgement, which adds no message, moves nothing.
+            int scrolled = -_transcript.AutoScrollPosition.Y;
+            bool atEnd = _drawnCount == 0 || scrolled >= _transcript.DisplayRectangle.Height - _transcript.ClientSize.Height - Px(8);
+            bool ownNew = entries.Count > _drawnCount && entries[^1].Author == ChatAuthor.Student;
             _transcript.SuspendLayout();
             foreach (Control old in _transcript.Controls.Cast<Control>().ToArray())
             {
@@ -606,10 +625,16 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
 
             FitRows();
             _transcript.ResumeLayout();
-            if (_transcript.Controls.Count > 0)
+            if (_transcript.Controls.Count > 0 && (atEnd || ownNew))
             {
                 _transcript.ScrollControlIntoView(_transcript.Controls[^1]);
             }
+            else
+            {
+                _transcript.AutoScrollPosition = new Point(0, scrolled);
+            }
+
+            _drawnCount = entries.Count;
 
             // The notice's label says its own change once: its accessible object is made first, since Windows Forms raises the change only
             // for an object that exists.
@@ -639,6 +664,12 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
         }
 
         public void Withdraw() => Hide();
+
+        public (int Scrolled, int Most) ScrollPosition() => (-_transcript.AutoScrollPosition.Y, Math.Max(0, _transcript.DisplayRectangle.Height - _transcript.ClientSize.Height));
+
+        public void ScrollToTop() => _transcript.AutoScrollPosition = Point.Empty;
+
+        public void ScrollToEnd() => _transcript.AutoScrollPosition = new Point(0, Math.Max(0, _transcript.DisplayRectangle.Height - _transcript.ClientSize.Height));
 
         public string[] Transcript() =>
             [.. _transcript.Controls.Cast<Control>().SelectMany(c => c is ChatRow row ? new[] { row.Sender.Text, row.Body.Text } : [c.Text])];

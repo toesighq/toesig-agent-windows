@@ -42,7 +42,13 @@ public sealed class SetupWindow : Form
     private static readonly IndicatorSettings _plain = new(() => false, () => 100, () => false);
 
     private readonly SetupFlow _flow;
-    private readonly Action<bool> _preview;
+    private readonly Func<bool, bool> _preview;
+
+    // Whether the indicator's preview reached the screen on the indicator step, and a close asked for while the school was being asked
+    // something, made once it has answered (W35-S22-AC3, AC7).
+    private bool _previewShown;
+    private bool _closeWhenAnswered;
+    private bool _closingItself;
     private readonly Func<ThemeTokens?> _cached;
     private readonly Typefaces? _typefaces;
     private readonly int _percent;
@@ -97,6 +103,18 @@ public sealed class SetupWindow : Form
     /// <param name="cached">The school's branding as the indicator's cache holds it, read once the code is redeemed.</param>
     /// <param name="log">Hears why one of the website's typefaces could not be loaded, if one could not.</param>
     public SetupWindow(SetupFlow flow, Action<bool> preview, Func<ThemeTokens?> cached, Action<string> log)
+        : this(flow, AsPreview(preview), Typefaces.ForProcess(log), cached, IndicatorSettings.Windows)
+    {
+    }
+
+    /// <param name="flow">Setup's flow, not yet resumed.</param>
+    /// <param name="preview">
+    /// Shows (true) or takes down (false) the indicator's preview, on this window's thread, and says whether it is on the screen once shown:
+    /// a parent is never asked to say they have seen a notice that did not appear (W18-S8-AC13, W35-S22-AC3).
+    /// </param>
+    /// <param name="cached">The school's branding as the indicator's cache holds it.</param>
+    /// <param name="log">Hears why one of the website's typefaces could not be loaded.</param>
+    public SetupWindow(SetupFlow flow, Func<bool, bool> preview, Func<ThemeTokens?> cached, Action<string> log)
         : this(flow, preview, Typefaces.ForProcess(log), cached, IndicatorSettings.Windows)
     {
     }
@@ -106,8 +124,25 @@ public sealed class SetupWindow : Form
     /// <paramref name="now"/> gives in milliseconds.
     /// </summary>
     internal SetupWindow(SetupFlow flow, Action<bool> preview, Func<long> now)
-        : this(flow, preview, null, () => null, _plain, now)
+        : this(flow, AsPreview(preview), null, () => null, _plain, now)
     {
+    }
+
+    /// <summary>The window with a preview that says nothing back, taken as shown, for the tests of its other steps.</summary>
+    internal SetupWindow(SetupFlow flow, Action<bool> preview, Typefaces? typefaces, Func<ThemeTokens?> cached, IndicatorSettings settings, Func<long>? now = null, Func<Rectangle>? workingArea = null)
+        : this(flow, AsPreview(preview), typefaces, cached, settings, now, workingArea)
+    {
+    }
+
+    // A preview that says nothing back is taken as on the screen, as every test of the other steps expects.
+    private static Func<bool, bool> AsPreview(Action<bool> preview)
+    {
+        ArgumentNullException.ThrowIfNull(preview);
+        return show =>
+        {
+            preview(show);
+            return true;
+        };
     }
 
     /// <param name="flow">Setup's flow, not yet resumed.</param>
@@ -117,7 +152,7 @@ public sealed class SetupWindow : Form
     /// <param name="settings">Windows' high contrast, text size and screen reader, as the indicator reads them.</param>
     /// <param name="now">The clock, in milliseconds: Windows' own unless the tests give one.</param>
     /// <param name="workingArea">The working area of the display the window is on: the display's own unless the tests give one.</param>
-    internal SetupWindow(SetupFlow flow, Action<bool> preview, Typefaces? typefaces, Func<ThemeTokens?> cached, IndicatorSettings settings, Func<long>? now = null, Func<Rectangle>? workingArea = null)
+    internal SetupWindow(SetupFlow flow, Func<bool, bool> preview, Typefaces? typefaces, Func<ThemeTokens?> cached, IndicatorSettings settings, Func<long>? now = null, Func<Rectangle>? workingArea = null)
     {
         _flow = flow ?? throw new ArgumentNullException(nameof(flow));
         _preview = preview ?? throw new ArgumentNullException(nameof(preview));
@@ -391,6 +426,11 @@ public sealed class SetupWindow : Form
         _busy = true;
         string? said = await Guarded(_flow.ResumeAsync).ConfigureAwait(true);
         _busy = false;
+        if (CloseIfAsked())
+        {
+            return;
+        }
+
         await AfterAsync(said).ConfigureAwait(true);
         Ready = true;
     }
@@ -410,6 +450,23 @@ public sealed class SetupWindow : Form
             return;
         }
 
+        // "I have seen it" is true only of a notice that reached the screen: with none there, the press tries the preview again and finishes
+        // nothing, as on the Mac (W18-S8-AC13, W35-S22-AC3).
+        if (_flow.Step == SetupStep.Indicator && !_previewShown)
+        {
+            _previewShown = _preview(true);
+            if (_previewShown)
+            {
+                Say("", NoticeKind.Note);
+            }
+            else
+            {
+                Say(SetupCopy.IndicatorPreviewFailed, NoticeKind.Error);
+            }
+
+            return;
+        }
+
         _busy = true;
         _action.Enabled = false;
         string? problem = await Guarded(_flow.Step switch
@@ -419,10 +476,53 @@ public sealed class SetupWindow : Form
             SetupStep.Disclosure => HasNotice ? () => _flow.AcceptAsync(_name.Box.Text, _relationship.Box.Text, _readToEnd) : _flow.LoadDisclosureAsync,
             SetupStep.Browsers => () => Done(_flow.BrowsersDone),
             SetupStep.Indicator => () => _flow.ConfirmIndicatorAsync(seen: true),
-            _ => () => Done(Close),
+            _ => () => Done(CloseItself),
         }).ConfigureAwait(true);
         _busy = false;
+        if (CloseIfAsked())
+        {
+            return;
+        }
+
         await AfterAsync(problem).ConfigureAwait(true);
+    }
+
+    // A close the parent asked for while the school was being asked something is made now that it has answered, whatever it said: what it
+    // answered is already kept (the credential, the agreement), so nothing is lost by closing. True when the window closed.
+    // The window closing itself at setup's end, which Windows reports as a user's close: never held as a parent's close is, and never said as
+    // one waiting for the school (the senior review of W35's fifty-first milestone, L4).
+    private void CloseItself()
+    {
+        _closingItself = true;
+        Close();
+    }
+
+    private bool CloseIfAsked()
+    {
+        if (!_closeWhenAnswered || IsDisposed)
+        {
+            return false;
+        }
+
+        _closeWhenAnswered = false;
+        Close();
+        return true;
+    }
+
+    // Closed by the parent while the school is being asked something (a code redeemed, the agreement recorded): held until it has answered,
+    // so a code is never spent with nothing saved (W18-S8-AC10, W35-S22-AC7), and said; a close for any other reason, as Windows' own at the
+    // end of the session, is never held.
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        ArgumentNullException.ThrowIfNull(e);
+        if (_busy && !_closingItself && e.CloseReason == CloseReason.UserClosing)
+        {
+            e.Cancel = true;
+            _closeWhenAnswered = true;
+            Say(SetupCopy.ClosingOnceAnswered, NoticeKind.Note);
+        }
+
+        base.OnFormClosing(e);
     }
 
     // Made on a display at another scale from the one the computer started at: laid out again at this one's before it is seen, once Windows
@@ -623,7 +723,8 @@ public sealed class SetupWindow : Form
         _problem.Say("", NoticeKind.Note, ColumnWidth);
         _action.Enabled = true;
         _action.AccessibleDescription = null;
-        _preview(step == SetupStep.Indicator);
+        bool previewed = _preview(step == SetupStep.Indicator);
+        _previewShown = step == SetupStep.Indicator && previewed;
         if (changed)
         {
             _refusal.Say("");
@@ -679,6 +780,12 @@ public sealed class SetupWindow : Form
                 if (changed)
                 {
                     _indicatorFrom = _now();
+                }
+
+                // A notice that could not be drawn is said, so the parent is not asked about a notice that is not there.
+                if (!_previewShown)
+                {
+                    _problem.Say(SetupCopy.IndicatorPreviewFailed, NoticeKind.Error, ColumnWidth);
                 }
 
                 break;

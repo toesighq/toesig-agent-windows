@@ -33,6 +33,16 @@ public sealed record CaptureConfiguration(
     /// <summary>The fastest a display that is not focused may be captured (ADR-0016): one frame every two seconds.</summary>
     public const int UnfocusedCeilingFloorMs = 2000;
 
+    /// <summary>
+    /// The configuration in one line for the agent's log (W22-S7-AC1, W26-S1-AC7, W35-S22-AC9), as the Mac's describeCaptureConfig writes it:
+    /// its membership, scope, ceiling and keyframe floor, and each display's mode and width.
+    /// </summary>
+    public string Describe() =>
+        $"membership {Membership:D}, scope {Scope}, at most one frame every {CeilingMs} ms, a keyframe at least every {KeyframeMs} ms, displays " +
+        (Modes.Count == 0
+            ? "none named"
+            : string.Join(", ", Modes.OrderBy(mode => mode.Key).Select(mode => $"{mode.Key} {mode.Value}{(MaximumWidths.TryGetValue(mode.Key, out int width) ? $" at {width} pixels" : "")}")));
+
     private const int MinimumCeilingMs = 1000;
     private const int MaximumKeyframeMs = 30000;
     private const int MaximumWidthPx = 15360;

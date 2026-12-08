@@ -225,7 +225,167 @@ internal static class AgentSessionTests
             stop.Cancel();
             _ = running.Wait(TimeSpan.FromSeconds(10));
         }
+
+        // @ac(W35-S22-AC1) And then the withdrawal itself, which the relay sends once the release is confirmed: acted on, once, with the
+        // server's headline and body for the household, and never its steps for a Mac (W12-S7-AC3). Until W35-S22 it was accepted and dropped.
+        using (var relay = new TestRelay(authority, TestRelay.Greeting("10", "300"), answer: text => Kind(text) switch
+        {
+            "hello" => Admit(),
+            "admitAck" => Release("WITHDRAWN"),
+            "releaseAck" => Withdraw(),
+            _ => null,
+        }))
+        {
+            var connection = new RelayConnection(where, store, "0.1.0", null, relay.Connect, null) { ScreenPermission = () => "granted" };
+            var indicator = new RecordingIndicator();
+            var source = new QuietSource();
+            using var session = new AgentSession(connection, where.Tenant, indicator, sink => new CaptureService(source, () => displays, sink, where.Tenant, () => connection.Device ?? Guid.Empty, TimeProvider.System, TimeSpan.FromHours(1)), _ => { });
+            var told = new List<(string Headline, IReadOnlyList<string> Body)>();
+            session.Withdrawn += (headline, body) =>
+            {
+                lock (told)
+                {
+                    told.Add((headline, body));
+                }
+            };
+            using var stop = new CancellationTokenSource();
+            Task<RelayResult> running = connection.RunAsync(stop.Token);
+            string? released = Until(relay, "releaseAck");
+            bool heard = SpinWait.SpinUntil(() => { lock (told) { return told.Count > 0; } }, TimeSpan.FromSeconds(10));
+            Thread.Sleep(300);
+            (string Headline, IReadOnlyList<string> Body)[] said;
+            lock (told)
+            {
+                said = [.. told];
+            }
+
+            h.Expect(released is not null && heard && said.Length == 1, "W35-S22-AC1: once the withdrawal's release is confirmed, the withdrawal that follows is acted on, and once");
+            h.Expect(said.Length == 1 && said[0].Headline == "Supervision has stopped on this computer" && said[0].Body.Count == 1 && said[0].Body[0].StartsWith("Example School has recorded that consent", StringComparison.Ordinal), "the household is to read the server's headline and body, as the server wrote them");
+            h.Expect(said.Length == 1 && !said[0].Body.Any(line => line.Contains("Finder", StringComparison.Ordinal) || line.Contains("Bin", StringComparison.Ordinal)), "and never the server's steps for removing Toesig from a Mac");
+            h.Expect(indicator.Shown is null && !session.Capture.IsCapturing, "nothing is shown or captured");
+            stop.Cancel();
+            _ = running.Wait(TimeSpan.FromSeconds(10));
+        }
+
+        // A withdrawal that arrives while a membership is still held, which the relay never sends: the membership is let go on this computer
+        // first, every effect stopped, and nothing acknowledged, since no release was sent for it.
+        using (var relay = new TestRelay(authority, TestRelay.Greeting("10", "300"), answer: text => Kind(text) switch
+        {
+            "hello" => Admit(),
+            "admitAck" => Withdraw(),
+            _ => null,
+        }))
+        {
+            var connection = new RelayConnection(where, store, "0.1.0", null, relay.Connect, null) { ScreenPermission = () => "granted" };
+            var indicator = new RecordingIndicator();
+            var source = new QuietSource();
+            using var session = new AgentSession(connection, where.Tenant, indicator, sink => new CaptureService(source, () => displays, sink, where.Tenant, () => connection.Device ?? Guid.Empty, TimeProvider.System, TimeSpan.FromHours(1)), _ => { });
+            int heard = 0;
+            session.Withdrawn += (_, _) => Interlocked.Increment(ref heard);
+            using var stop = new CancellationTokenSource();
+            Task<RelayResult> running = connection.RunAsync(stop.Token);
+            string? admitted = Until(relay, "admitAck");
+            bool told = SpinWait.SpinUntil(() => Volatile.Read(ref heard) > 0, TimeSpan.FromSeconds(10));
+            h.Expect(admitted is not null && told, "a withdrawal while a membership is still held is acted on");
+            h.Expect(SpinWait.SpinUntil(() => indicator.Shown is null && !session.Capture.IsCapturing, TimeSpan.FromSeconds(5)), "and the membership is let go on this computer first: the indicator gone and capture stopped");
+            var after = new List<string>();
+            while (relay.Next(TimeSpan.FromMilliseconds(500)) is { } text)
+            {
+                after.Add(text);
+            }
+
+            h.Expect(!after.Exists(text => Kind(text) == "releaseAck"), "and no release is acknowledged, since none was sent");
+            stop.Cancel();
+            _ = running.Wait(TimeSpan.FromSeconds(10));
+        }
+
+        // @ac(W35-S22-AC1) After the withdrawal nothing is acted on, an admission least of all, whatever arrives before the link is stopped:
+        // the agent holds itself to the withdrawal, never only the server's ordering (the security review of W35's fifty-first milestone).
+        using (var relay = new TestRelay(authority, TestRelay.Greeting("10", "300"), answer: text => Kind(text) switch
+        {
+            "hello" => Withdraw(),
+            _ => null,
+        }))
+        {
+            var connection = new RelayConnection(where, store, "0.1.0", null, relay.Connect, null) { ScreenPermission = () => "granted" };
+            var indicator = new RecordingIndicator();
+            var source = new QuietSource();
+            var lines = new List<string>();
+            using var session = new AgentSession(connection, where.Tenant, indicator, sink => new CaptureService(source, () => displays, sink, where.Tenant, () => connection.Device ?? Guid.Empty, TimeProvider.System, TimeSpan.FromHours(1)), line =>
+            {
+                lock (lines)
+                {
+                    lines.Add(line);
+                }
+            });
+            int heard = 0;
+            session.Withdrawn += (_, _) => Interlocked.Increment(ref heard);
+            using var stop = new CancellationTokenSource();
+            Task<RelayResult> running = connection.RunAsync(stop.Token);
+            bool told = SpinWait.SpinUntil(() => Volatile.Read(ref heard) > 0, TimeSpan.FromSeconds(10));
+            relay.Send(Admit());
+            var after = new List<string>();
+            while (relay.Next(TimeSpan.FromMilliseconds(1500)) is { } text)
+            {
+                after.Add(text);
+            }
+
+            bool said;
+            lock (lines)
+            {
+                said = lines.Any(line => line.Contains("arrived after consent was withdrawn", StringComparison.Ordinal));
+            }
+
+            h.Expect(told && !after.Exists(text => Kind(text) == "admitAck") && indicator.Shown is null && !session.Capture.IsCapturing, "an admission sent after the withdrawal is not acted on: nothing acknowledged, shown or captured");
+            h.Expect(said, "and the agent says it ignored what came after the withdrawal");
+            stop.Cancel();
+            _ = running.Wait(TimeSpan.FromSeconds(10));
+        }
+
+        // @ac(W35-S22-AC9) Each capture configuration the agent applies is written to its log, as the Mac's is (W22-S7-AC1, W26-S1-AC7): the
+        // membership, the scope, the ceiling, the floor and each display's mode and width.
+        string focus = $$"""{"type":"captureConfig","membershipId":"{{_membership:D}}","captureScope":"FULL_DESKTOP","ceilingMs":1000,"keyframeMs":30000,"displays":[{"displayIndex":0,"mode":"focused","maxWidthPx":1600}]}""";
+        using (var relay = new TestRelay(authority, TestRelay.Greeting("10", "300"), answer: text => Kind(text) switch
+        {
+            "hello" => Admit(),
+            "admitAck" => focus,
+            _ => null,
+        }))
+        {
+            var connection = new RelayConnection(where, store, "0.1.0", null, relay.Connect, null) { ScreenPermission = () => "granted" };
+            var indicator = new RecordingIndicator();
+            var source = new QuietSource();
+            var lines = new List<string>();
+            using var session = new AgentSession(connection, where.Tenant, indicator, sink => new CaptureService(source, () => displays, sink, where.Tenant, () => connection.Device ?? Guid.Empty, TimeProvider.System, TimeSpan.FromHours(1)), line =>
+            {
+                lock (lines)
+                {
+                    lines.Add(line);
+                }
+            });
+            using var stop = new CancellationTokenSource();
+            Task<RelayResult> running = connection.RunAsync(stop.Token);
+            string? admitted = Until(relay, "admitAck");
+            string? written = null;
+            bool logged = SpinWait.SpinUntil(() =>
+            {
+                lock (lines)
+                {
+                    written = lines.FirstOrDefault(line => line.StartsWith("a capture configuration was applied: ", StringComparison.Ordinal));
+                }
+
+                return written is not null;
+            }, TimeSpan.FromSeconds(10));
+            h.Expect(admitted is not null && logged && written!.Contains($"membership {_membership:D}", StringComparison.Ordinal) && written.Contains("scope FullDesktop", StringComparison.Ordinal), "W35-S22-AC9: a focus the relay sends is written to the agent's log as applied, naming the membership and the scope");
+            h.Expect(written is not null && written.Contains("at most one frame every 1000 ms", StringComparison.Ordinal) && written.Contains("a keyframe at least every 30000 ms", StringComparison.Ordinal) && written.Contains("0 Focused at 1600 pixels", StringComparison.Ordinal), "with its ceiling, its floor and the display's mode and width");
+            stop.Cancel();
+            _ = running.Wait(TimeSpan.FromSeconds(10));
+        }
     }
+
+    // The server's withdrawal as withdrawalNotice.ts writes it, its steps for a Mac included; the school's name made up.
+    private static string Withdraw() =>
+        """{"type":"withdraw","headline":"Supervision has stopped on this computer","body":"Example School has recorded that consent to supervise this computer was withdrawn. Toesig has stopped watching the screen and will not start again.  Anything already collected is kept for the school's normal retention period and then deleted automatically.","howToRemove":"You can now remove Toesig from this computer: 1. Open Finder and go to Applications. 2. Drag Toesig to the Bin. 3. Empty the Bin. Nothing else needs uninstalling, and nothing is left running."}""";
 
     private static string Admit() =>
         $$"""{"type":"admit","membershipId":"{{_membership:D}}","roomId":"room-1","roomName":"Grade 9 Mathematics","roomType":"SUPERVISED_STUDY","admittedAt":"2026-12-03T05:00:00.000Z","profile":{"captureScope":"FULL_DESKTOP","windowTitleDetail":"APP_AND_DOMAIN","recordingEligible":false},"effects":["INDICATOR_SHOW","CAPTURE_START"]}""";

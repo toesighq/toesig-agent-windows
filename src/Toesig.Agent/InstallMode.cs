@@ -77,18 +77,19 @@ internal static class InstallMode
 
     private static int Uninstall(AgentLog log, InstallPlaces places)
     {
-        if (!Ask("Remove Toesig from this computer? Your child's school will see that this computer is no longer supervised."))
+        // Until W35-S22 this question said the school "will see that this computer is no longer supervised", which nothing made true.
+        if (!Ask(UninstallCopy.Ask))
         {
             return Done;
         }
 
-        // Said before the data goes: the log lives in it, and writing to it afterwards would make it again.
+        // Said before the data goes: the log lives in it, and writing to it afterwards would make it again. The school is told before the
+        // credential it needs is removed with the data, and the removal never waits long on it.
         log.Write("removing Toesig for this Windows user");
+        UninstallNotice told = TellSchool(log);
         IReadOnlyList<string> left = Installation.RemoveAllButPrograms(places, () => StopToesig(places));
         // Said before the program folder's removal starts, so however long the parent leaves this open, the removal waits for it to close.
-        Tell(left.Count == 0
-            ? "Toesig has been removed from this computer."
-            : $"Toesig has been removed, except {string.Join(" and ", left)}. Restart the computer, then remove Toesig again from Settings.");
+        Tell(UninstallCopy.Done(left, told));
         try
         {
             Installation.RemoveProgramsAfterExit(places, TimeSpan.FromSeconds(2));
@@ -99,6 +100,20 @@ internal static class InstallMode
         }
 
         return left.Count == 0 ? Done : NotDone;
+    }
+
+    // The school told of the uninstall with this user's credential, over the pinned connection, before the credential goes (W35-S22-AC8).
+    private static UninstallNotice TellSchool(AgentLog log)
+    {
+        if (Toesig.Agent.Core.Configuration.LaunchConfigurationFile.Read(Toesig.Agent.Core.Configuration.LaunchConfigurationFile.DefaultPath).Configuration is not { } where)
+        {
+            log.Write("the school was not told of the uninstall: this computer has no usable launch configuration");
+            return UninstallNotice.NoSchool;
+        }
+
+        using var pinned = new System.Net.Http.HttpMessageInvoker(Toesig.Agent.Core.Transport.AgentConnections.Handler(where, log.Write));
+        var store = new Toesig.Agent.Core.Enrolment.CredentialStore(Toesig.Agent.Core.Enrolment.CredentialStore.DefaultPath, log.Write);
+        return SchoolNotice.TellAsync(where, store, pinned, log.Write).GetAwaiter().GetResult();
     }
 
     // This user's Toesig programs running from the program folder: the supervisor first, so it starts nothing again, then the agent and the

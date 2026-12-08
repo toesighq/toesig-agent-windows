@@ -25,31 +25,49 @@ public static class PinnedCertificateValidator
         X509Chain? chain,
         SslPolicyErrors errors,
         IReadOnlyCollection<string> pins,
+        X509Certificate2Collection? trustAnchors) => Judge(certificate, chain, errors, pins, trustAnchors) == CertificateRefusal.None;
+
+    /// <summary>
+    /// The same decision, saying why a certificate is refused: a chain that did not validate, or one that did with no pinned key on it
+    /// (W35-S22-AC11). Nothing is accepted here that <see cref="Validate"/> refuses, or refused that it accepts: the reason only chooses
+    /// which sentence a parent reads.
+    /// </summary>
+    public static CertificateRefusal Judge(
+        X509Certificate2? certificate,
+        X509Chain? chain,
+        SslPolicyErrors errors,
+        IReadOnlyCollection<string> pins,
         X509Certificate2Collection? trustAnchors)
     {
-        if (certificate is null || pins.Count == 0)
+        ArgumentNullException.ThrowIfNull(pins);
+        if (certificate is null)
         {
-            return false;
+            return CertificateRefusal.NotTrusted;
         }
 
         if (trustAnchors is null)
         {
-            return errors == SslPolicyErrors.None
+            bool validated = errors == SslPolicyErrors.None
                 && chain is not null
                 && chain.ChainElements.Count > 0
-                && SameCertificate(chain.ChainElements[0].Certificate, certificate)
-                && SpkiPin.ChainMatches(Certificates(chain), pins);
+                && SameCertificate(chain.ChainElements[0].Certificate, certificate);
+            if (!validated)
+            {
+                return CertificateRefusal.NotTrusted;
+            }
+
+            return pins.Count > 0 && SpkiPin.ChainMatches(Certificates(chain!), pins) ? CertificateRefusal.None : CertificateRefusal.NotPinned;
         }
 
         if (!BuildKind.IsDevelopment || trustAnchors.Count == 0)
         {
-            return false;
+            return CertificateRefusal.NotTrusted;
         }
 
         // Only the chain error is the anchor's to settle; a wrong name or no certificate at all is never excused.
         if ((errors & ~SslPolicyErrors.RemoteCertificateChainErrors) != SslPolicyErrors.None)
         {
-            return false;
+            return CertificateRefusal.NotTrusted;
         }
 
         using var anchored = new X509Chain();
@@ -66,7 +84,12 @@ public static class PinnedCertificateValidator
             anchored.ChainPolicy.ExtraStore.AddRange(Certificates(chain).ToArray());
         }
 
-        return anchored.Build(certificate) && SpkiPin.ChainMatches(Certificates(anchored), pins);
+        if (!anchored.Build(certificate))
+        {
+            return CertificateRefusal.NotTrusted;
+        }
+
+        return pins.Count > 0 && SpkiPin.ChainMatches(Certificates(anchored), pins) ? CertificateRefusal.None : CertificateRefusal.NotPinned;
     }
 
     private static bool SameCertificate(X509Certificate2 left, X509Certificate2 right) =>

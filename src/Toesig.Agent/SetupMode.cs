@@ -26,12 +26,15 @@ internal static class SetupMode
     private const int AlreadyOpen = 3;
 
     /// <summary>Runs setup, returning the process's exit code: nought once setup is done.</summary>
-    public static int Run(string[] args, AgentLog log, string version)
+    public static int Run(string[] args, AgentLog log, string version) => Run(args, log, version, LaunchNotice.Windows);
+
+    /// <summary>Runs setup, with what tells the parent a launch cannot go on given (a window, or the tests' record of one).</summary>
+    internal static int Run(string[] args, AgentLog log, string version, ILaunchNotice notice)
     {
         LockAttempt attempt = SessionLock.Take(SessionLocks.Setup);
         if (attempt.Lock is not { } mutex)
         {
-            log.Write("setup is already open in this session, so this one stops");
+            SetupStart.AlreadyOpen(notice, log.Write);
             return AlreadyOpen;
         }
 
@@ -39,7 +42,7 @@ internal static class SetupMode
         {
             try
             {
-                return Within(args, log, version);
+                return Within(args, log, version, notice);
             }
             finally
             {
@@ -48,32 +51,22 @@ internal static class SetupMode
         }
     }
 
-    private static int Within(string[] args, AgentLog log, string version)
+    private static int Within(string[] args, AgentLog log, string version, ILaunchNotice notice)
     {
-        string configuration = LaunchConfigurationFile.DefaultPath;
-        if (SetupArguments.Parse(args) is { } given)
+        // Every refusal of a launch is said in a window as well as the log (SetupStart, W35-S22-AC6); a check over this file holds it.
+        if (SetupStart.Configuration(args, LaunchConfigurationFile.DefaultPath, notice, log.Write) is not { } where)
         {
-            if (given.Configuration is not { } written)
-            {
-                log.Write($"setup was given a configuration it cannot use: {string.Join("; ", given.Problems)}");
-                return ConfigurationRefused;
-            }
-
-            LaunchConfigurationFile.Write(configuration, written);
-        }
-
-        if (LaunchConfigurationFile.Read(configuration).Configuration is not { } where)
-        {
-            log.Write("setup has no usable configuration: the installer gives it, so setup is opened again from the installer");
             return ConfigurationRefused;
         }
 
-        using var http = new HttpClient(AgentConnections.Handler(where, log.Write));
+        // The handler's check writes down why it refused a certificate, so setup can say which of three things went wrong (W35-S22-AC11).
+        var verdicts = new HandshakeVerdicts();
+        using var http = new HttpClient(AgentConnections.Handler(where, log.Write, verdicts));
 
         // One cache for the school's branding: setup's steps write it once the code is redeemed (and on a resume), and the window and the
         // indicator's preview read it, as the running agent's indicator will (ADR-0086 decision 6).
         var branding = new ThemeCache(ThemeCache.DefaultFolder, where.Tenant);
-        var steps = new WindowsSetupSteps(where, new CredentialStore(CredentialStore.DefaultPath, log.Write), http, version, AppContext.BaseDirectory, branding, log.Write);
+        var steps = new WindowsSetupSteps(where, new CredentialStore(CredentialStore.DefaultPath, log.Write), http, version, AppContext.BaseDirectory, branding, log.Write, verdicts);
         var flow = new SetupFlow(steps);
         using var ui = new InterfaceThread();
         using var indicator = new WindowsIndicator(ui);
@@ -82,24 +75,29 @@ internal static class SetupMode
         // The preview, on the window's own thread and in its order, in the school's branding as kept by then (the step comes after the code),
         // or Toesig's own saying the school's is unavailable, as the real bar would; whatever showing or taking it down meets is said and
         // never ends setup.
-        void Preview(bool show)
+        // Says whether the preview is on the screen once shown, so the window never asks the parent about a notice that did not appear; its
+        // first line says what it is, in the Mac's words, and nothing about whether anything is being watched (W35-S22-AC3).
+        bool Preview(bool show)
         {
             try
             {
                 if (show && !indicator.IsShowing)
                 {
-                    indicator.Show(IndicatorContent.ForSchool(branding.Read(), "Preview: nothing is being captured"));
+                    indicator.Show(IndicatorContent.ForSchool(branding.Read(), SetupCopy.IndicatorPreviewMarker));
                 }
                 else if (!show)
                 {
                     indicator.Clear();
                 }
+
+                return !show || indicator.IsShowing;
             }
-#pragma warning disable CA1031 // A preview that cannot be shown leaves setup running; the parent still sees the step's words.
+#pragma warning disable CA1031 // A preview that cannot be shown leaves setup running; the window says so in place of asking about it.
             catch (Exception error)
 #pragma warning restore CA1031
             {
                 log.Write($"the indicator's preview could not be {(show ? "shown" : "taken down")} ({error.GetType().Name})");
+                return !show;
             }
         }
 
@@ -113,5 +111,20 @@ internal static class SetupMode
         closed.Wait();
         log.Write(flow.Step == SetupStep.Done ? "setup finished: the agent starts at the next sign-in" : $"setup was closed at {flow.Step}; reopened, it resumes from the credential and the server");
         return Finished;
+    }
+}
+
+/// <summary>Setup's launch that cannot go on, said in a window of Windows' own, on a thread of its own as the install mode's dialogs are.</summary>
+[SupportedOSPlatform("windows")]
+internal sealed class LaunchNotice : ILaunchNotice
+{
+    public static LaunchNotice Windows { get; } = new();
+
+    public void Show(string title, string message)
+    {
+        var thread = new Thread(() => System.Windows.Forms.MessageBox.Show(message, title, System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Information));
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
     }
 }

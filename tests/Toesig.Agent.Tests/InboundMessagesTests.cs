@@ -39,6 +39,15 @@ internal static class InboundMessagesTests
         InboundMessages inbound = InboundMessages.ForThisAgent();
         h.Equal(inbound.ActedOnTypes.Count(), 20, "the agent acts on twenty message types from the relay, as the macOS agent's receive loop did on 2026-12-02");
 
+        // @ac(W35-S22-AC2) Every message the copy says the agent acts on has a case where it is acted on: the session's own switch, or the
+        // connection's for its greeting and the beat's acknowledgement. Read from the source, since a switch cannot be listed, so a type the
+        // inbound check accepts can never again be dropped unseen, as the withdrawal was until W35-S22 (W26-S1-AC5).
+        string session = File.ReadAllText(Path.Combine(root, "src", "Toesig.Agent.Core", "Membership", "AgentSession.cs"));
+        string link = File.ReadAllText(Path.Combine(root, "src", "Toesig.Agent.Core", "Connection", "RelayConnection.cs"));
+        string[] actedOn = [.. ProtocolMessages.Roles.Where(r => r.Value == MessageRole.Receives).Select(r => r.Key)];
+        string[] noCase = [.. actedOn.Where(name => !session.Contains($"case \"{name}\":", StringComparison.Ordinal) && !link.Contains($"Schema: \"{name}\"", StringComparison.Ordinal))];
+        h.Expect(actedOn.Length > 0 && noCase.Length == 0, noCase.Length == 0 ? $"each of the {actedOn.Length} messages the agent acts on has a case where it is acted on" : "accepted and acted on nowhere: " + string.Join(", ", noCase));
+
         var received = ProtocolMessages.Roles.Where(r => r.Value is MessageRole.Receives or MessageRole.ReceivesAndIgnores).Select(r => r.Key).ToHashSet(StringComparer.Ordinal);
         HashSet<string> receivedTypes = [.. received.SelectMany(name => schema.Messages[name].WireTypes())];
         string[] notTheAgents = [.. ProtocolMessages.Roles.Where(r => !received.Contains(r.Key)).SelectMany(r => schema.Messages[r.Key].WireTypes()).Distinct().Where(type => !receivedTypes.Contains(type))];

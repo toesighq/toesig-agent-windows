@@ -47,6 +47,7 @@ internal static class ChatTests
         Released(h);
         Replaced(h);
         Panel(h);
+        Scrolling(h);
         Look(h);
 #if TOESIG_DEVELOPMENT
         string folder = Path.Combine(Path.GetTempPath(), "toesig-chat-" + Guid.NewGuid().ToString("N"));
@@ -54,6 +55,7 @@ internal static class ChatTests
         try
         {
             OverTheWire(h, folder);
+            RoomWide(h, folder);
         }
         finally
         {
@@ -245,6 +247,48 @@ internal static class ChatTests
         EffectOutcome stuck = effects.ApplyRelease(effects.Admitted!.Membership, [MembershipEffects.IndicatorClear]);
         surface.FailHide = false;
         h.Expect(stuck.Failed.SingleOrDefault() is { Effect: MembershipEffects.IndicatorClear } failure && failure.Detail.Contains("chat panel", StringComparison.Ordinal) && !indicator.IsShowing, "a conversation that would not go: the clear reported failed, naming it, though the indicator went, so the release stays owed");
+    }
+
+    // @ac(W35-S22-AC5) The transcript follows a new message only when the student is at its end or the message is their own (W18-S8-AC11):
+    // a teacher's message never pulls a student who is reading back, and an acknowledgement, which adds no message, moves nothing.
+    private static void Scrolling(Harness h)
+    {
+        h.Section("the transcript follows a new message only when the student is at its end or it is their own; a teacher's never pulls a student reading back, and an acknowledgement moves nothing (W35-S22-AC5, as W18-S8-AC11)");
+
+        using var ui = new InterfaceThread();
+        using var panel = new WindowsChatPanel(ui, _ => true);
+        var chat = new ChatController(panel) { SchoolName = () => "Ridge High" };
+        string? reference = null;
+        chat.Send = (sent, _) =>
+        {
+            reference = sent;
+            return true;
+        };
+        for (int i = 0; i < 30; i++)
+        {
+            chat.Received("m" + i, "Ms Dube", $"Line {i} of a conversation long enough to fill the transcript.", toWholeRoom: false);
+        }
+
+        (int scrolled, int most) = panel.ScrollPosition();
+        h.Expect(most > 0 && scrolled >= most - 10, "a conversation longer than the transcript is drawn at its end");
+        panel.ScrollToTop();
+        chat.Received("late", "Ms Dube", "A message while the student reads back.", toWholeRoom: false);
+        h.Expect(panel.ScrollPosition().Scrolled == 0, "a teacher's message while the student reads back leaves them where they are");
+        panel.TypeAndSend("My own answer");
+        (scrolled, most) = panel.ScrollPosition();
+        h.Expect(scrolled >= most - 10, "the student's own message takes them to the end, where it is");
+        panel.ScrollToTop();
+        if (reference is not null)
+        {
+            chat.Acknowledged(reference, "server-1");
+        }
+
+        h.Expect(reference is not null && panel.ScrollPosition().Scrolled == 0 && panel.Transcript().Contains(StudentChatCopy.You), "the server's acknowledgement of it, which adds nothing, is drawn and moves nothing");
+        panel.ScrollToEnd();
+        chat.Received("end", "Ms Dube", "And one while the student is at the end.", toWholeRoom: false);
+        (scrolled, most) = panel.ScrollPosition();
+        h.Expect(scrolled >= most - 10, "while the student is at the end, a teacher's message is followed");
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
     }
 
     private static void Look(Harness h)
@@ -509,8 +553,50 @@ internal static class ChatTests
     private static string Admit() =>
         $$"""{"type":"admit","membershipId":"{{_membership:D}}","roomId":"room-1","roomName":"Grade 9 Mathematics","roomType":"ASSESSMENT","admittedAt":"2026-12-03T05:00:00.000Z","profile":{"captureScope":"FULL_DESKTOP","windowTitleDetail":"APP_AND_DOMAIN","recordingEligible":false},"effects":["INDICATOR_SHOW"]}""";
 
-    private static string ChatMessage(Guid membership, string id, string body) =>
-        $$"""{"type":"chatMessage","tenantId":"{{_tenant:D}}","deviceId":"00000000-0000-0000-0000-000000000000","membershipId":"{{membership:D}}","protocolVersion":"{{Toesig.Agent.Core.ProtocolVersion.Current}}","messageId":"{{id}}","scope":"DIRECT","fromName":"Ms Dube","body":"{{body}}","sentAt":"2026-12-03T05:00:00.000Z"}""";
+    private static string ChatMessage(Guid membership, string id, string body, string scope = "DIRECT") =>
+        $$"""{"type":"chatMessage","tenantId":"{{_tenant:D}}","deviceId":"00000000-0000-0000-0000-000000000000","membershipId":"{{membership:D}}","protocolVersion":"{{Toesig.Agent.Core.ProtocolVersion.Current}}","messageId":"{{id}}","scope":"{{scope}}","fromName":"Ms Dube","body":"{{body}}","sentAt":"2026-12-03T05:00:00.000Z"}""";
+
+    // @ac(W35-S22-AC10) A message to the whole room, from the wire to the real panel (W6-S3-AC2): the relay's ROOM scope becomes the line
+    // that says the teacher wrote to everyone in the room, and a direct message never says so.
+    private static void RoomWide(Harness h, string folder)
+    {
+        h.Section("a message to the whole room is marked as one from the wire to the real panel, and a direct one is not (W35-S22-AC10, as W6-S3-AC2; development build)");
+
+        using var authority = new TestAuthority();
+        LaunchConfiguration where = LaunchConfiguration.Create("https://" + TestAuthority.Host, "wss://" + TestAuthority.Host + "/ws", _tenant.ToString("D"), [TestAuthority.PinOf(authority.Server)], authority.WriteRoot(folder)).Configuration
+            ?? throw new InvalidOperationException("the test's configuration is refused");
+        var store = new CredentialStore(Path.Combine(folder, "room-wide", "credential"));
+        store.Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
+        using var relay = new TestRelay(authority, TestRelay.Greeting("10", "300"), answer: text => Kind(text) == "hello" ? Admit() : null);
+        var connection = new RelayConnection(where, store, "0.1.0", null, relay.Connect, null) { ScreenPermission = () => "granted" };
+        using var ui = new InterfaceThread();
+        using var panel = new WindowsChatPanel(ui, _ => true);
+        var chat = new ChatController(panel) { SchoolName = () => "Ridge High" };
+        DisplayInfo[] displays = [new(0, "display", 1920, 1080, true)];
+        using var session = new AgentSession(connection, where.Tenant, new ShownIndicator(), sink => new CaptureService(new NoSource(), () => displays, sink, where.Tenant, () => connection.Device ?? Guid.Empty, TimeProvider.System), _ => { }, null, chat);
+        using var stop = new CancellationTokenSource();
+        Task<RelayResult> running = connection.RunAsync(stop.Token);
+        try
+        {
+            h.Expect(Until(relay, "admitAck") is not null, "admitted over the wire");
+            relay.Send(ChatMessage(_membership, "r1", "Pens down in five minutes", "ROOM"));
+            h.Expect(Until(relay, "chatDelivered") is { } first && Ids(first).SequenceEqual(["r1"]), "the message to the room is drawn and acknowledged");
+            relay.Send(ChatMessage(_membership, "d1", "Well done on question three"));
+            h.Expect(Until(relay, "chatDelivered") is { } second && Ids(second).SequenceEqual(["d1"]), "and so is the direct one after it");
+            string[] lines = panel.Transcript();
+            string prefix = StudentChatCopy.RoomPrefix("Ms Dube");
+            int room = Array.FindIndex(lines, line => line.Contains("Pens down in five minutes", StringComparison.Ordinal));
+            int direct = Array.FindIndex(lines, line => line.Contains("Well done on question three", StringComparison.Ordinal));
+            h.Expect(room >= 0 && lines.Take(room + 1).Skip(Math.Max(0, room - 1)).Any(line => line.Contains(prefix, StringComparison.Ordinal)), $"the real panel says the teacher wrote it to everyone in the room ({string.Join(" / ", lines)})");
+            h.Expect(direct > room && lines.Count(line => line.Contains(prefix, StringComparison.Ordinal)) == 1, "and the direct message is not marked as one to the room");
+            h.Expect(ui.Faults == 0, "nothing on the interface thread failed");
+        }
+        finally
+        {
+            stop.Cancel();
+            _ = running.Wait(TimeSpan.FromSeconds(10));
+        }
+    }
 
     private static string? Until(TestRelay relay, string kind)
     {

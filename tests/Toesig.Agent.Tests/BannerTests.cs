@@ -22,6 +22,48 @@ internal static class BannerTests
         Layout(h);
         Window(h);
         Design(h);
+        Render(h);
+    }
+
+    // @ac(W35-S22-AC16) The banner as the agent draws it, written as pictures for the owner to see beside the Mac's (W30-S8-AC2), as the
+    // Mac's tests write theirs, and only when TOESIG_RENDER_DIR names a folder: an ordinary school full and made smaller, and a long name
+    // and room in a wide work area and a narrow one.
+    private static void Render(Harness h)
+    {
+        string? folder = Environment.GetEnvironmentVariable("TOESIG_RENDER_DIR");
+        if (string.IsNullOrWhiteSpace(folder))
+        {
+            return;
+        }
+
+        h.Section("the banner as the agent draws it, written as pictures for the owner (W35-S22-AC16, as W30-S8-AC2)");
+        Directory.CreateDirectory(folder);
+        using var ui = new InterfaceThread();
+        var ordinary = new IndicatorContent("Ridge High", "#1a4d8f", "#ffffff", false, null, "Grade 9 Mathematics", "Ms Dube is watching");
+        var lengthy = new IndicatorContent("Sunnyside Combined Primary and High School of the Eastern Cape", "#7a2e8f", "#ffffff", false, null, "Grade 11 Physical Sciences, Paper 2 (Chemistry), Supervised Assessment", "Ms Dube, Mr Naidoo and Mrs van der Merwe are watching");
+        var written = new List<string>();
+        void Write(string name, IndicatorContent content, Rectangle area, bool smaller)
+        {
+            using var indicator = new WindowsIndicator(ui, new IndicatorSettings(() => false, () => 100), () => area, _ => 96);
+            indicator.Show(content);
+            if (smaller)
+            {
+                indicator.PressSize();
+            }
+
+            using Bitmap picture = indicator.Picture();
+            string path = Path.Combine(folder, $"windows-banner-{name}.png");
+            picture.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+            written.Add($"{name} {picture.Width}x{picture.Height}");
+            indicator.Clear();
+        }
+
+        Write("ordinary-full", ordinary, new Rectangle(0, 0, 1280, 700), smaller: false);
+        Write("ordinary-smaller", ordinary, new Rectangle(0, 0, 1280, 700), smaller: true);
+        Write("long-1024", lengthy, new Rectangle(0, 0, 1024, 700), smaller: false);
+        Write("long-640", lengthy, new Rectangle(0, 0, 640, 700), smaller: false);
+        h.Expect(written.Count == 4 && Directory.EnumerateFiles(folder, "windows-banner-*.png").Count() >= 4, $"four pictures written to {folder}: {string.Join(", ", written)}");
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed");
     }
 
     private static void Design(Harness h)

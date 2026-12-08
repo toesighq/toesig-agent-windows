@@ -23,13 +23,16 @@ public sealed class ConnectionSecurity
     private readonly IReadOnlyCollection<string> _pins;
     private readonly X509Certificate2Collection? _anchors;
     private readonly Action<string>? _log;
+    private readonly HandshakeVerdicts? _verdicts;
 
-    public ConnectionSecurity(LaunchConfiguration where, Action<string>? log = null)
+    /// <summary>The policy for <paramref name="where"/>; each verdict written to <paramref name="verdicts"/>, when given, so a refusal can be told apart.</summary>
+    public ConnectionSecurity(LaunchConfiguration where, Action<string>? log = null, HandshakeVerdicts? verdicts = null)
     {
         ArgumentNullException.ThrowIfNull(where);
         _pins = where.Pins;
         _anchors = where.TrustAnchor is { } path ? Anchors(path, log) : null;
         _log = log;
+        _verdicts = verdicts;
     }
 
     /// <summary>The handshake's options: nothing downloaded, no revocation, and the certificate judged here. The host is the caller's.</summary>
@@ -47,19 +50,26 @@ public sealed class ConnectionSecurity
     /// <summary>Whether the server's certificate is the pinned server's, shown not revoked where an authority's key is what matched.</summary>
     public bool Accepts(X509Certificate2? certificate, X509Chain? chain, SslPolicyErrors errors)
     {
-        if (!PinnedCertificateValidator.Validate(certificate, chain, errors, _pins, _anchors))
+        CertificateRefusal refusal = PinnedCertificateValidator.Judge(certificate, chain, errors, _pins, _anchors);
+        if (refusal != CertificateRefusal.None)
         {
-            _log?.Invoke("the server's certificate is not the pinned one, so the connection was refused");
+            _verdicts?.Record(refusal);
+            _log?.Invoke(refusal == CertificateRefusal.NotPinned
+                ? "the server's certificate is valid and not the pinned one, so the connection was refused"
+                : "the server's certificate did not validate, so the connection was refused");
             return false;
         }
 
         // The server's own key: the school controls it, and rotating its pin is the revocation.
         if (_pins.Contains(SpkiPin.Of(certificate!), StringComparer.Ordinal))
         {
+            _verdicts?.Record(CertificateRefusal.None);
             return true;
         }
 
-        return NotRevoked(certificate!, chain);
+        bool shown = NotRevoked(certificate!, chain);
+        _verdicts?.Record(shown ? CertificateRefusal.None : CertificateRefusal.NotShownUnrevoked);
+        return shown;
     }
 
     // Only now, with the pin matched, is anything fetched: the revocation list or answer at the address the pinned authority wrote

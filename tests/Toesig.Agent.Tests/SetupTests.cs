@@ -51,6 +51,10 @@ internal static class SetupTests
         Flow(h);
         Resume(h);
         Copy(h);
+        TheMacsWords(h);
+        PreviewMissing(h);
+        ClosingWhileAsked(h);
+        Launching(h);
         Startup(h);
         Window(h);
         Look(h);
@@ -236,6 +240,32 @@ internal static class SetupTests
             h.Expect(StartupEntry.Read(root) is null, "and removed again");
             StartupEntry.Remove(root);
             h.Expect(StartupEntry.Read(root) is null, "removing it twice is no error");
+
+            // @ac(W35-S22-AC1) ADR-0022's self-disable on a consent withdrawal: only this copy's entry, so a copy run from anywhere else
+            // never switches off another.
+            h.Expect(StartupEntry.Disable(root, supervisor) == SelfDisable.NoneOfThisCopys, "a withdrawal with no startup entry removes nothing, and says so");
+            string elsewhere = Path.Combine(folder, "elsewhere", "Toesig.Supervisor.exe");
+            Directory.CreateDirectory(Path.GetDirectoryName(elsewhere)!);
+            File.WriteAllBytes(elsewhere, [0x4D, 0x5A]);
+            StartupEntry.Write(root, elsewhere);
+            h.Expect(StartupEntry.Disable(root, supervisor) == SelfDisable.NoneOfThisCopys && StartupEntry.Read(root) == $"\"{elsewhere}\"", "an entry that starts another copy is left alone, so a stray copy never switches off the one installed");
+            StartupEntry.Write(root, supervisor.ToUpperInvariant());
+            h.Expect(StartupEntry.Disable(root, supervisor) == SelfDisable.Removed && StartupEntry.Read(root) is null, "this copy's entry, its path written in another case, is removed: the agent does not start again at sign-in");
+            using (RegistryKey run = root.CreateSubKey(StartupEntry.RunKey))
+            {
+                run.SetValue(StartupEntry.ValueName, supervisor, RegistryValueKind.String);
+            }
+
+            h.Expect(StartupEntry.Disable(root, supervisor) == SelfDisable.NoneOfThisCopys && StartupEntry.Read(root) == supervisor, "and an entry not in the form setup writes, unquoted, is not taken for this copy's");
+
+            // After an update the agent runs from a version folder beneath the program folder (ADR-0085), and the entry setup wrote names
+            // the program folder's own supervisor: that is this copy's (the senior review of W35's fifty-first milestone, H1).
+            string version = Path.Combine(folder, "versions", "1.2.0");
+            string elsewhereBin = Path.Combine(Path.GetTempPath(), "toesig-elsewhere-" + Guid.NewGuid().ToString("N"), "bin");
+            h.Expect(StartupEntry.SupervisorOf(folder, folder) == supervisor && StartupEntry.SupervisorOf(version, folder) == supervisor, "the supervisor whose entry is this copy's is the program folder's, run from the program folder or from a version folder beneath it");
+            h.Expect(StartupEntry.SupervisorOf(elsewhereBin, folder) == Path.Combine(elsewhereBin, StartupEntry.SupervisorName) && StartupEntry.SupervisorOf(folder + "2", folder) == Path.Combine(folder + "2", StartupEntry.SupervisorName), "and anywhere else, a folder whose name only begins with the program folder's included, the one beside the copy");
+            StartupEntry.Write(root, supervisor);
+            h.Expect(StartupEntry.Disable(root, StartupEntry.SupervisorOf(version, folder)) == SelfDisable.Removed && StartupEntry.Read(root) is null, "so an agent updated into a version folder removes the entry setup wrote, and does not start again at sign-in");
         }
         finally
         {
@@ -1494,6 +1524,187 @@ internal static class SetupTests
 
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
         public string Face;
+    }
+
+    // @ac(W35-S22-AC3) @ac(W35-S22-AC4) Setup's words where the Mac's were found to differ: the preview says what it is and never whether
+    // anything is being watched, and a hand-over refused while the computer still supervises names its own student, never another school.
+    private static void TheMacsWords(Harness h)
+    {
+        h.Section("the preview and the hand-over's refusal in the Mac's words: never whether anything is being captured, never another school (W35-S22-AC3, AC4)");
+
+        h.Equal(SetupCopy.IndicatorPreviewMarker, "Preview. This is only what the notice will look like.", "the preview's first line is the Mac's, saying what the picture is");
+        h.Equal(SetupCopy.IndicatorBody, "Whenever a teacher is watching, a notice like this stays on the screen. If it is not there, nothing is being watched.", "and the step's words are the Mac's");
+        string[] preview = [SetupCopy.IndicatorPreviewMarker, SetupCopy.IndicatorBody, SetupCopy.IndicatorPreviewFailed];
+        h.Expect(!preview.Any(text => text.Contains("being captured", StringComparison.OrdinalIgnoreCase) || text.Contains("preview now", StringComparison.OrdinalIgnoreCase)), "none of the preview's words says whether anything is being captured now, which setup cannot know with the agent running");
+        string refused = SetupCopy.ForEnrolment(new EnrolmentResult(EnrolmentOutcome.Refused, "computer_still_supervised"));
+        h.Expect(refused.Contains("the student it was set up for", StringComparison.Ordinal) && refused.Contains("The school has to release that student first", StringComparison.Ordinal), "a hand-over refused while the computer still supervises says, as the Mac does, that its own student must be released first");
+        h.Expect(!refused.Contains("another school", StringComparison.Ordinal), "and never sends the parent to another school");
+        string[] all = [.. preview, SetupCopy.ClosingOnceAnswered, refused, .. SetupLaunchCopy.All];
+        string[] overclaims = [.. all.Where(text => Overclaim.Rule.IsMatch(text))];
+        h.Expect(overclaims.Length == 0, overclaims.Length == 0 ? "and none of these words claims more than is true" : "overclaims: " + string.Join(" / ", overclaims));
+    }
+
+    // @ac(W35-S22-AC3) A preview that cannot be drawn: said in the Mac's words, and "I have seen it" tries the preview again and finishes
+    // nothing until it is on the screen, as the Mac's press does (W18-S8-AC13, W18-S8-AC9).
+    private static void PreviewMissing(Harness h)
+    {
+        h.Section("a preview that cannot be drawn is said, and 'I have seen it' tries again and finishes nothing until the notice is on the screen (W35-S22-AC3)");
+
+        using var ui = new InterfaceThread();
+        var steps = new MadeUpSteps { Kept = true, Notice = _notice with { Accepted = true } };
+        bool drawable = false;
+        int tries = 0;
+        long clock = 0;
+        SetupWindow window = ui.Run(() =>
+        {
+            var made = new SetupWindow(new SetupFlow(steps), show =>
+            {
+                if (!show)
+                {
+                    return true;
+                }
+
+                tries++;
+                return drawable;
+            }, null, () => null, new IndicatorSettings(() => false, () => 100), () => clock += 1000);
+            made.Show();
+            return made;
+        });
+        try
+        {
+            h.Expect(Eventually.Reaches(() => ui.Run(() => window.Ready) ? 1 : 0, 1) && ui.Run(() => window.StepShown) == SetupStep.Browsers, "resumed with the notice accepted, setup is at the browsers");
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.StepShown) == SetupStep.Indicator && ui.Run(() => window.Problem) == SetupCopy.IndicatorPreviewFailed, "at the indicator, a preview that could not be drawn is said in the Mac's words");
+            int before = tries;
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.StepShown) == SetupStep.Indicator && steps.StartupWrites == 0 && tries > before && ui.Run(() => window.Problem) == SetupCopy.IndicatorPreviewFailed, "'I have seen it' pressed with nothing on the screen tries the preview again and finishes nothing: no startup entry");
+            drawable = true;
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.StepShown) == SetupStep.Indicator && steps.StartupWrites == 0 && ui.Run(() => window.Problem).Length == 0, "once the notice is on the screen the error goes, the parent still to say they have seen it");
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.StepShown) == SetupStep.Done && steps.StartupWrites == 1, "and only then does 'I have seen it' finish setup");
+
+            // At the end the window closes itself: never held, nor said, as a parent's close while the school is asked (L4 of the senior
+            // review of W35's fifty-first milestone).
+            bool held = false, closed = false;
+            ui.Run(() =>
+            {
+                window.FormClosing += (_, e) => held |= e.Cancel;
+                window.FormClosed += (_, _) => closed = true;
+            });
+            Press(ui, window);
+            h.Expect(Eventually.Reaches(() => closed ? 1 : 0, 1) && !held, "and at its end the window closes itself at once, never held as a parent's close is held while the school is asked");
+            h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
+        }
+        finally
+        {
+            ui.Run(() =>
+            {
+                if (!window.IsDisposed)
+                {
+                    window.Close();
+                }
+            });
+        }
+    }
+
+    // @ac(W35-S22-AC7) Closed while the school is being asked something: held until it has answered, so a code or an agreement is never
+    // spent with nothing saved (W18-S8-AC10), and said.
+    private static void ClosingWhileAsked(Harness h)
+    {
+        h.Section("setup's window closed while the school is being asked something is held until it answers, and says so (W35-S22-AC7, as W18-S8-AC10)");
+
+        using var ui = new InterfaceThread();
+        var steps = new MadeUpSteps { Kept = true, Hold = new TaskCompletionSource<DeviceAnswer>(TaskCreationOptions.RunContinuationsAsynchronously) };
+        SetupWindow window = ui.Run(() =>
+        {
+            var made = new SetupWindow(new SetupFlow(steps), _ => { }, () => Environment.TickCount64);
+            made.Show();
+            return made;
+        });
+        bool closed = false;
+        ui.Run(() => window.FormClosed += (_, _) => closed = true);
+        try
+        {
+            h.Expect(Eventually.Reaches(() => ui.Run(() => window.Ready) ? 1 : 0, 1) && ui.Run(() => window.StepShown) == SetupStep.Disclosure, "resumed with the notice not yet agreed, setup is at the notice");
+            ui.Run(() => window.Type("Thandi Mokoena", "Mother"));
+            ui.Run(window.ScrollToEnd);
+            Task pressed = ui.Run(window.PressAsync);
+            h.Expect(Eventually.Reaches(() => steps.Accepted.Count, 1), "the agreement is sent, and the school has not yet answered");
+            ui.Run(window.Close);
+            h.Expect(!ui.Run(() => window.IsDisposed) && !closed && ui.Run(() => window.Problem) == SetupCopy.ClosingOnceAnswered, "closed now, the window stays and says it closes once the school has answered");
+            steps.Hold.SetResult(DeviceAnswer.Ok);
+            h.Expect(pressed.Wait(TimeSpan.FromSeconds(10)) && Eventually.Reaches(() => closed ? 1 : 0, 1), "and once it has, the window closes by itself");
+            h.Expect(steps.Accepted.SingleOrDefault() == ("Thandi Mokoena", "Mother", 7), "with the agreement sent once and answered, nothing lost");
+        }
+        finally
+        {
+            if (!closed)
+            {
+                ui.Run(window.Close);
+            }
+        }
+    }
+
+    // @ac(W35-S22-AC6) A launch of setup that cannot go on says so in a window as well as the log (W22-S5-AC3, W24-S7-AC4), and setup's own
+    // program refuses a launch only through what says so.
+    private static void Launching(Harness h)
+    {
+        h.Section("a launch of setup that cannot go on says so in a window and in the log, in the Mac's words where it has them; and setup refuses a launch no other way (W35-S22-AC6)");
+
+        string folder = Path.Combine(Path.GetTempPath(), "toesig-setup-start-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            string path = Path.Combine(folder, "launch.json");
+            var shown = new RecordingNotice();
+            var lines = new List<string>();
+            h.Expect(SetupStart.Configuration(["setup", "--server", "https" + "://" + "relay.example.invalid", "--code", "ABCD-EFGH"], path, shown, lines.Add) is null, "the installer's configuration refused: setup does not start");
+            h.Expect(shown.Shown.SequenceEqual([(SetupLaunchCopy.CannotStartTitle, SetupLaunchCopy.CannotStart)]), "and the parent is told so in a window, in the Mac's words");
+            h.Expect(lines.Count == 1 && lines[0].StartsWith(SetupLaunchCopy.CannotStartTitle, StringComparison.Ordinal) && !lines[0].Contains("ABCD", StringComparison.Ordinal), "with the reason in the log, never the code given by mistake");
+            shown.Shown.Clear();
+            h.Expect(SetupStart.Configuration(["setup"], path, shown, lines.Add) is null && shown.Shown.SequenceEqual([(SetupLaunchCopy.CannotStartTitle, SetupLaunchCopy.CannotStart)]), "opened with nothing and no configuration written: refused, and said in a window");
+            shown.Shown.Clear();
+            string pin = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes("a test key")));
+            LaunchConfiguration? made = SetupStart.Configuration(["setup", "--server", "https" + "://" + "relay.example.invalid", "--relay", "wss" + "://" + "relay.example.invalid/ws", "--tenant", Guid.NewGuid().ToString("D"), "--pin", pin], path, shown, lines.Add);
+            h.Expect(made is not null && File.Exists(path) && shown.Shown.Count == 0, "the installer's configuration usable: written, used, and nothing said");
+            SetupStart.AlreadyOpen(shown, lines.Add);
+            h.Expect(shown.Shown.SequenceEqual([(SetupLaunchCopy.AlreadyOpenTitle, SetupLaunchCopy.AlreadyOpen)]), "setup already open: said in a window, as well as the log");
+
+            // Setup's program refuses a launch only through SetupStart: every early return of a refusal comes straight after a call to it.
+            string[] source = File.ReadAllLines(Path.Combine(Repository.Root(), "src", "Toesig.Agent", "SetupMode.cs"));
+            int refusals = 0;
+            bool everySaid = true;
+            for (int i = 0; i < source.Length; i++)
+            {
+                if (source[i].Contains("return ConfigurationRefused;", StringComparison.Ordinal) || source[i].Contains("return AlreadyOpen;", StringComparison.Ordinal))
+                {
+                    refusals++;
+                    everySaid &= source.Skip(Math.Max(0, i - 3)).Take(Math.Min(3, i)).Any(line => line.Contains("SetupStart.", StringComparison.Ordinal));
+                }
+            }
+
+            h.Expect(refusals >= 2 && everySaid, refusals >= 2 && everySaid ? $"each of setup's {refusals} refusals of a launch comes straight after SetupStart, which says so in a window" : "a refusal of a launch that is not said in a window, in SetupMode.cs");
+
+            // @ac(W35-S22-AC11) Setup's program hands the same verdicts to the connection's check and to its steps, so a connection it could
+            // not make secure is said as one of the three things it was, never as the chain's or the network's for want of the wiring.
+            string wired = string.Join("\n", source);
+            h.Expect(wired.Contains("var verdicts = new HandshakeVerdicts();", StringComparison.Ordinal) && wired.Contains("AgentConnections.Handler(where, log.Write, verdicts)", StringComparison.Ordinal) && wired.Contains("branding, log.Write, verdicts);", StringComparison.Ordinal), "setup's program gives the connection's check and its steps the same verdicts (W35-S22-AC11)");
+            string development = File.ReadAllText(Path.Combine(Repository.Root(), "src", "Toesig.Agent", "DevelopmentEnrolment.cs"));
+            h.Expect(development.Contains("AgentConnections.Handler(where, log.Write, verdicts)", StringComparison.Ordinal) && development.Contains("log.Write, verdicts),", StringComparison.Ordinal), "and so does the development build's enrolment the live suite drives, so what a live run reads is what a parent would");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    // What a launch's notice would show, kept for the test.
+    private sealed class RecordingNotice : ILaunchNotice
+    {
+        public List<(string Title, string Message)> Shown { get; } = [];
+
+        public void Show(string title, string message) => Shown.Add((title, message));
     }
 
     private static void Press(InterfaceThread ui, SetupWindow window)

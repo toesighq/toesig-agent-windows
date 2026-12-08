@@ -6,6 +6,7 @@ using Toesig.Agent.Core.Configuration;
 using Toesig.Agent.Core.Enrolment;
 using Toesig.Agent.Core.Extension;
 using Toesig.Agent.Core.Theme;
+using Toesig.Agent.Core.Transport;
 
 namespace Toesig.Agent.Core.Setup;
 
@@ -32,13 +33,13 @@ public sealed class WindowsSetupSteps : ISetupSteps
     /// Setup for this Windows user, the agent installed in <paramref name="programFolder"/>, the school's branding kept in
     /// <paramref name="branding"/>, the cache the window and the indicator read.
     /// </summary>
-    public WindowsSetupSteps(LaunchConfiguration where, CredentialStore store, HttpMessageInvoker http, string agentVersion, string programFolder, ThemeCache branding, Action<string> log)
-        : this(where, store, http, agentVersion, programFolder, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Toesig", "native-messaging"), Registry.CurrentUser, branding, log)
+    public WindowsSetupSteps(LaunchConfiguration where, CredentialStore store, HttpMessageInvoker http, string agentVersion, string programFolder, ThemeCache branding, Action<string> log, HandshakeVerdicts? verdicts = null)
+        : this(where, store, http, agentVersion, programFolder, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Toesig", "native-messaging"), Registry.CurrentUser, branding, log, verdicts)
     {
     }
 
     /// <summary>As the public one, with the folders and key the tests give, never the user's real ones.</summary>
-    internal WindowsSetupSteps(LaunchConfiguration where, CredentialStore store, HttpMessageInvoker http, string agentVersion, string programFolder, string nativeFolder, RegistryKey user, ThemeCache branding, Action<string> log)
+    internal WindowsSetupSteps(LaunchConfiguration where, CredentialStore store, HttpMessageInvoker http, string agentVersion, string programFolder, string nativeFolder, RegistryKey user, ThemeCache branding, Action<string> log, HandshakeVerdicts? verdicts = null)
     {
         ArgumentNullException.ThrowIfNull(where);
         ArgumentNullException.ThrowIfNull(store);
@@ -47,8 +48,9 @@ public sealed class WindowsSetupSteps : ISetupSteps
         ArgumentNullException.ThrowIfNull(log);
         _where = where;
         _store = store;
-        _enrolment = new EnrolmentClient(where, store, http, agentVersion, log);
-        _device = new DeviceClient(where, store, http, log);
+        // The same verdicts the handler's check writes, so a connection setup could not make secure is said as the Mac says it (W35-S22-AC11).
+        _enrolment = new EnrolmentClient(where, store, http, agentVersion, log, verdicts);
+        _device = new DeviceClient(where, store, http, log, verdicts);
         _branding = new ThemeClient(where, store, branding, http, log) { RequestTimeout = BrandingWait };
         _programFolder = programFolder;
         _nativeFolder = nativeFolder;

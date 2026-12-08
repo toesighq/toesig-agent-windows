@@ -6,6 +6,7 @@ using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Toesig.Agent.Core.Configuration;
+using Toesig.Agent.Core.Transport;
 
 namespace Toesig.Agent.Core.Enrolment;
 
@@ -33,7 +34,7 @@ public enum EnrolmentOutcome
     /// <summary>The server answered with a redirect, which is never followed.</summary>
     Redirected,
 
-    /// <summary>The server's certificate was not the pinned one, was revoked, or could not be shown not revoked.</summary>
+    /// <summary>The server's certificate did not validate, or an authority's key matched and it could not be shown not revoked.</summary>
     CertificateRefused,
 
     /// <summary>The server could not be reached, or did not answer in time.</summary>
@@ -50,6 +51,15 @@ public enum EnrolmentOutcome
 
     /// <summary>The server enrolled the computer, but its credential could not be kept: the school must enrol it again.</summary>
     NotKept,
+
+    /// <summary>The server's certificate validated and was not the school's server this copy was set up for (W35-S22-AC11).</summary>
+    ServerNotRecognised,
+
+    /// <summary>The connection could not be made secure for a reason below the agent's own check, which refused nothing (W35-S22-AC11).</summary>
+    ConnectionNotSetUp,
+
+    /// <summary>The server was reached and did not answer within the enrolment's wait (W35-S22-AC10).</summary>
+    TimedOut,
 }
 
 /// <summary>An enrolment's outcome, the reason when the server told it apart, and whether the server enrolled the computer again.</summary>
@@ -63,7 +73,7 @@ public sealed record EnrolmentResult(EnrolmentOutcome Outcome, string? Reason = 
 /// base64url of 32 bytes, which are kept together before anything relies on them; a redirect is never followed.
 /// </summary>
 [SupportedOSPlatform("windows")]
-public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore store, HttpMessageInvoker http, string agentVersion, Action<string>? log = null)
+public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore store, HttpMessageInvoker http, string agentVersion, Action<string>? log = null, HandshakeVerdicts? verdicts = null)
 {
     /// <summary>The server's code alphabet: no O or 0, no I, L or 1. Keeping it, and <see cref="ToldApart"/>, the same as the server's is W35-S1-AC8's, still open.</summary>
     public const string Alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -77,9 +87,11 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
         "computer_still_supervised",
     };
 
-    // How long an enrolment may take in all, and the most of an answer that is read.
-    private static readonly TimeSpan _wait = TimeSpan.FromSeconds(30);
+    // The most of an answer that is read.
     private const int LargestAnswer = 64 * 1024;
+
+    /// <summary>How long an enrolment may take in all: thirty seconds, shorter in the tests.</summary>
+    public TimeSpan Wait { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <summary>The code as the server reads it (trimmed, upper case, letters and digits only), or null when it cannot be a code.</summary>
     public static string? NormalisedCode(string? typed)
@@ -168,16 +180,24 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
-        timeout.CancelAfter(_wait);
+        timeout.CancelAfter(Wait);
         try
         {
+            verdicts?.Forget();
             using HttpResponseMessage response = await http.SendAsync(request, timeout.Token).ConfigureAwait(false);
             return await Answered(response, timeout.Token).ConfigureAwait(false);
         }
-        catch (HttpRequestException error) when (error.HttpRequestError == HttpRequestError.SecureConnectionError && error.InnerException is AuthenticationException)
+        catch (HttpRequestException error) when (error.HttpRequestError == HttpRequestError.SecureConnectionError && (verdicts is not null || error.InnerException is AuthenticationException))
         {
-            log?.Invoke("enrolment was refused because the school's server could not be trusted");
-            return new EnrolmentResult(EnrolmentOutcome.CertificateRefused);
+            // Which of three it was decides where the parent is sent (W35-S22-AC11, as the Mac's W18-S7-AC2).
+            HandshakeFailure failure = HandshakeVerdicts.Of(error, verdicts);
+            log?.Invoke($"enrolment was refused because the connection to the school's server could not be made secure ({failure})");
+            return new EnrolmentResult(failure switch
+            {
+                HandshakeFailure.ServerNotRecognised => EnrolmentOutcome.ServerNotRecognised,
+                HandshakeFailure.ConnectionNotSetUp => EnrolmentOutcome.ConnectionNotSetUp,
+                _ => EnrolmentOutcome.CertificateRefused,
+            });
         }
         catch (HttpRequestException error)
         {
@@ -186,8 +206,11 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
         }
         catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
         {
-            log?.Invoke("the school's server did not answer the enrolment in time");
-            return new EnrolmentResult(EnrolmentOutcome.Unreachable);
+            // Only the enrolment's own wait running out is a server that did not answer in time; anything else given up, a connection
+            // that never opened, is one that could not be reached (W35-S22-AC10, told apart as the Mac tells them, W15-S1-AC1).
+            bool waited = timeout.IsCancellationRequested;
+            log?.Invoke(waited ? "the school's server did not answer the enrolment in time" : "the connection to the school's server was given up before it was made");
+            return new EnrolmentResult(waited ? EnrolmentOutcome.TimedOut : EnrolmentOutcome.Unreachable);
         }
         finally
         {

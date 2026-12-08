@@ -19,10 +19,14 @@ public static class AgentConnections
 
     public static SocketsHttpHandler Handler(LaunchConfiguration where, Action<string>? log = null) => Handler(where, log, connect: null);
 
+    /// <summary>As <see cref="Handler(LaunchConfiguration, Action{string}?)"/>, the check's verdicts written to <paramref name="verdicts"/> (W35-S22-AC11).</summary>
+    public static SocketsHttpHandler Handler(LaunchConfiguration where, Action<string>? log, HandshakeVerdicts verdicts) => Handler(where, log, connect: null, verdicts);
+
     internal static SocketsHttpHandler Handler(
         LaunchConfiguration where,
         Action<string>? log,
-        Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? connect)
+        Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>>? connect,
+        HandshakeVerdicts? verdicts = null)
     {
         var handler = new SocketsHttpHandler
         {
@@ -31,7 +35,7 @@ public static class AgentConnections
             AutomaticDecompression = DecompressionMethods.None,
             ConnectTimeout = ConnectWait,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-            SslOptions = new ConnectionSecurity(where, log).ClientOptions(),
+            SslOptions = new ConnectionSecurity(where, log, verdicts).ClientOptions(),
         };
 
         // A test's own socket goes straight to the server inside the test: a proxy on the computer running the tests is not its way.

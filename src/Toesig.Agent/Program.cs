@@ -111,12 +111,24 @@ using (mutex)
         // it over (RunModelTests). At the end the link is stopped first, its close sent, waiting at most a second.
         // A link that ends on its own, which nothing should ever cause, ends the agent with a crash's code, for the supervisor to start
         // it again in ten seconds rather than leave it waiting with no connection.
-        int ended = WaitHandle.WaitAny([endOfSession.Ending.WaitHandle, ((IAsyncResult)relay.Running).AsyncWaitHandle, surfaces.UpdateReady.WaitHandle]);
+        int ended = WaitHandle.WaitAny([endOfSession.Ending.WaitHandle, ((IAsyncResult)relay.Running).AsyncWaitHandle, surfaces.UpdateReady.WaitHandle, surfaces.Withdrawn.WaitHandle]);
         if (ended == 2)
         {
             // An update made current outside a membership (ADR-0085 decision 8): the link closed, and the supervisor starts the new version at once.
             relay.Stop();
             return ExitCodes.Updated;
+        }
+
+        if (ended == 3)
+        {
+            // Consent was withdrawn (W35-S22-AC1): the link stopped at once, so nothing more is sent or heard; the agent has already
+            // self-disabled, as ADR-0022 says (its startup entry removed before the notice was drawn, below in the surfaces); it waits for
+            // the household to close the notice, or for the session to end, and then stops cleanly either way, which the supervisor never
+            // answers with a restart. It does not remove itself: the notice says how.
+            relay.Stop();
+            log.Write("consent was withdrawn, so the link to the relay is stopped and the agent ends once the notice is closed");
+            _ = WaitHandle.WaitAny([endOfSession.Ending.WaitHandle, ((IAsyncResult)surfaces.WithdrawalRead).AsyncWaitHandle]);
+            return ExitCodes.Clean;
         }
 
         if (ended == 1)
@@ -167,6 +179,14 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
 
     /// <summary>Set when an update has been made current and the agent should end for the supervisor to start it.</summary>
     public ManualResetEventSlim UpdateReady { get; } = new();
+
+    /// <summary>Set when consent was withdrawn: the agent stops its link and ends once the household has closed the notice.</summary>
+    public ManualResetEventSlim Withdrawn { get; } = new();
+
+    /// <summary>The withdrawal's notice, complete once the household has closed it (or at once, if it could not be shown).</summary>
+    public Task WithdrawalRead { get; private set; } = Task.CompletedTask;
+
+    private WindowsWithdrawalNotice? _withdrawalNotice;
     private PolicyController? _policy;
 
     // Windows' hardware H.264 encoder at the size and limits live video asks for (ADR-0089 decision 3), named in the agent's log.
@@ -236,6 +256,18 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             sink => new ScreenLiveVideo(source, OpenEncoder(log), sink, connection.Tenant, () => connection.Device, TimeProvider.System, noVideo, log));
         OpenExtensionChannel(extensions, _session, policy);
         StartUpdates(connection, _session);
+
+        // A consent withdrawal (W35-S22-AC1): the agent self-disables first, as ADR-0022 says, removing this copy's startup entry so it does
+        // not start again at the next sign-in; then the household is told, in a notice that stays until they close it, which says so when
+        // the entry could not be removed; and the agent stops, never started again by its supervisor (the program's wait, above).
+        _withdrawalNotice = new WindowsWithdrawalNotice(_ui, theme.Read, log);
+        WindowsWithdrawalNotice notice = _withdrawalNotice;
+        _session.Withdrawn += (headline, body) =>
+        {
+            SelfDisable disabled = DisableThisCopy(log);
+            WithdrawalRead = notice.ShowAsync(headline, WithdrawalCopy.ForHousehold(body, disabled));
+            Withdrawn.Set();
+        };
 
         // The school's branding, fetched at the start and hourly into the cache the indicator reads (W35-S6-AC3).
         _themeHttp = new HttpMessageInvoker(AgentConnections.Handler(connection.Where, log));
@@ -362,6 +394,30 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         pipe.Start();
     }
 
+    // ADR-0022's self-disable on a consent withdrawal: this copy's startup entry, the installed folder's supervisor whether this copy runs
+    // from that folder or from a version folder beneath it after an update, removed and said; never another copy's.
+    private static SelfDisable DisableThisCopy(Action<string> log)
+    {
+        string? programs = null;
+        try
+        {
+            programs = Toesig.Agent.Core.Install.InstallPlaces.ForUser().Programs;
+        }
+        catch (InvalidOperationException)
+        {
+            // No program folder can be named for this user: only an entry beside this copy can be its own.
+        }
+
+        SelfDisable disabled = StartupEntry.DisableForUser(StartupEntry.SupervisorOf(AppContext.BaseDirectory, programs));
+        log(disabled switch
+        {
+            SelfDisable.Removed => "the startup entry was removed, so Toesig does not start again when this user signs in",
+            SelfDisable.NotRemoved => "the startup entry could not be removed, so Toesig will start again when this user signs in, and the household is told so",
+            _ => "no startup entry of this copy's was there to remove",
+        });
+        return disabled;
+    }
+
     // The updates (W35-S15, ADR-0085): run only for an agent installed in this user's program folder, its version folders beneath it; the
     // feed on its own schedule, five minutes after the start and every six hours after.
     private void StartUpdates(RelayConnection connection, AgentSession session)
@@ -449,6 +505,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         _status?.Dispose();
         _chatPanel?.Dispose();
         _session?.Dispose();
+        _withdrawalNotice?.Dispose();
         _examQuestion?.Dispose();
         _examCamera?.Dispose();
         _examNotice?.Dispose();

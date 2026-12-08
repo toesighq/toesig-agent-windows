@@ -74,6 +74,10 @@ internal static class RelayConnectionTests
         h.Expect(Run(where, store, relay.Connect, out List<string> refused).End == RelayEnd.CertificateRefused && relay.Requests.Count == 0, "a relay whose chain this computer does not trust is refused at the handshake, and is sent no request, so the credential never leaves");
         h.Expect(refused.Any(line => line.Contains("could not be trusted", StringComparison.Ordinal)) && !Mentions(said.Concat(refused), secret), "saying so, and the log never holds the credential");
 
+        // @ac(W35-S22-AC10) And the other way about (W26-S3-AC5): a refusal for trust is never written as a connection that closed or broke,
+        // since none was made.
+        h.Expect(!refused.Any(line => line.Contains("closed the connection", StringComparison.Ordinal) || line.Contains("broke", StringComparison.Ordinal)), "a refusal for trust is written as that, never as a connection closed or broken (W35-S22-AC10, as W26-S3-AC5)");
+
         int closed = new Uri(TestFileServer.Nowhere()).Port;
         h.Expect(Run(where, store, (_, cancel) => TestHttpsServer.Open(closed, cancel), out _).End == RelayEnd.Unreachable, "a relay with nothing listening is unreachable");
     }
@@ -311,7 +315,11 @@ internal static class RelayConnectionTests
             socket.Abort();
         }))
         {
-            h.Expect(Run(where, store, dropping.Connect, out _).End == RelayEnd.Unreachable, "a connection that breaks is reported as such");
+            h.Expect(Run(where, store, dropping.Connect, out List<string> broke).End == RelayEnd.Unreachable, "a connection that breaks is reported as such");
+
+            // @ac(W35-S22-AC10) A disconnection and a trust note are different lines (W26-S3-AC5): the break is written as a break, and
+            // nothing about trust, which was given.
+            h.Expect(broke.Any(line => line.Contains("the connection to the relay broke", StringComparison.Ordinal)) && !broke.Any(line => line.Contains("trusted", StringComparison.Ordinal) || line.Contains("certificate", StringComparison.Ordinal)), "the break is written as a break, never as a note about trust (W35-S22-AC10, as W26-S3-AC5)");
         }
 
         using (var injecting = new TestHttpsServer(authority.Server, _ => new ServedAnswer(101), webSocket: async (socket, _) =>

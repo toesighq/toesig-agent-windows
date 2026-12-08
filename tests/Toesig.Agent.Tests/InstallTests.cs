@@ -1,5 +1,7 @@
 using System.Runtime.Versioning;
 using Microsoft.Win32;
+using Toesig.Agent.Core.Configuration;
+using Toesig.Agent.Core.Enrolment;
 using Toesig.Agent.Core.Extension;
 using Toesig.Agent.Core.Install;
 using Toesig.Agent.Core.Setup;
@@ -26,6 +28,7 @@ internal static class InstallTests
             var places = new InstallPlaces(Path.Combine(root, "Programs", "Toesig"), Path.Combine(root, "Data", "Toesig"), user);
             Installing(h, root, places);
             Removing(h, root, places);
+            TellingTheSchool(h, root);
         }
         finally
         {
@@ -144,6 +147,75 @@ internal static class InstallTests
         catch (T)
         {
             return true;
+        }
+    }
+
+    // @ac(W35-S22-AC8) The school told of an uninstall before the credential goes (W12-S3-AC6, W11-S6-AC1): the server's route, with the
+    // credential and nothing else, and what the parent reads says whether the school was told; until W35-S22 the uninstaller told nobody and
+    // its question said the school would see the computer was no longer supervised.
+    private static void TellingTheSchool(Harness h, string root)
+    {
+        h.Section("the school told of the uninstall, before the credential goes, and the parent told whether it was (W35-S22-AC8)");
+
+        string server = "https" + "://" + "school.example";
+        LaunchConfiguration where = LaunchConfiguration.Create(server, "wss" + "://" + "school.example/ws", Guid.NewGuid().ToString("D"), [Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32))], null).Configuration
+            ?? throw new InvalidOperationException("the configuration is refused");
+        var store = new CredentialStore(Path.Combine(root, "credential-" + Guid.NewGuid().ToString("N")));
+        byte[] secret = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        store.Save(where, Guid.NewGuid(), secret);
+        var lines = new List<string>();
+
+        var heard = new Answering(System.Net.HttpStatusCode.OK);
+        using (var pinned = new System.Net.Http.HttpMessageInvoker(heard))
+        {
+            UninstallNotice told = SchoolNotice.TellAsync(where, store, pinned, lines.Add).GetAwaiter().GetResult();
+            System.Net.Http.HttpRequestMessage? request = heard.Requests.SingleOrDefault();
+            h.Expect(told == UninstallNotice.Told && request is not null && request.Method == System.Net.Http.HttpMethod.Post && request.RequestUri == new Uri(server + "/api/device/uninstall"), "the uninstall posts to the server's route on the school's own server");
+            h.Expect(request?.Headers.Authorization is { Scheme: "Bearer" } bearer && bearer.Parameter == System.Buffers.Text.Base64Url.EncodeToString(secret), "with the device credential, as every credentialed call presents it");
+            h.Expect(request is not null && request.Content is null, "and no body and no content type, which the route would refuse with an empty body");
+            h.Expect(lines.Contains("the school was told this computer is being uninstalled"), "said in the log");
+        }
+
+        using (var refusing = new System.Net.Http.HttpMessageInvoker(new Answering(System.Net.HttpStatusCode.Unauthorized)))
+        {
+            h.Expect(SchoolNotice.TellAsync(where, store, refusing, lines.Add).GetAwaiter().GetResult() == UninstallNotice.NotTold, "a refusal is not counted as told");
+        }
+
+        using (var silent = new System.Net.Http.HttpMessageInvoker(new Answering(null)))
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            UninstallNotice told = SchoolNotice.TellAsync(where, store, silent, lines.Add, TimeSpan.FromMilliseconds(300)).GetAwaiter().GetResult();
+            h.Expect(told == UninstallNotice.NotTold && clock.Elapsed < TimeSpan.FromSeconds(5), "a school that does not answer is given up on in its time, and is not counted as told");
+        }
+
+        var nothing = new CredentialStore(Path.Combine(root, "none-" + Guid.NewGuid().ToString("N")));
+        var unused = new Answering(System.Net.HttpStatusCode.OK);
+        using (var pinned = new System.Net.Http.HttpMessageInvoker(unused))
+        {
+            h.Expect(SchoolNotice.TellAsync(where, nothing, pinned, lines.Add).GetAwaiter().GetResult() == UninstallNotice.NoSchool && unused.Requests.Count == 0, "with no credential kept, nothing is sent: a computer never set up with a school has no school to tell");
+        }
+
+        h.Expect(UninstallCopy.Done([], UninstallNotice.Told).EndsWith(UninstallCopy.SchoolTold, StringComparison.Ordinal) && UninstallCopy.Done([], UninstallNotice.NotTold).EndsWith(UninstallCopy.SchoolNotTold, StringComparison.Ordinal), "what the parent reads at the end says whether the school was told");
+        h.Expect(UninstallCopy.Done([], UninstallNotice.NoSchool).EndsWith(UninstallCopy.NoSchoolToTell, StringComparison.Ordinal) && !UninstallCopy.Done([], UninstallNotice.NoSchool).Contains("stopped connecting", StringComparison.Ordinal), "and a computer never set up with a school is told there was none to tell, never that a school will see it stop connecting");
+        h.Expect(!UninstallCopy.Ask.Contains("no longer supervised", StringComparison.Ordinal) && UninstallCopy.Ask.Contains("If this computer can reach", StringComparison.Ordinal), "and the question before it promises nothing it cannot keep");
+        string[] overclaims = [.. UninstallCopy.All.Where(text => Overclaim.Rule.IsMatch(text))];
+        h.Expect(overclaims.Length == 0, overclaims.Length == 0 ? "no word of the uninstall's claims more than is true" : "overclaims: " + string.Join(" / ", overclaims));
+    }
+
+    // A server that answers every request with the status given, or never answers (null) until the caller gives up; it keeps what it was sent.
+    private sealed class Answering(System.Net.HttpStatusCode? status) : System.Net.Http.HttpMessageHandler
+    {
+        public List<System.Net.Http.HttpRequestMessage> Requests { get; } = [];
+
+        protected override async Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add(request);
+            if (status is null)
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+            }
+
+            return new System.Net.Http.HttpResponseMessage(status ?? System.Net.HttpStatusCode.OK);
         }
     }
 }

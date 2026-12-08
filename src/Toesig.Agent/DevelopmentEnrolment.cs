@@ -49,9 +49,12 @@ internal static class DevelopmentEnrolment
 
         LaunchConfigurationFile.Write(configuration, where);
         string code = Console.In.ReadLine()?.Trim() ?? "";
-        using var http = new HttpClient(AgentConnections.Handler(where, log.Write));
+        // Wired as setup's program wires it, the check's verdicts given to its steps, so what a live run reads is what a parent would
+        // (W35-S22-AC11).
+        var verdicts = new HandshakeVerdicts();
+        using var http = new HttpClient(AgentConnections.Handler(where, log.Write, verdicts));
         var steps = new NothingOfWindows(
-            new WindowsSetupSteps(where, new CredentialStore(credential, log.Write), http, version, AppContext.BaseDirectory, new ThemeCache(DevelopmentHooks.DataFolder ?? ThemeCache.DefaultFolder, where.Tenant), log.Write),
+            new WindowsSetupSteps(where, new CredentialStore(credential, log.Write), http, version, AppContext.BaseDirectory, new ThemeCache(DevelopmentHooks.DataFolder ?? ThemeCache.DefaultFolder, where.Tenant), log.Write, verdicts),
             log.Write);
         var flow = new SetupFlow(steps);
         string? stopped = DriveAsync(flow, code).GetAwaiter().GetResult();

@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using Toesig.Agent.Core.Configuration;
 using Toesig.Agent.Core.Enrolment;
+using Toesig.Agent.Core.Setup;
 using Toesig.Agent.Core.Transport;
 
 namespace Toesig.Agent.Tests;
@@ -49,6 +50,7 @@ internal static class EnrolmentTests
         try
         {
             NothingSent(h, folder);
+            ToldApart(h, folder);
 #if TOESIG_DEVELOPMENT
             Redeemed(h, folder);
             Refusals(h, folder);
@@ -105,6 +107,82 @@ internal static class EnrolmentTests
         h.Expect(!EnrolmentClient.TryReadAnswer(Encoding.UTF8.GetBytes($"{{\"deviceId\":\"{device}\",\"credential\":\"{credential}\",\"reEnrolled\":\"no\"}}"), out _, out _, out _) && !EnrolmentClient.TryReadAnswer(Encoding.UTF8.GetBytes("[]"), out _, out _, out _) && !EnrolmentClient.TryReadAnswer(Encoding.UTF8.GetBytes("{"), out _, out _, out _), "and so are a field of the wrong kind, an answer that is no object and one that is not JSON");
     }
 
+    // @ac(W35-S22-AC11) A connection setup could not make secure is said as one of three things, in the Mac's words, as the Mac tells them
+    // apart (W18-S7-AC2): a chain this computer does not trust, a valid certificate that is not the pinned server's, and a handshake that
+    // failed below the agent's own check. Each sends the parent somewhere different, none to their internet connection, and only an
+    // enrolment, before anything is set up, says that nothing has been.
+    private static void ToldApart(Harness h, string folder)
+    {
+        h.Section("a connection setup could not make secure is said as one of three things, in the Mac's words (W35-S22-AC11, as W18-S7-AC2)");
+
+        using var authority = new TestAuthority();
+        using var server = new TestHttpsServer(authority.Server, _ => new ServedAnswer(201, "{}"));
+        using var plain = new TestFileServer();
+        Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>> toPlain = (_, cancel) => TestHttpsServer.Open(plain.Port, cancel);
+
+        // A chain this computer does not trust: the test's authority, no anchor, and so only the system's roots.
+        LaunchConfiguration roots = Configure([TestAuthority.PinOf(authority.Server)], anchor: null);
+        EnrolmentResult chain = Redeem(roots, new CredentialStore(Path.Combine(folder, "told-chain", "credential")), server.Connect, Code, out _);
+        h.Expect(chain.Outcome == EnrolmentOutcome.CertificateRefused && SetupCopy.ForEnrolment(chain) == $"{SetupCopy.CertificateNotAccepted} {SetupCopy.NothingSetUpYet}", $"a chain this computer does not trust: its certificate not accepted, in the Mac's words ({chain.Outcome})");
+
+        // A server that answers in plain HTTP: the handshake fails before the agent's check is asked anything.
+        EnrolmentResult below = Redeem(roots, new CredentialStore(Path.Combine(folder, "told-below", "credential")), toPlain, Code, out List<string> belowSaid);
+        h.Expect(below.Outcome == EnrolmentOutcome.ConnectionNotSetUp && SetupCopy.ForEnrolment(below) == $"{SetupCopy.ConnectionNotSetUp} {SetupCopy.NothingSetUpYet}", $"a handshake that fails below the agent's own check: the connection not set up, in the Mac's words, never blamed on the certificate ({below.Outcome})");
+        h.Expect(!belowSaid.Any(line => line.Contains("certificate", StringComparison.Ordinal)), "and the log does not say a certificate was refused, since none was");
+
+        string[] three = [SetupCopy.CertificateNotAccepted, SetupCopy.ServerNotRecognised, SetupCopy.ConnectionNotSetUp];
+        h.Expect(three.Distinct().Count() == 3 && three.All(text => !text.Contains("internet connection", StringComparison.Ordinal) && text.Contains("Please tell the school and show them this message.", StringComparison.Ordinal)), "the three are three sentences, each sending the parent to the school with the message, none to their internet connection, which works in all three");
+        DeviceAnswer[] refusals = [DeviceAnswer.CertificateRefused, DeviceAnswer.ServerNotRecognised, DeviceAnswer.ConnectionNotSetUp];
+        h.Expect(refusals.Select(SetupCopy.ForAnswer).SequenceEqual(three) && !refusals.Any(answer => SetupCopy.ForAnswer(answer).Contains(SetupCopy.NothingSetUpYet, StringComparison.Ordinal)), "after a code is redeemed the same three are said without saying nothing has been set up, which would no longer be true");
+
+        // @ac(W35-S22-AC10) A server reached that never answers: the enrolment's own wait runs out, and that is said in the Mac's words for
+        // a server that did not answer in time (W15-S1-AC1), never as one that could not be reached. The listener takes the connection into
+        // its queue and nothing ever answers it.
+        var silent = new TcpListener(IPAddress.Loopback, 0);
+        silent.Start();
+        try
+        {
+            int port = ((IPEndPoint)silent.LocalEndpoint).Port;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            EnrolmentResult quiet = Redeem(roots, new CredentialStore(Path.Combine(folder, "told-quiet", "credential")), (_, cancel) => TestHttpsServer.Open(port, cancel), Code, out List<string> quietSaid, wait: TimeSpan.FromSeconds(2));
+            watch.Stop();
+            h.Expect(quiet.Outcome == EnrolmentOutcome.TimedOut && SetupCopy.ForEnrolment(quiet) == $"{SetupCopy.ServerTimedOut} {SetupCopy.CodeMayBeUsed}", $"a server reached that never answers: not answered in time, in the Mac's words, never 'could not reach' ({quiet.Outcome})");
+            h.Expect(!SetupCopy.ForEnrolment(quiet).Contains(SetupCopy.NothingSetUpYet, StringComparison.Ordinal), "and never that nothing has been set up, since the server may have taken the code before its answer was lost");
+            h.Expect(watch.Elapsed < TimeSpan.FromSeconds(10) && quietSaid.Any(line => line.Contains("did not answer the enrolment in time", StringComparison.Ordinal)), $"once the wait has run out, and said so in the log ({watch.Elapsed.TotalSeconds:0.0} s)");
+            h.Expect(SetupCopy.ForEnrolment(quiet) != SetupCopy.ForEnrolment(new EnrolmentResult(EnrolmentOutcome.Unreachable)) && SetupCopy.ForAnswer(DeviceAnswer.TimedOut) == SetupCopy.ServerTimedOut, "and it is not the sentence for a server that could not be reached, before a code or after it");
+            var stored = new CredentialStore(Path.Combine(folder, "told-quiet-device", "credential"));
+            stored.Save(roots, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
+            using var quietHttp = new HttpClient(AgentConnections.Handler(roots, null, (_, cancel) => TestHttpsServer.Open(port, cancel), new HandshakeVerdicts()));
+            h.Expect(new DeviceClient(roots, stored, quietHttp) { Wait = TimeSpan.FromSeconds(2) }.StatusAsync().GetAwaiter().GetResult() == DeviceAnswer.TimedOut, "and setup's own calls after the code are told apart the same way");
+        }
+        finally
+        {
+            silent.Stop();
+        }
+
+#if TOESIG_DEVELOPMENT
+        // A chain trusted through the dev stack's anchor whose key no pin names: a server that is not the one this copy was set up for.
+        LaunchConfiguration otherPin = Configure([Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes("another key")))], authority.WriteRoot(folder));
+        EnrolmentResult pin = Redeem(otherPin, new CredentialStore(Path.Combine(folder, "told-pin", "credential")), server.Connect, Code, out _);
+        h.Expect(pin.Outcome == EnrolmentOutcome.ServerNotRecognised && SetupCopy.ForEnrolment(pin) == $"{SetupCopy.ServerNotRecognised} {SetupCopy.NothingSetUpYet}", $"a valid certificate whose key no pin names: not the server this copy was set up for, in the Mac's words ({pin.Outcome})");
+
+        // Setup's own calls after the code, with the computer's credential: the same three told apart, and the verdict forgotten between
+        // calls, so a refusal before never names the next failure.
+        var store = new CredentialStore(Path.Combine(folder, "told-device", "credential"));
+        store.Save(otherPin, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
+        var verdicts = new HandshakeVerdicts();
+        using (var http = new HttpClient(AgentConnections.Handler(otherPin, null, server.Connect, verdicts)))
+        {
+            h.Expect(new DeviceClient(otherPin, store, http, null, verdicts).StatusAsync().GetAwaiter().GetResult() == DeviceAnswer.ServerNotRecognised, "setup's own call to a valid server whose key no pin names: not the server this copy was set up for");
+        }
+
+        using (var http = new HttpClient(AgentConnections.Handler(otherPin, null, toPlain, verdicts)))
+        {
+            h.Expect(new DeviceClient(otherPin, store, http, null, verdicts).StatusAsync().GetAwaiter().GetResult() == DeviceAnswer.ConnectionNotSetUp, "and the next, to a server that answers in plain HTTP, is the connection not set up, never the refusal before it");
+        }
+#endif
+    }
+
     private static void NothingSent(Harness h, string folder)
     {
         h.Section("nothing sent where nothing should be");
@@ -119,7 +197,7 @@ internal static class EnrolmentTests
 
         EnrolmentResult untrusted = Redeem(where, store, server.Connect, Code, out List<string> said);
         h.Expect(untrusted.Outcome == EnrolmentOutcome.CertificateRefused && server.Requests.Count == 0, "a server whose chain this computer does not trust is refused at the handshake, however its pin matches, and is sent no request");
-        h.Expect(said.Any(line => line.Contains("could not be trusted", StringComparison.Ordinal)), "saying so in the log");
+        h.Expect(said.Any(line => line.Contains("could not be made secure (CertificateNotAccepted)", StringComparison.Ordinal)), "saying so in the log");
         h.Expect(store.Load(where, out _, out _) == CredentialState.None, "and nothing is kept");
 
         int closed = new Uri(TestFileServer.Nowhere()).Port;
@@ -142,7 +220,10 @@ internal static class EnrolmentTests
                 }
             });
             int port = ((IPEndPoint)dropping.LocalEndpoint).Port;
-            h.Expect(Redeem(where, store, (_, cancel) => TestHttpsServer.Open(port, cancel), Code, out _).Outcome == EnrolmentOutcome.Unreachable, "and so is a server that drops the connection during the handshake, which is no refusal of its certificate");
+            // Reached, and the handshake ended below the agent's own check: the connection not set up, in the Mac's words, never a refusal of
+            // a certificate nobody sent (W35-S22-AC11). Until W35-S22 this was said as a server that could not be reached.
+            EnrolmentResult dropped = Redeem(where, store, (_, cancel) => TestHttpsServer.Open(port, cancel), Code, out _);
+            h.Expect(dropped.Outcome == EnrolmentOutcome.ConnectionNotSetUp, $"and so is a server that drops the connection during the handshake: reached, the connection not set up, which is no refusal of its certificate ({dropped.Outcome})");
         }
         finally
         {
@@ -202,7 +283,7 @@ internal static class EnrolmentTests
 
         LaunchConfiguration otherPin = Configure([Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes("another key")))], authority.WriteRoot(folder));
         using var pinned = new TestHttpsServer(authority.Server, _ => new ServedAnswer(201, "{}"));
-        h.Expect(Redeem(otherPin, new CredentialStore(Path.Combine(folder, "other-pin", "credential")), pinned.Connect, Code, out List<string> unpinned).Outcome == EnrolmentOutcome.CertificateRefused && pinned.Requests.Count == 0 && unpinned.Any(line => line.Contains("not the pinned one", StringComparison.Ordinal)), "a server whose chain is trusted but whose key no pin names is refused, sent nothing, and said to be no pinned server");
+        h.Expect(Redeem(otherPin, new CredentialStore(Path.Combine(folder, "other-pin", "credential")), pinned.Connect, Code, out List<string> unpinned).Outcome == EnrolmentOutcome.ServerNotRecognised && pinned.Requests.Count == 0 && unpinned.Any(line => line.Contains("not the pinned one", StringComparison.Ordinal)), "a server whose chain is trusted but whose key no pin names is refused, sent nothing, and said to be no pinned server");
     }
 
     private static void Refusals(Harness h, string folder)
@@ -262,7 +343,8 @@ internal static class EnrolmentTests
         CredentialStore store,
         Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>> connect,
         string code,
-        out List<string> said)
+        out List<string> said,
+        TimeSpan? wait = null)
     {
         var lines = new List<string>();
         void Log(string line)
@@ -271,8 +353,13 @@ internal static class EnrolmentTests
             _said.Add(line);
         }
 
-        using var http = new HttpClient(AgentConnections.Handler(where, Log, connect));
-        EnrolmentResult result = new EnrolmentClient(where, store, http, Version, Log).RedeemAsync(code).GetAwaiter().GetResult();
+        // As setup makes it: the handler's check and the client share their verdicts (W35-S22-AC11).
+        var verdicts = new HandshakeVerdicts();
+        using var http = new HttpClient(AgentConnections.Handler(where, Log, connect, verdicts));
+        EnrolmentClient client = wait is { } shorter
+            ? new(where, store, http, Version, Log, verdicts) { Wait = shorter }
+            : new(where, store, http, Version, Log, verdicts);
+        EnrolmentResult result = client.RedeemAsync(code).GetAwaiter().GetResult();
         said = lines;
         return result;
     }

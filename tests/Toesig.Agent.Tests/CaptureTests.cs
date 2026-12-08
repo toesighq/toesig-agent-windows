@@ -255,6 +255,23 @@ internal static class CaptureTests
         loop.Tick(0);
         h.Expect(source.Captures.Select(c => c.Width).SequenceEqual([800, 1600, 1200, 1366]), "the source is asked for no more than each display is sent at, and a focused display narrower than 1,600 for its own width");
         h.Expect(source.Encoded.Select(e => e.Width).SequenceEqual([800, 1600, 1200, 1366]), "and each picture is encoded at that width");
+
+        // @ac(W35-S22-AC10) When a proctor leaves the focused view, the server's normal configuration brings the display back to a tile's
+        // width and the two-second ceiling, with nothing else asked (W4-S3-AC4).
+        h.Section("focus ended: the display goes back to a tile's width and the two-second ceiling (W35-S22-AC10, as W4-S3-AC4)");
+        var focusedSource = new FakeSource();
+        var focusLoop = new CaptureLoop(focusedSource);
+        var watched = new HeldMembership(Guid.NewGuid());
+        CaptureConfiguration focused = Configuration(watched.Id) with { CeilingMs = 1000, Modes = new Dictionary<int, DisplayMode> { [0] = DisplayMode.Focused } };
+        DisplayInfo[] wide = [new(0, "wide", 2560, 1440, true)];
+        focusLoop.Start(watched, focused, wide);
+        focusLoop.Tick(0);
+        focusedSource.Level = 40;
+        h.Expect(focusLoop.Tick(1000) is [FrameReady] && focusedSource.Captures[^1].Width == 1600, "focused: a changed screen every second, at 1,600 pixels");
+        h.Expect(focusLoop.Reconfigure(Configuration(watched.Id)) == ReconfigureOutcome.Applied, "the normal configuration, sent when the proctor leaves the focused view, is applied");
+        focusedSource.Level = 80;
+        h.Expect(focusLoop.Tick(2000) is [NothingToSend], "a second after the last picture, a changed screen now waits: the ceiling is two seconds again");
+        h.Expect(focusLoop.Tick(3000) is [FrameReady] && focusedSource.Captures[^1].Width == 800 && focusedSource.Encoded[^1].Width == 800, "at two seconds it is sent, captured and encoded at a tile's 800 pixels again");
     }
 
     private static void StillKeyframe(Harness h)

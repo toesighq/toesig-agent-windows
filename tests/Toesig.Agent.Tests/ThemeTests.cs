@@ -80,7 +80,7 @@ internal static class ThemeTests
         h.Expect(kept is { DisplayName: "Ridge High", AccentColour: "#1a4d8f", HasLogo: true, Version: 3, ETag: "\"v3\"" } && kept.Logo!.SequenceEqual(logo), "what was kept is read back whole, the logo with it");
         h.Expect(new ThemeCache(place, Guid.NewGuid()).Read() is null, "and only for the school it was kept for: enrolled with another, the old school is never named");
 
-        string tokens = Path.Combine(place, "theme.json");
+        string tokens = cache.TokensPath;
         string stamp = "\"tenantId\":\"" + _tenant.ToString("D") + "\",";
         File.WriteAllText(tokens, "{" + stamp + "\"displayName\":\"Ridge High\",\"accentColour\":\"#ffff00\",\"foregroundColour\":\"#ffffff\",\"hasLogo\":false}");
         h.Expect(cache.Read() is null, "a file edited to an unreadable pair is read as no branding, never shown");
@@ -94,12 +94,22 @@ internal static class ThemeTests
         h.Expect(cache.Read() is null, "tokens past 16 KiB are not read");
 
         cache.Write(new ThemeTokens("Ridge High", "#1a4d8f", "#ffffff", true, 4, "\"v4\"", logo));
-        File.WriteAllBytes(Path.Combine(place, "theme-logo.bin"), Encoding.ASCII.GetBytes("not an image at all"));
+        File.WriteAllBytes(cache.LogoPath, Encoding.ASCII.GetBytes("not an image at all"));
         h.Expect(cache.Read() is { HasLogo: false, Logo: null, DisplayName: "Ridge High", ETag: null }, "a logo file replaced by something that is not an image is left out, the name and colours kept, and the ETag dropped so the logo is fetched again");
-        File.Delete(Path.Combine(place, "theme-logo.bin"));
+        File.Delete(cache.LogoPath);
         h.Expect(cache.Read() is { HasLogo: false, ETag: null }, "and so is a logo file taken away");
         cache.Write(new ThemeTokens("Ridge High", "#1a4d8f", "#ffffff", false, 5, "\"v5\"", null));
-        h.Expect(cache.Read() is { HasLogo: false, ETag: "\"v5\"" } && !File.Exists(Path.Combine(place, "theme-logo.bin")), "a theme without a logo keeps its ETag, and no logo file is left");
+        h.Expect(cache.Read() is { HasLogo: false, ETag: "\"v5\"" } && !File.Exists(cache.LogoPath), "a theme without a logo keeps its ETag, and no logo file is left");
+
+        // @ac(W35-S22-AC10) Re-enrolled with another school while the agent for the old one still runs (W18-S8-AC6): setup keeps the new
+        // school's branding and the old agent refreshes its own after it, in the same folder.
+        h.Section("re-enrolled with another school while the old school's agent still runs, neither school's branding is written over (W35-S22-AC10, as W18-S8-AC6)");
+        var newSchool = new ThemeCache(place, Guid.NewGuid());
+        newSchool.Write(new ThemeTokens("Valley Primary", "#2f6f4e", "#ffffff", true, 1, "\"n1\"", logo));
+        cache.Write(new ThemeTokens("Ridge High", "#1a4d8f", "#ffffff", false, 6, "\"v6\"", null));
+        h.Expect(newSchool.Read() is { DisplayName: "Valley Primary", HasLogo: true, ETag: "\"n1\"" }, "the new school's branding, kept by setup, is still there after the old agent's refresh: its preview is never left without it");
+        h.Expect(cache.Read() is { DisplayName: "Ridge High", HasLogo: false }, "and the old agent reads only its own, never the new school's");
+        h.Expect(newSchool.TokensPath != cache.TokensPath && newSchool.LogoPath != cache.LogoPath, "each school's branding in files of its own");
     }
 
     private static void OnTheIndicator(Harness h, string folder)
@@ -181,7 +191,7 @@ internal static class ThemeTests
         var said = new List<string>();
         var client = new ThemeClient(where, store, cache, http, said.Add) { RequestTimeout = TimeSpan.FromMilliseconds(500) };
         ThemeRefresh Refresh() => client.RefreshAsync().GetAwaiter().GetResult();
-        void Forget() => File.Delete(Path.Combine(folder, "fetched", "theme.json"));
+        void Forget() => File.Delete(cache.TokensPath);
 
         h.Expect(Refresh() == ThemeRefresh.NotEnrolled && calls == 0, "not enrolled: nothing is asked, there being no credential to ask with");
         byte[] secret = RandomNumberGenerator.GetBytes(32);
@@ -221,7 +231,7 @@ internal static class ThemeTests
         h.Expect(Refresh() == ThemeRefresh.Updated && calls == before + 2 && cache.Read() is { HasLogo: true, ETag: Weak }, "so the next refresh asks again, and the logo comes back");
 
         answer = "no logo";
-        h.Expect(Refresh() == ThemeRefresh.Updated && cache.Read() is { HasLogo: false, Logo: null } && !File.Exists(Path.Combine(folder, "fetched", "theme-logo.bin")), "a theme that loses its logo loses the logo kept");
+        h.Expect(Refresh() == ThemeRefresh.Updated && cache.Read() is { HasLogo: false, Logo: null } && !File.Exists(cache.LogoPath), "a theme that loses its logo loses the logo kept");
 
         answer = "held";
         var waiting = System.Diagnostics.Stopwatch.StartNew();

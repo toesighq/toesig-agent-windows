@@ -23,8 +23,92 @@ internal static class ExtensionChannelTests
     {
         Framing(h);
         Pipe(h);
+        Stalled(h);
         Registration(h);
         Bridge(h);
+    }
+
+    // @ac(W35-S22-AC10) A browser that stops reading is let go within the channel's patience, said in the log, and the other browser is
+    // still reached, at once once it is gone (W26-S8-AC2): a write to a stalled peer never holds the agent for longer than that.
+    private static void Stalled(Harness h)
+    {
+        h.Section("a browser that stops reading is let go within seconds, and the other browser is still reached (W35-S22-AC10, as W26-S8-AC2)");
+
+        string name = "Toesig.Extension.Test." + Guid.NewGuid().ToString("N");
+        var said = new List<string>();
+        using var pipe = new ExtensionPipe(name, line =>
+        {
+            lock (said)
+            {
+                said.Add(line);
+            }
+        });
+        pipe.Start();
+        using var stalled = Connect(name);
+        using var reading = Connect(name);
+        h.Expect(Eventually.Reaches(() => pipe.Connected, 2), "two browsers hold the channel, one of which never reads");
+
+        int frames = 0;
+        using var stopReading = new CancellationTokenSource();
+        Task drain = Task.Run(async () =>
+        {
+            try
+            {
+                while (await LocalFraming.ReadAsync(reading, stopReading.Token).ConfigureAwait(false) is not null)
+                {
+                    Interlocked.Increment(ref frames);
+                }
+            }
+            catch (Exception error) when (error is OperationCanceledException or IOException or ObjectDisposedException)
+            {
+                // The reader stopped with the test.
+            }
+        });
+
+        // Frames larger than the pipe's buffers on both sides, sent until the one that never reads is let go.
+        byte[] large = new byte[32 * 1024];
+        var watch = Stopwatch.StartNew();
+        while (watch.Elapsed < TimeSpan.FromSeconds(30) && pipe.Connected == 2)
+        {
+            _ = pipe.SendAsync(large).GetAwaiter().GetResult();
+        }
+
+        watch.Stop();
+        // A fixed bound, never the channel's own patience, which is what this holds to a few seconds.
+        h.Expect(pipe.Connected == 1 && watch.Elapsed < TimeSpan.FromSeconds(10), $"the browser that stopped reading is let go within ten seconds ({watch.Elapsed.TotalSeconds:0.0} s, the channel's patience being {ExtensionPipe.SendPatience.TotalSeconds:0} s)");
+        bool logged;
+        lock (said)
+        {
+            logged = said.Any(line => line.Contains("stopped reading, so it was let go", StringComparison.Ordinal));
+        }
+
+        h.Expect(logged, "said in the log");
+
+        // What it was sent before it stalled is still in its pipe; read past that, the connection's end comes from the agent's side.
+        bool ended = false;
+        var draining = Stopwatch.StartNew();
+        byte[] drained = new byte[64 * 1024];
+        try
+        {
+            while (!ended && draining.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                ended = stalled.ReadAsync(drained).AsTask().WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult() == 0;
+            }
+        }
+        catch (Exception error) when (error is IOException or TimeoutException)
+        {
+            ended = error is IOException;
+        }
+
+        h.Expect(ended, "and its connection closed by the agent: read past what it was sent, the pipe ends");
+        int before = Volatile.Read(ref frames);
+        var quick = Stopwatch.StartNew();
+        bool sent = pipe.SendAsync(Encoding.UTF8.GetBytes("after")).GetAwaiter().GetResult();
+        quick.Stop();
+        h.Expect(before > 0, $"the other browser was reached while the first stalled ({before} frames)");
+        h.Expect(sent && Eventually.Reaches(() => Volatile.Read(ref frames) > before ? 1 : 0, 1) && quick.Elapsed < TimeSpan.FromSeconds(1), $"and is reached at once now the stalled one is gone ({quick.Elapsed.TotalMilliseconds:0} ms)");
+        stopReading.Cancel();
+        _ = drain.Wait(TimeSpan.FromSeconds(5));
     }
 
     private static void Framing(Harness h)

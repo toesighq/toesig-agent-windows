@@ -43,6 +43,8 @@ public sealed class AgentSession : IFrameSink, IDisposable
 
     // The membership a release is ending, marked before anything else is done, so no exam work queued behind the release opens anything under it.
     private volatile object? _releasing;
+    private int _withdrawn;
+    private int _ignoredAfterWithdrawal;
 
     // What the extension said, waiting to go (W35-S14-AC3): one send at a time, the newest tab list only, and activity held to a budget,
     // so neither a flood from the student's own computer nor a slow connection queues without end, and what waits goes only if its
@@ -162,6 +164,13 @@ public sealed class AgentSession : IFrameSink, IDisposable
     /// <summary>The capture service, which the beat asks whether capture is interrupted.</summary>
     public CaptureService Capture => _capture;
 
+    /// <summary>
+    /// A consent withdrawal (W12-S7-AC3, W35-S22-AC1), raised once with what the household is to read: the server's headline and the
+    /// paragraphs of its body, cleaned (WithdrawalCopy.FromServer); never its steps for removing Toesig, which are a Mac's. The agent then
+    /// stops its link and is not started again (the program, ExitCodes.Clean).
+    /// </summary>
+    public event Action<string, IReadOnlyList<string>>? Withdrawn;
+
     public Task<bool> SendFrameAsync(byte[] frame) => _connection.SendBinaryAsync(frame);
 
     public Task<bool> SendMessageAsync(byte[] message) => _connection.SendTextAsync(message);
@@ -224,6 +233,18 @@ public sealed class AgentSession : IFrameSink, IDisposable
 
     private void Handle(AcceptedMessage message)
     {
+        // Once consent is withdrawn nothing more is acted on, whatever arrives before the link is stopped (the security review of W35's
+        // fifty-first milestone, M1): the agent holds itself to the withdrawal, never only the server's ordering. Said once.
+        if (Volatile.Read(ref _withdrawn) == 1)
+        {
+            if (Interlocked.Exchange(ref _ignoredAfterWithdrawal, 1) == 0)
+            {
+                _log($"a {message.Schema} arrived after consent was withdrawn, and nothing that arrives now is acted on");
+            }
+
+            return;
+        }
+
         switch (message.Schema)
         {
             case "AdmitDirective":
@@ -319,7 +340,50 @@ public sealed class AgentSession : IFrameSink, IDisposable
                 }
 
                 break;
+            case "WithdrawDirective":
+                Withdraw(message.Body);
+                break;
         }
+    }
+
+    // A consent withdrawal: once. The relay sends it only after the release it made is confirmed (ADR-0015), so no membership is held; one
+    // somehow still held is let go on this computer first, every effect stopped and nothing acknowledged, since no release was sent for it.
+    private void Withdraw(JsonElement body)
+    {
+        if (Interlocked.Exchange(ref _withdrawn, 1) == 1)
+        {
+            return;
+        }
+
+        if (_effects.Held is { IsActive: true } still)
+        {
+            _log("a withdrawal arrived while a membership was still held, so it is let go on this computer before anything else");
+            _releasing = still.Id;
+
+            // In a release's order, and what did not stop said as a release would say it (the reviews of W35's fifty-first milestone):
+            // nothing is acknowledged, since no release was sent for it, so the log is the only place a partial one could show.
+            string? videoRunning = _video?.StopAll();
+            bool examStopped = _exam?.StopForRelease() ?? true;
+            EffectOutcome outcome = _effects.ApplyRelease(still.Id, [MembershipEffects.CaptureStop, MembershipEffects.PolicyLift, MembershipEffects.IndicatorClear]);
+            foreach (FailedEffect failed in outcome.Failed)
+            {
+                _log($"letting the membership go for the withdrawal, {failed.Effect} failed: {failed.Detail}");
+            }
+
+            if (videoRunning is not null)
+            {
+                _log($"letting the membership go for the withdrawal, live video did not stop: {videoRunning}");
+            }
+
+            if (!examStopped)
+            {
+                _log("letting the membership go for the withdrawal, the exam's camera or microphone did not stop, or its notice did not clear");
+            }
+        }
+
+        (string headline, IReadOnlyList<string> paragraphs) = WithdrawalCopy.FromServer(Text(body, "headline"), Text(body, "body"));
+        _log("consent was withdrawn: supervision has stopped on this computer, and the household is told why");
+        Withdrawn?.Invoke(headline, paragraphs);
     }
 
     // A message of the student's own, for the membership whose indicator is on the screen: built, checked against the schema and handed to
@@ -1007,10 +1071,8 @@ public sealed class AgentSession : IFrameSink, IDisposable
         }
 
         ReconfigureOutcome outcome = _capture.Configure(configuration);
-        if (outcome != ReconfigureOutcome.Applied)
-        {
-            _log($"a capture configuration was not applied ({outcome})");
-        }
+        // Each one applied is written down, so a focus a proctor asked for can be followed from the server's record to the agent's (W35-S22-AC9).
+        _log(outcome == ReconfigureOutcome.Applied ? $"a capture configuration was applied: {configuration.Describe()}" : $"a capture configuration was not applied ({outcome})");
     }
 
     private void Acknowledge(Guid membership, Func<Guid, Guid, Guid, EffectOutcome, byte[]> build, Func<ReadOnlyMemory<byte>, string?> problem, string what, EffectOutcome outcome)

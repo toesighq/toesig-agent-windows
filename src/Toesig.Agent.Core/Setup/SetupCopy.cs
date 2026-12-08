@@ -97,7 +97,18 @@ public static class SetupCopy
 
     public const string IndicatorTitle = "What your child will see";
 
-    public const string IndicatorBody = "While a school session is supervised, this bar is shown at the top of the screen, naming the room and the school. It is a preview now: nothing is being captured.";
+    // The Mac's words (W18-S8-AC13, W35-S22-AC3): until W35-S22 this said "It is a preview now: nothing is being captured", which setup
+    // cannot know, since it can be opened while the agent runs and a student is admitted; the Mac removed the same claim in W20.
+    public const string IndicatorBody = "Whenever a teacher is watching, a notice like this stays on the screen. If it is not there, nothing is being watched.";
+
+    /// <summary>The first line of the indicator's preview, in the Mac's words: what the picture is, never whether anything is being watched.</summary>
+    public const string IndicatorPreviewMarker = "Preview. This is only what the notice will look like.";
+
+    /// <summary>When the preview could not be drawn, so there is nothing for the parent to have seen, in the Mac's words.</summary>
+    public const string IndicatorPreviewFailed = "Toesig could not show the notice on your screen, so there is nothing to look at yet. Press the button again. If it still does not appear, tell the school.";
+
+    /// <summary>A close asked for while the school is being asked something, held until it has answered (W35-S22-AC7).</summary>
+    public const string ClosingOnceAnswered = "Setup is waiting for the school to answer, and closes as soon as it has.";
 
     public const string SeenButton = "I have seen it";
 
@@ -125,6 +136,31 @@ public static class SetupCopy
             : $"Toesig was not added to {string.Join(" or ", missed)}. Your child's teacher will be told which browsers are covered and which are not. You can add it later.";
     }
 
+    // Three sentences for the three ways a connection is not made secure, in the Mac's words (W35-S22-AC11, the Mac's W18-S7-AC2): each
+    // sends the parent somewhere different, and none to their internet connection, which is working in all three. Until W35-S22 all three
+    // were one sentence that blamed the computer's clock.
+
+    /// <summary>The certificate did not validate, or could not be shown not revoked.</summary>
+    public const string CertificateNotAccepted = "This computer reached the school's server but did not accept its certificate, so Toesig stopped. That usually means the certificate has expired, or was issued by someone this computer does not trust. This is not something you can fix. Please tell the school and show them this message.";
+
+    /// <summary>The certificate validated and was not the school's server this copy of Toesig was set up for.</summary>
+    public const string ServerNotRecognised = "This computer reached a server that is not the one this copy of Toesig was set up to talk to, so Toesig stopped. The school may have changed its server since this copy was made. This is not something you can fix. Please tell the school and show them this message.";
+
+    /// <summary>The handshake failed below the agent's own check, which refused nothing.</summary>
+    public const string ConnectionNotSetUp = "This computer reached the school's server but could not set up the connection Toesig needs, so Toesig stopped. Something between this computer and the server may be in the way, or Windows may have refused the connection. This is not something you can fix by waiting. Please tell the school and show them this message.";
+
+    /// <summary>Said after one of the three while nothing is yet set up: before a code is redeemed, as the Mac says it.</summary>
+    public const string NothingSetUpYet = "Nothing has been set up yet.";
+
+    /// <summary>
+    /// Reached, and no answer within the wait, in the Mac's words (W35-S22-AC10, W15-S1-AC1): told apart from a server that could not be
+    /// reached, since the one sends the parent to wait and the other to their connection.
+    /// </summary>
+    public const string ServerTimedOut = "The school's server was reached but did not answer in time. That is usually the server being busy rather than anything on this computer. Wait a few minutes and try again. If it keeps happening, tell the school.";
+
+    /// <summary>After an enrolment that was not answered in time: the server may have taken the code before its answer was lost.</summary>
+    public const string CodeMayBeUsed = "If the code is refused when you try again, it may have been used before the answer was lost: please ask the school for a new one.";
+
     /// <summary>The sentence for a call to the server that did not go as it should.</summary>
     public static string ForAnswer(DeviceAnswer answer) => answer switch
     {
@@ -133,7 +169,10 @@ public static class SetupCopy
         DeviceAnswer.SchoolNotReady => "Your child's school has not finished setting up its part of the notice yet. Please try again later, or ask the school.",
         DeviceAnswer.Stale => DisclosureChanged,
         DeviceAnswer.Withdrawn => "Consent for this computer was withdrawn, so it cannot be set up again with this enrolment. Please ask your child's school for a new code.",
-        DeviceAnswer.CertificateRefused => "Toesig could not confirm it was talking to your child's school, so it stopped. Please check this computer's date and time, then try again.",
+        DeviceAnswer.CertificateRefused => CertificateNotAccepted,
+        DeviceAnswer.ServerNotRecognised => ServerNotRecognised,
+        DeviceAnswer.ConnectionNotSetUp => ConnectionNotSetUp,
+        DeviceAnswer.TimedOut => ServerTimedOut,
         DeviceAnswer.Unreachable => "Toesig could not reach your child's school. Please check the internet connection, then try again.",
         _ => "Something went wrong talking to your child's school. Please try again.",
     };
@@ -152,10 +191,18 @@ public static class SetupCopy
                 "machine_already_enrolled" => "This computer is already enrolled with your child's school.",
                 "student_has_computer" => "Your child already has a computer enrolled with the school. Please ask the school to release it first.",
                 "code_predates_withdrawal" => "That code was issued before consent was withdrawn. Please ask the school for a new one.",
-                "computer_still_supervised" => "This computer is still supervised by another school. Please ask that school to release it first.",
+                // The Mac's words (W33-S4, W35-S22-AC4): it is the computer's own student, at the same school, who must be released; until
+                // W35-S22 this named "another school", which sent the parent to the wrong place.
+                "computer_still_supervised" => "This computer is still being supervised for the student it was set up for. The school has to release that student first, and then this code will work. Please ask the school.",
                 _ => "The school's server did not accept this computer. Please ask the school.",
             },
-            EnrolmentOutcome.CertificateRefused => ForAnswer(DeviceAnswer.CertificateRefused),
+            // A code not yet redeemed: nothing is set up, and the Mac says so.
+            EnrolmentOutcome.CertificateRefused => $"{CertificateNotAccepted} {NothingSetUpYet}",
+            EnrolmentOutcome.ServerNotRecognised => $"{ServerNotRecognised} {NothingSetUpYet}",
+            EnrolmentOutcome.ConnectionNotSetUp => $"{ConnectionNotSetUp} {NothingSetUpYet}",
+            // Never "nothing has been set up yet": the server may have taken the code before its answer was lost (the senior review of
+            // W35's fifty-first milestone, M3).
+            EnrolmentOutcome.TimedOut => $"{ServerTimedOut} {CodeMayBeUsed}",
             EnrolmentOutcome.Unreachable => ForAnswer(DeviceAnswer.Unreachable),
             EnrolmentOutcome.NoIdentity => "Toesig could not read this computer's identity, so the code was not sent. Please ask the school.",
             EnrolmentOutcome.NotKept => "The school enrolled this computer, but Toesig could not keep its enrolment. Please ask the school for a new code.",

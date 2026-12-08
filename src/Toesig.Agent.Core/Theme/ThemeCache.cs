@@ -7,15 +7,23 @@ public sealed record ThemeTokens(string DisplayName, string AccentColour, string
 
 /// <summary>
 /// The school's branding kept on this computer (W35-S6-AC3), so the indicator carries it offline and is never held up by the network:
-/// two files in the agent's own folder, the tokens and the logo, each written whole and then moved into place. The tokens carry the school
-/// they were fetched for, and are read only for that school (as W18-S8-AC6 on macOS), so a computer enrolled with another school never
-/// names the old one. Every read checks them again by the branding's rules, reading no more than the rules allow, so a file damaged or
+/// two files for each school in the agent's own folder, the tokens and the logo, each written whole and then moved into place. The tokens
+/// carry the school they were fetched for, and are read only for that school (as W18-S8-AC6 on macOS), so a computer enrolled with another
+/// school never names the old one, and an agent still running for the old school never writes over the new one's. Every read checks them again by the branding's rules, reading no more than the rules allow, so a file damaged or
 /// edited by hand is read as no branding, never shown as it is.
 /// </summary>
 public sealed class ThemeCache(string folder, Guid tenant)
 {
-    private readonly string _tokens = Path.Combine(folder, "theme.json");
-    private readonly string _logo = Path.Combine(folder, "theme-logo.bin");
+    // A pair of files for each school (W35-S22-AC10, as W18-S8-AC6 on macOS): an agent still running for the school this computer was
+    // enrolled with before can never write over the branding setup kept for the new one, so the new school's preview never loses it.
+    private readonly string _tokens = Path.Combine(folder, $"theme-{tenant:D}.json");
+    private readonly string _logo = Path.Combine(folder, $"theme-{tenant:D}-logo.bin");
+
+    /// <summary>The tokens' file, for the tests.</summary>
+    internal string TokensPath => _tokens;
+
+    /// <summary>The logo's file, for the tests.</summary>
+    internal string LogoPath => _logo;
 
     /// <summary>Where the agent keeps it: <c>%LOCALAPPDATA%\Toesig</c>.</summary>
     public static string DefaultFolder => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Toesig");
