@@ -53,6 +53,11 @@ internal static class InventoryTests
         h.Expect(AppSampler.Reduce(apps, fullTitle: true) is [{ Title: "Grade 9 worksheet - Edge" }, { Title: "notes.txt" }], "in one that does, each title, without control characters");
         h.Expect(AppSampler.Reduce([.. Enumerable.Range(0, 600).Select(i => new RunningApp(new string('n', 300), i, false, new string('t', 900)))], true) is { Count: 500 } many && many.All(app => app.Name.Length == 200 && app.Title!.Length == 500), "at most five hundred applications, each name 200 characters and each title 500");
 
+        // A Store app that has left its frame has only the frame's title to be named by, and that title can be a document's or a photo's.
+        RunningApp frame = WindowsAppInventory.LeftFrame(30, "photo.jpg - Photos");
+        h.Expect(frame.NamedByTitle && AppSampler.Reduce([frame, apps[1]], fullTitle: false) is [{ Name: AppSampler.NamedOnlyWithTitles, Title: null }, { Name: "Notepad", Title: null }], "a Store app named by its frame's title is named for what it is in a room that collects no titles, so the title never leaves as its name; an app named by its program keeps its name");
+        h.Expect(AppSampler.Reduce([frame], fullTitle: true) is [{ Name: "photo.jpg - Photos", Title: "photo.jpg - Photos" }], "and in a room that collects titles it keeps the frame's title as its name and its title");
+
         var sampler = new AppSampler();
         TimeSpan start = TimeSpan.FromHours(9);
         IReadOnlyList<RunningApp> one = AppSampler.Reduce(apps, false), two = AppSampler.Reduce([apps[0]], false);

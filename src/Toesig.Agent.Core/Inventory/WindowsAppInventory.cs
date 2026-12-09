@@ -90,7 +90,7 @@ public sealed partial class WindowsAppInventory : IAppInventory
 
             foreach ((int pid, string title) in hostless.Where(frame => frame.Title.Length > 0))
             {
-                apps.Add(new RunningApp(title, pid, false, title));
+                apps.Add(LeftFrame(pid, title));
             }
 
             // Names kept only for processes still listed: a pid Windows gives again is never named for the process before it.
@@ -102,6 +102,12 @@ public sealed partial class WindowsAppInventory : IAppInventory
 
         return apps;
     }
+
+    /// <summary>
+    /// A Store app that has left its frame, as the list holds it: named by the frame's title, since no program is there to name it by, and
+    /// marked as such, so the name goes only where titles are collected (AppSampler.Reduce).
+    /// </summary>
+    internal static RunningApp LeftFrame(int pid, string title) => new(title, pid, false, title) { NamedByTitle = true };
 
     /// <summary>
     /// Each application with a window the taskbar shows, in the student's session: its process, its name as the list gives it, its program's

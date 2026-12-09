@@ -1,0 +1,137 @@
+name: Release
+
+# A version tag, and nothing else, makes a release (W35-S18-AC1). First, only for a commit CI has passed as a push to main, so a tag pushed
+# before CI has finished stops here in seconds. Then the agent's x64 package is built from the tagged commit as CI builds it, checked with
+# CI's own package and release-agent checks (its tests ran in that CI run), hashed and kept as this run's artefact. Then a draft release is
+# made with it. The workflow never publishes a release: the maintainer reads the draft and publishes it by hand. While releases are
+# unsigned the package is the in-person tier's (ADR-0021), never a family's. ReleaseWorkflowTests holds every rule here and shows each one
+# failing.
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+jobs:
+  gate:
+    name: Only a commit CI passed as a push to main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: CI passed on this commit as a push to main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&branch=main&event=push&status=success" --jq '.total_count')
+          [ "${passed:-0}" -ge 1 ] || { echo "CI has not passed on ${GITHUB_SHA} as a push to main, so nothing is built or drafted; re-run this workflow once it has"; exit 1; }
+
+  package:
+    name: Build and check the release package
+    needs: gate
+    # GitHub's own runner on a named image, as CI's, so the build that will one day be signed does not change under us unannounced.
+    runs-on: windows-2025
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      sha256: ${{ steps.hash.outputs.sha256 }}
+    steps:
+      # Actions are pinned to a full commit, as in CI: a tag can be moved.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      # The version is the tag's own: v and three numbers, which the package and every program in it then carry.
+      - name: The version, from the tag
+        id: version
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "the tag $GITHUB_REF_NAME is not v and three numbers"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Restore, refusing any change to the lock files
+        run: dotnet restore Toesig.Agent.slnx --locked-mode
+
+      - name: Build, with every analyser warning an error
+        run: dotnet build Toesig.Agent.slnx --no-restore --configuration Release
+
+      # The package holds exactly its own files and the runtime's, each held to its list, as in CI. The in-person tier while releases are
+      # unsigned: never a family's.
+      - name: Package for x64, as the in-person tier
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Rid win-x64 -Out "$RUNNER_TEMP/package" -Tier IN_PERSON -Version "$VERSION"
+
+      # The packaged agent, run as the program a family runs, takes a configuration it can use and refuses a plain address and a trust
+      # anchor, as in CI.
+      - name: The packaged agent refuses a plain address and a trust anchor
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-release-agent.ps1 -Package "${{ runner.temp }}/package/toesig-agent-windows-x64"
+
+      # Hashed where it was built, so the draft job can show the package it puts in the release is this one. Read from standard input:
+      # sha256sum marks its line with a backslash when a file's name holds one, as a Windows path does.
+      - name: Hash the package
+        id: hash
+        shell: bash
+        run: |
+          sha=$(sha256sum < "$RUNNER_TEMP/package/toesig-agent-windows-x64.zip" | cut -d' ' -f1)
+          [[ "$sha" =~ ^[0-9a-f]{64}$ ]] || { echo "the package's SHA-256 could not be read"; exit 1; }
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the package as this run's artefact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: toesig-agent-windows-x64
+          path: ${{ runner.temp }}/package/toesig-agent-windows-x64.zip
+          if-no-files-found: error
+
+  draft:
+    name: Draft the release, never publish it
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The one job that may write: it makes the draft, and it checks nothing out.
+    permissions:
+      contents: write
+    steps:
+      - name: Download the package built above
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: toesig-agent-windows-x64
+          path: release
+
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.package.outputs.version }}
+          BUILT: ${{ needs.package.outputs.sha256 }}
+        run: |
+          sha=$(sha256sum < release/toesig-agent-windows-x64.zip | cut -d' ' -f1)
+          [[ "$BUILT" =~ ^[0-9a-f]{64}$ ]] && [ "$sha" = "$BUILT" ] || { echo "the package downloaded is not the one built"; exit 1; }
+          page="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}"
+          cat > notes.md <<EOF
+          **A pre-release, for review.** This build is unsigned and is not for families to install. Windows will warn that its publisher is unknown; a family that sees that warning should leave it as it is and tell the school. It is published so that the source and the build made from it can be read and checked, and for an install a school does in person with the family.
+
+          **Code signing policy.** Releases are not signed yet. How each release is built, who reviews it and who approves it is in the code signing policy: ${page}/README.md#code-signing-policy
+
+          **What is in it.** toesig-agent-windows-x64.zip, the agent for 64-bit Intel and AMD computers, version ${VERSION}, built by GitHub Actions from commit ${GITHUB_SHA}, the one this tag names, after CI passed on it. The build: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+
+          SHA-256 of toesig-agent-windows-x64.zip: ${sha}
+
+          **What it does and does not do:** ${page}/README.md
+
+          **What it collects, where it sends it and what it never does:** ${page}/PRIVACY.md
+          EOF
+          gh release create "$GITHUB_REF_NAME" release/toesig-agent-windows-x64.zip --repo "$GITHUB_REPOSITORY" --draft --prerelease --verify-tag --title "Toesig Agent for Windows ${VERSION}" --notes-file notes.md

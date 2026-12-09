@@ -5,7 +5,15 @@ namespace Toesig.Agent.Core.Inventory;
 
 /// <summary>An application running on the student's screen, as the list reports it.</summary>
 /// <param name="Title">The window's title, only in a room that collects titles (FULL_TITLE); null is "not collected here", never "unread".</param>
-public sealed record RunningApp(string Name, int Pid, bool IsForeground, string? Title);
+public sealed record RunningApp(string Name, int Pid, bool IsForeground, string? Title)
+{
+    /// <summary>
+    /// Whether the name is a window's title, as a Store app's is when the app has left its frame and no program is there to name it by. Such a
+    /// name is a title, so it goes only where titles are collected (the security review of the signing prerequisites, 2026-12-09: a frame's
+    /// title such as "photo.jpg - Photos" was sent as the name in a room that collects no titles).
+    /// </summary>
+    public bool NamedByTitle { get; init; }
+}
 
 /// <summary>The applications on the student's screen now, each with its window's title where one is readable.</summary>
 public interface IAppInventory
@@ -37,11 +45,21 @@ public sealed class AppSampler
     private string? _lastSignature;
     private TimeSpan? _lastSentAt;
 
-    /// <summary>The list as the room permits it: a title only where titles are collected, dropped here before anything else holds it.</summary>
+    /// <summary>What an application named by its window's title is called in a room that collects no titles.</summary>
+    public const string NamedOnlyWithTitles = "A Windows app, named only in a room that collects titles";
+
+    /// <summary>
+    /// The list as the room permits it: a title only where titles are collected, dropped here before anything else holds it, and so is a
+    /// name that is a window's title.
+    /// </summary>
     public static IReadOnlyList<RunningApp> Reduce(IReadOnlyList<RunningApp> apps, bool fullTitle)
     {
         ArgumentNullException.ThrowIfNull(apps);
-        return [.. apps.Take(500).Select(app => app with { Name = Bounded(app.Name, 200), Title = fullTitle && app.Title is { } title ? Bounded(title, 500) : null })];
+        return [.. apps.Take(500).Select(app => app with
+        {
+            Name = app.NamedByTitle && !fullTitle ? NamedOnlyWithTitles : Bounded(app.Name, 200),
+            Title = fullTitle && app.Title is { } title ? Bounded(title, 500) : null,
+        })];
     }
 
     /// <summary>

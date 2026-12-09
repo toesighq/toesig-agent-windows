@@ -1,0 +1,136 @@
+# Privacy policy: Toesig Agent for Windows
+
+Effective 9 December 2026. Published by Toesig (Pty) Ltd, a company registered in South Africa (2026/959034/07), Cape Town.
+
+This policy covers the program in this repository, the Toesig Agent for Windows: the small program a family installs on their
+child's Windows computer so that the child's school can supervise study at home. It is written from what the program's code
+does, and it changes when the code does; every change to it is in this repository's history. The [README](README.md) says the
+same things in more detail.
+
+## Who is responsible
+
+The school decides whether and how its students are supervised, which teachers can see what and how long anything is kept. It
+is the responsible party for its students' personal information under the Protection of Personal Information Act (POPIA), and
+it tells families what it does in the notice a parent reads during setup. Until a parent has read and accepted that notice, the
+program sends only what setup needs to enrol the computer (listed below), and nothing is captured.
+
+## Where it sends what it collects
+
+To the school's Toesig server, whose address comes with the code the school gives the parent, over an encrypted connection
+whose certificate the program checks against keys pinned at setup. It sends nothing to advertisers or analytics services, and it
+contains no advertising or analytics code.
+
+Two things can reach another address:
+
+- **Updates.** Now and then the program asks the school's server for the latest release. When there is a newer one, it downloads
+  it from the https address the server names, which may be another site, and installs it only if its SHA-256 is the one the
+  server named and every program in it is signed as a Toesig release. Until releases are signed, it installs no update. The site
+  the package comes from sees the computer's public IP address, as with any download.
+- **A network check.** During a room, the school's server may ask Toesig's browser extension to open an address the server
+  names, to see whether the browser's traffic leaves the computer the same way the program's does (a VPN can make them differ).
+  The site at that address sees the computer's public IP address, as with any page the browser opens.
+
+## What it collects, and when
+
+**When a parent sets it up**, once, before the notice is shown:
+
+- the code from the school;
+- the computer's name, and an identifier made from Windows' own identifier for this installation of Windows and the school's
+  id: the same every time for that school, unrelated for any other school and never Windows' identifier itself;
+- the program's version, and that it runs on Windows.
+
+**When the parent accepts the school's notice:** the name the parent types, their relationship to the student and the version of
+the notice they accepted.
+
+**While it runs**, whether or not the student is in a room:
+
+- a heartbeat every few seconds, so the school can see that the computer is connected;
+- with its first message on each connection: its identifiers, the program's version, the room or exam it holds if any, whether
+  this computer's screen can be captured, how it was installed and what it found when it checked its own files' signature;
+- now and then, a request to the school's server for the school's name, colours and logo, and for the latest release;
+- when the school's server asks, before an admission or during a room: whether a VPN from Toesig's own lists is in use, as a
+  program or as a browser extension Toesig's extension recognises, and whether a virtual machine or a remote desktop session is,
+  never naming the family's other programs, extensions or network adapters;
+- when the school asks: each browser that has a window open, and whether Toesig's browser extension is in it.
+
+**Only while a teacher has admitted the student to a room**, never before the admission and never after the release:
+
+- pictures of the screen: at most one every two seconds for each display (one a second while a teacher is looking at it
+  closely), sent only when the screen has changed or at least every thirty seconds, at the width the school's server asks for
+  (800 pixels, or 1,600 while a teacher is looking closely, unless it names another) and never wider than the display, for up to
+  four displays. In a study room only the study browsers' windows are captured, and the rest of the screen is black;
+- enhanced screen view, live video of the main display: started by the school's server only in an assessment room and only while
+  a teacher has it open, stopped by the program after ten and a half minutes at most and announced by the bar on the screen
+  while it runs;
+- the applications in the taskbar, with their window titles only in a room whose settings collect titles, such as an assessment.
+  In any other room the titles are read on the computer and dropped there before anything is sent, and an app known only by its
+  window's title, as a Microsoft Store app can be when minimised, is listed without it;
+- from Toesig's browser extension: a blocked request, a visit to an AI site and the open tabs, with the address and title only
+  where the room collects titles and otherwise only the site's domain;
+- the chat between the student and their teacher, and the student's "I'm stepping away" and "I've finished";
+- the name of an application the room's block list closed;
+- how many displays the computer has and their size, and a short technical reason when something could not be done as the room
+  asked, such as a picture, enhanced screen view or the room's rules.
+
+**Only in an exam a teacher has started**, after the student has been asked: pictures from the camera, with a notice on the
+screen. This Windows version does not use the microphone.
+
+## What it never does
+
+- It never captures anything outside a room a teacher admitted the student to, and it never watches another Windows user's
+  account on the same computer.
+- It never records the screen or the camera on the computer: pictures go to the school's server and are not written to disk.
+- It never records keystrokes, opens the student's files or uses the microphone.
+- It never locks the computer or takes it away from the child. The only thing it closes is an application the school's block
+  list names, during a room, and it asks that application to close as its own close button would.
+
+## What it keeps on the computer
+
+All of it for the signed-in Windows user only, in that user's own folders and settings:
+
+- Its programs, and the settings for the school: the server's address and the keys it checks the server's certificate against.
+- Its device credential, encrypted with Windows' data protection (DPAPI) for the signed-in user.
+- The school's name, colours and logo, so that the bar on the screen can show them offline.
+- A small log, held to a few megabytes, which says what the program did, such as when it connected and the name of any
+  application a block list closed, and why it stopped. It holds no pictures of the screen and no chat messages.
+- Two small records of its own: an update that failed, so it is not tried again at once, and whether this computer's graphics
+  hardware can make live video. While an update is being checked, its download too, removed when the check ends.
+- In Windows' settings for that user: the entry that starts it at sign-in, its entry in Settings > Apps and its registration with
+  Chrome, Edge and Brave, so that Toesig's browser extension can reach it.
+
+Uninstalling removes all of it with the program, and says if anything could not be removed.
+
+## How long the school keeps things
+
+What the school's Toesig server keeps, such as footage a teacher has chosen to preserve and the record of what happened in a
+room, it keeps for the periods the school sets, and then deletes automatically. Every time someone opens a student's screen or
+camera, that is recorded for the school's administrators to see.
+
+## The choices a family has
+
+- **Seeing it.** Whenever the screen is being captured, a bar at the top of the screen says so, and an icon in the notification
+  area says at any time whether the computer is supervised.
+- **The camera.** It is used only in an exam, after the student has been asked, and only if Windows' own privacy settings allow
+  it. The program never changes those settings.
+- **Withdrawing consent.** A parent can withdraw consent through the school. The program then stops, says so on the screen and
+  no longer starts when the student signs in. If Windows will not let it remove its own startup entry, it may start again but
+  watches nothing, and the notice on the screen says how to remove it.
+- **Removing it.** It can be uninstalled from Windows' Settings > Apps at any time, with no administrator rights. It tries to tell
+  the school that the computer is no longer supervised, and says whether it could; if it could not, the school sees the computer
+  stop connecting.
+
+## Children
+
+The program runs on children's computers. It is installed by a parent, who reads and accepts the school's notice first, and the
+school decides how it is used.
+
+## Questions
+
+Questions about what a school collects, sees or keeps, or about a student's information, go to the school first: the school's
+notice governs them. Questions about this program or this policy can be sent to Toesig (Pty) Ltd through
+https://www.toesig.co.za. To report a security problem, see [SECURITY.md](SECURITY.md).
+
+## Changes
+
+A change to this policy is made in this repository, where its history can be read, and the effective date above changes with
+it.

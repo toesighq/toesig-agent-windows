@@ -29,6 +29,7 @@ internal static partial class PublicTreeTests
         "learn.microsoft.com", // documentation links in comments
         "schemas.microsoft.com", // the XML namespaces of a Windows application manifest
         "scripts.sil.org",    // the SIL Open Font Licence's own address, in the two typefaces' licences (ADR-0086)
+        "www.toesig.co.za",   // the company's own website, which PRIVACY.md names for questions (W35-S18-AC1)
     ];
 
     // The tests' made-up server, under the reserved .invalid domain (RFC 2606, RFC 6761), which can never resolve. Named exactly,

@@ -22,5 +22,6 @@ This program runs on children's home computers. The reports we most want to hear
 
 ## Supported versions
 
-There is no release yet. Once there is, only the latest release is supported, and fixes reach installed computers as a new
-release through the agent's own updater.
+Only the latest release is supported. Releases are unsigned until code signing is in place (see the code signing policy in
+the README), and the agent installs only a signed update, so until then a fix reaches a computer only when the new release
+is installed by hand. Once releases are signed, fixes reach installed computers through the agent's own updater.

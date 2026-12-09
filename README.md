@@ -3,9 +3,11 @@
 The small program a family installs on their child's Windows computer so that the child's school can supervise study at
 home. It is the Windows half of Toesig; the Toesig server and the rest of the product are not open source.
 
-> **Status: first build.** Nothing here can be installed yet, there is no release, and no family should install a build
-> from this repository. Everything below describes what the agent must do before anybody installs it, not what exists
-> today.
+> **Status: pre-release.** Releases are published on the
+> [releases page](https://github.com/toesighq/toesig-agent-windows/releases). They are unsigned until code signing is in
+> place (see the [code signing policy](#code-signing-policy)), so they are for review and for an install a school does in
+> person with the family, and no family should install one on its own. What the agent collects, where it sends it and what
+> it never does is in [PRIVACY.md](PRIVACY.md).
 
 ## What it is, and what it is not
 
@@ -14,8 +16,8 @@ The rules the agent is built to keep:
 - **It captures the screen only while a teacher has admitted the student to a monitored room.** Not before admission, not
   after release, not on a schedule and not because the computer happens to be connected.
 - **It shows a persistent indicator on the screen whenever it is capturing**, so the student always knows.
-- **It uses the camera or the microphone only in an exam a teacher has started**, after the student has been told, and never
-  otherwise.
+- **It uses the camera only in an exam a teacher has started**, after the student has been told, and never otherwise. This
+  version does not use the microphone at all.
 - **It is installed by a parent**, who reads a plain-language disclosure and consents before anything is captured. It
   installs for one Windows user, needs no administrator rights and can be removed from Settings > Apps at any time.
 - **It never locks the computer or takes it away from the child**, and it does not act on the computer uninvited. The only
@@ -38,10 +40,8 @@ school. They are never written into this source code.
 Nothing a certificate names is fetched before its pin is checked, and no connection follows a redirect. When a pin names
 the server's own key, as the school's server is set up to keep it, that is the whole check; when it names a certificate
 authority's key instead, the server's certificate and any authority below the root must also be shown not revoked, or the
-connection is refused. Enrolment
-sends the code the parent typed, once, to the school's server, with the computer's name and the identifier described under
-"What it keeps", and keeps the credential the server returns. Enrolment and these checks are built and tested against a
-server inside the tests; setup's window, which takes the code, comes later.
+connection is refused. Enrolment sends the code the parent typed in setup's window, once, to the school's server, with the
+computer's name and the identifier described under "What it keeps", and keeps the credential the server returns.
 
 Every message on that connection is described by [`protocol/schema.json`](protocol/schema.json), a JSON Schema generated
 from the server's protocol package, with the protocol version it was copied at beside it. The agent carries that file byte
@@ -66,8 +66,8 @@ is released nothing more is captured, even in the middle of a picture. The scree
 which a program running as the signed-in user may use with no extra permission and which draws no border. The agent asks Windows
 for a picture only when one is due, at most every two seconds for each display (every second for a display a teacher is looking
 at closely), and Windows says whether anything changed meanwhile, so a still screen costs almost nothing. A picture is made
-smaller on the graphics card, brought to no wider than it is sent at (800 pixels, or 1,600 when a teacher is looking closely,
-never wider than the display), compared with the last one sent, and sent only when enough of it changed, or at least every thirty
+smaller on the graphics card, brought to no wider than it is sent at (the width the school's server names: 800 pixels, or 1,600
+when a teacher is looking closely, unless it names another; never wider than the display), compared with the last one sent, and sent only when enough of it changed, or at least every thirty
 seconds so a quiet screen is told from a lost one. It is a JPEG made by Windows' own codec, in memory, and never written to disk. Up to
 four displays, each on its own. A locked screen or Windows' secure desktop stops capture for as long as it lasts, and no earlier
 picture is ever sent as current. Windows gives no picture of a screen until something on it is drawn, so a screen on which
@@ -78,12 +78,11 @@ it, never by a window's title, so a renamed program is refused. Only the parts o
 everything else is black; with no study window there is a gap, never the whole desktop. Capture starts only when the relay admits the computer to a room, after the bar
 below is on the screen, and stops when the room releases it.
 
-Enhanced screen view, live video of the main display a teacher may open for a few minutes, is answered as the Mac agent answers it,
-short of the video itself: this Windows build has no hardware encoder yet, so it offers no video and tells the school so if asked. When
-the encoder comes, a view will start only for the room the computer is in, at most 3,840 pixels wide, 15 frames and 2,000,000 bits a
-second; the bar will say "Enhanced screen view is on" before it starts and until it has stopped, also when made smaller; and it will
-stop when the teacher closes it, before a release is confirmed, at once on a lost connection (never resumed) and after ten and a half
-minutes at most. Nothing is recorded on the computer.
+Enhanced screen view is live video of the main display, which a teacher may open for a few minutes in an assessment room. The
+computer's own hardware encoder makes it, only for the room the computer is in, at most 3,840 pixels wide, 15 frames and 2,000,000
+bits a second. The bar says "Enhanced screen view is on" before it starts and until it has stopped, also when made smaller, and it
+stops when the teacher closes it, before a release is confirmed, at once on a lost connection (never resumed) and after ten and a half
+minutes at most. A computer with no hardware encoder offers no video and tells the school so. Nothing is recorded on the computer.
 
 ## What it reports about the computer
 
@@ -99,7 +98,8 @@ the relay; that is a report, never proof.
 During a room, and only then, it lists the applications in the student's taskbar, read afresh each time so one that quit is gone from
 the next list: at admission, when the list changes (no more than every thirty seconds) and every five minutes otherwise. A window's
 title is sent only in a room whose settings collect titles, such as an assessment; Windows lets the agent read titles without asking,
-so such a room gets them, where the macOS agent sends none.
+so such a room gets them, where the macOS agent sends none. An app known only by its window's title, as a Microsoft Store app can be
+when minimised, is listed in any other room as "A Windows app, named only in a room that collects titles".
 
 ## The browser extension's channel
 
@@ -114,6 +114,12 @@ collects titles, reduced to the site's domain by the agent itself where it does 
 When the school asks, the agent lists each browser that has a window open and whether the extension is in it. It names the browser
 by the program Windows says started the bridge, not by what the extension claims. This tells an ordinary computer's browsers apart;
 it does not prove anything against someone who controls the computer.
+
+During a room the school's server may also ask the extension, through the agent, to open an address the server names, to see whether
+the browser's traffic leaves the computer the way the agent's does (a VPN can make them differ). The agent passes on only an http or
+https address whose host is a name with a dot in it, never an address written as numbers, this computer's own or a name ending in
+.local, .lan, .home.arpa or .internal; it does not look the name up first. The site at that address sees the computer's public IP
+address, as with any page the browser opens.
 
 ## A room's rules
 
@@ -186,8 +192,9 @@ then is Toesig set to start when the user signs in, as a value under the user's 
 
 Removing Toesig from Settings asks first, then stops Toesig, removes its startup entry, its registration with the browsers, its
 Settings entry, its data (the credential, the log and the school's branding) and finally its program folder, and says anything it
-could not remove. Nothing else on the computer is touched. The school sees that the computer is no longer supervised, and the
-enrolment on the school's side is the school's to remove.
+could not remove. Nothing else on the computer is touched. Toesig first tries to tell the school that the computer is no longer
+supervised and says whether it could; if it could not, the school sees the computer stop connecting. The enrolment on the
+school's side is the school's to remove.
 
 ## What is in the package
 
@@ -231,6 +238,27 @@ computer it is, the agent sends the computer's name and an identifier made from 
 and the school's id: the same every time for that school, unrelated for any other school and never Windows' identifier itself.
 Enrolment sends them, and the credential goes only to the relay and the server it was kept for.
 
+## Code signing policy
+
+Releases are not signed yet. Until they are, every release on the
+[releases page](https://github.com/toesighq/toesig-agent-windows/releases) is unsigned, is marked as a pre-release and is not for
+families to install.
+
+Every release is built by GitHub Actions on GitHub's own runners, from a version tag on a commit in this repository that CI has
+passed ([the release workflow](.github/workflows/release.yml)). The workflow only makes a draft; a person publishes it.
+
+- **Committers:** the maintainers, the members of the [toesighq organisation](https://github.com/orgs/toesighq/people). Today
+  that is one person, the project's owner.
+- **Reviewers:** the same maintainers. Every change from anyone else is reviewed by a maintainer before it is merged.
+- **Approvers:** the owners of the [toesighq organisation](https://github.com/orgs/toesighq/people). Each release is approved
+  and published by hand, and only for a build GitHub Actions made from this repository; once releases are signed, each signing
+  is approved the same way.
+
+Everyone in these roles uses two-factor authentication on GitHub.
+
+**Privacy:** this program sends what it collects only to the school's Toesig server it was set up with.
+[PRIVACY.md](PRIVACY.md) says what it collects and when, the two things that can reach another address and what it never does.
+
 ## Building
 
 You need Windows and the .NET SDK named in [`global.json`](global.json) (10.0).
@@ -263,7 +291,8 @@ Please do not open a public issue. See [SECURITY.md](SECURITY.md).
 
 ## Contributing
 
-This project is in its first build. Please open an issue before a pull request.
+Please open an issue before a pull request. Every change from outside the maintainers is reviewed by one of them before it is
+merged.
 
 ## Licence
 
