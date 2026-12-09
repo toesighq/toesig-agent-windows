@@ -14,7 +14,9 @@ namespace Toesig.Agent.Tests;
 internal static class ReleaseWorkflowTests
 {
     private const string Trigger = "tags: ['v[0-9]+.[0-9]+.[0-9]+']";
-    private const string CiPassed = "passed=$(gh api \"repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&branch=main&event=push&status=success\" --jq '.total_count')";
+    // Whether CI passed is read from the runs returned, never from GitHub's filter on a run's result, which found nothing for a run that had
+    // passed minutes before (the tag v0.1.0's run, 2026-12-09).
+    private const string CiPassed = "passed=$(gh api \"repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&branch=main&event=push\" --jq '[.workflow_runs[] | select(.head_sha == $ENV.GITHUB_SHA and .head_branch == \"main\" and .event == \"push\" and .status == \"completed\" and .conclusion == \"success\")] | length')";
     private const string CiRefusal = "[ \"${passed:-0}\" -ge 1 ] || {";
     private const string VersionFromTag = "version=\"${GITHUB_REF_NAME#v}\"";
     private const string VersionCheck = "[[ \"$version\" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]] || {";
@@ -75,6 +77,8 @@ internal static class ReleaseWorkflowTests
         Refused(h, good, good.Replace("runs-on: ubuntu-24.04", "runs-on: self-hosted", StringComparison.Ordinal), "a runner that is not GitHub's own", Runners);
         Refused(h, good, good.Replace(CiRefusal, "true || {", StringComparison.Ordinal), "a build whether or not CI passed on the commit", Gate);
         Refused(h, good, good.Replace("&branch=main&event=push", "", StringComparison.Ordinal), "CI counted as passed on a run that was not a push to main", Gate);
+        Refused(h, good, good.Replace(" and .status == \"completed\" and .conclusion == \"success\"", "", StringComparison.Ordinal), "a run of CI counted whatever its result", Gate);
+        Refused(h, good, good.Replace("&event=push\" --jq", "&event=push&status=success\" --jq", StringComparison.Ordinal), "the result asked of GitHub's filter, which can find nothing for a run just passed", Gate);
         Refused(h, good, good.Replace("    needs: gate\n", "", StringComparison.Ordinal), "a build that does not wait for CI's check", Gate);
         Refused(h, good, good.Replace(VersionCheck, "true || {", StringComparison.Ordinal), "a version taken from the tag unchecked", Version);
         Refused(h, good, good.Replace("-Tier IN_PERSON", "-Tier FAMILY", StringComparison.Ordinal), "an unsigned release built as a family's", InPerson);

@@ -26,11 +26,13 @@ jobs:
     permissions:
       actions: read
     steps:
+      # The query names only what a run is given when it starts (the commit, the branch and the event); whether it passed is read from the
+      # runs it returns, since GitHub's filter on a run's result found nothing for a run that had passed minutes before (the tag v0.1.0's run).
       - name: CI passed on this commit as a push to main
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          passed=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&branch=main&event=push&status=success" --jq '.total_count')
+          passed=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&branch=main&event=push" --jq '[.workflow_runs[] | select(.head_sha == $ENV.GITHUB_SHA and .head_branch == "main" and .event == "push" and .status == "completed" and .conclusion == "success")] | length')
           [ "${passed:-0}" -ge 1 ] || { echo "CI has not passed on ${GITHUB_SHA} as a push to main, so nothing is built or drafted; re-run this workflow once it has"; exit 1; }
 
   package:
