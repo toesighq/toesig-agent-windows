@@ -195,7 +195,7 @@ internal static class InstallTests
             h.Expect(SchoolNotice.TellAsync(where, nothing, pinned, lines.Add).GetAwaiter().GetResult() == UninstallNotice.NoSchool && unused.Requests.Count == 0, "with no credential kept, nothing is sent: a computer never set up with a school has no school to tell");
         }
 
-        // @ac(W42-S2-AC7) The independent review before the first release to a family (W35-S18-AC6, R7-4 and R1-3): every credential that could not be
+        // @ac(W43-S2-AC7) The independent review before the first release to a family (W35-S18-AC6, R7-4 and R1-3): every credential that could not be
         // opened was "no school to tell", so a parent whose computer was set up with a school, its credential damaged or kept for another
         // server, was told it never was, and the school was never told either. Only a computer that keeps no credential has no school.
         string damagedPath = Path.Combine(root, "damaged-" + Guid.NewGuid().ToString("N"));
@@ -212,7 +212,7 @@ internal static class InstallTests
         }
 
         h.Expect(SchoolNotice.WithoutConfiguration(launchFileExists: true, credentialFileExists: false) == UninstallNotice.NotTold && SchoolNotice.WithoutConfiguration(launchFileExists: false, credentialFileExists: false) == UninstallNotice.NoSchool, "a launch configuration there but unusable: could not be told; none at all and no credential: no school");
-        // The security review of W42's diff: a credential kept with its launch configuration gone is a computer set up with a school.
+        // The security review of W43's diff: a credential kept with its launch configuration gone is a computer set up with a school.
         h.Expect(SchoolNotice.WithoutConfiguration(launchFileExists: false, credentialFileExists: true) == UninstallNotice.NotTold, "a credential kept with the launch configuration gone: set up, so could not be told, never no school");
         string installMode = File.ReadAllText(Path.Combine(Repository.Root(), "src", "Toesig.Agent", "InstallMode.cs"));
         h.Expect(installMode.Contains("SchoolNotice.WithoutConfiguration(File.Exists(launch), File.Exists(Toesig.Agent.Core.Enrolment.CredentialStore.DefaultPath))", StringComparison.Ordinal), "and the uninstaller asks it whether the launch configuration and the credential are there (its wiring, checked as text)");

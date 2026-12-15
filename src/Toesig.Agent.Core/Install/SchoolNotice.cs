@@ -26,7 +26,7 @@ public static class SchoolNotice
     /// <summary>
     /// What became of telling the school when this computer's launch configuration cannot be used: with no launch configuration and no
     /// credential at all it was never set up with a school; with either there, it was, and the school could not be told (the independent
-    /// review, W35-S18-AC6, R7-4; a credential kept with its launch configuration gone, the security review of W42's diff).
+    /// review, W35-S18-AC6, R7-4; a credential kept with its launch configuration gone, the security review of W43's diff).
     /// </summary>
     public static UninstallNotice WithoutConfiguration(bool launchFileExists, bool credentialFileExists) =>
         launchFileExists || credentialFileExists ? UninstallNotice.NotTold : UninstallNotice.NoSchool;

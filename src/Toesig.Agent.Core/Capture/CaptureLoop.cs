@@ -341,7 +341,7 @@ public sealed class CaptureLoop(ICaptureSource source)
         // Only a focused display may go faster than every two seconds (ADR-0016), whatever ceiling the configuration names; and the floor is
         // never shorter than that ceiling, so a floor the relay set lower cannot send a display, or a hidden tile, at every tick (the
         // independent review, W35-S18-AC6, R3-4). A relay that sets the ceiling above the floor so makes the ceiling the floor, its own
-        // choice of both (the senior review of W42's diff).
+        // choice of both (the senior review of W43's diff).
         int ceiling = mode == DisplayMode.Focused ? configuration.CeilingMs : Math.Max(configuration.CeilingMs, CaptureConfiguration.UnfocusedCeilingFloorMs);
         bool floor = since >= Math.Max(configuration.KeyframeMs, ceiling);
         if (mode == DisplayMode.Keyframe && !floor)

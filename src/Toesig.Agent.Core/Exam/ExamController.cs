@@ -182,7 +182,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
 
             // A new exam says nothing of a camera until its own grant: what the last exam allowed is not this one's, so the icon and the
             // camera's gate read the camera as off, and a notice still drawn for the exam this one replaces is drawn again saying so (both
-            // reviews of W42's own diff; R4-3).
+            // reviews of W43's own diff; R4-3).
             if (!sameExam && StudentExamCopy.HasCamera(_allowance))
             {
                 _allowance = ExamAllowance.Neither;

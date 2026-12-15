@@ -45,7 +45,7 @@ internal static class ConnectionSecurityTests
         }
     }
 
-    // @ac(W42-S2-AC8) The independent review before the first release to a family (W35-S18-AC6, R1-1): setup handed its pinned handler to HttpClient, whose
+    // @ac(W43-S2-AC8) The independent review before the first release to a family (W35-S18-AC6, R1-1): setup handed its pinned handler to HttpClient, whose
     // SendAsync reads a whole answer into memory before it returns, so every size limit the clients apply as they read (the notice, the
     // logo, the redeemed credential) came after the whole body was already held. The running agent's clients were plain invokers already.
     private static void PlainInvokers(Harness h)

@@ -11,7 +11,7 @@ namespace Toesig.Agent.Surfaces;
 /// never taking the keyboard, never in the taskbar, in the school's colours. Closing, minimising, moving, hiding, dropping it below
 /// other windows and making it transparent are refused where Windows lets a window refuse, and a watchdog puts it back within a second
 /// where it does not and Windows lets it, counting each time it went from seen to unseen. Once capture has started, a banner that cannot
-/// be seen and cannot be put back is not acted on (the independent review of W42, R3-1; ADR-0105 is the owner's to decide). That is detected where Windows reports it and put right, not
+/// be seen and cannot be put back is not acted on (the independent review of W43, R3-1; ADR-0105 is the owner's to decide). That is detected where Windows reports it and put right, not
 /// impossible: a program can still cover the screen, and an overlay that is both layered and click-through is not seen by the check.
 /// <para>
 /// <see cref="IsShowing"/> is asked of Windows and the screen each time, so that capture never starts on a claim: visible, not

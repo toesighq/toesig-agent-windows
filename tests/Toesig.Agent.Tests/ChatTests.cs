@@ -250,7 +250,7 @@ internal static class ChatTests
         h.Expect(stuck.Failed.SingleOrDefault() is { Effect: MembershipEffects.IndicatorClear } failure && failure.Detail.Contains("chat panel", StringComparison.Ordinal) && !indicator.IsShowing, "a conversation that would not go: the clear reported failed, naming it, though the indicator went, so the release stays owed");
     }
 
-    // @ac(W42-S2-AC6) The independent review before the first release to a family (W35-S18-AC6, R7-3): a break the student declared, a line that could not be
+    // @ac(W43-S2-AC6) The independent review before the first release to a family (W35-S18-AC6, R7-3): a break the student declared, a line that could not be
     // written, a notice and the icon's open could each land just after a release cleared the conversation, and draw the panel again for a
     // room that had ended, saying the student was away into the next one. A release closes the conversation until the next room opens it.
     private static void AfterTheRelease(Harness h)
