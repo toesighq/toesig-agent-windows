@@ -118,6 +118,14 @@ public sealed class ThemeClient(LaunchConfiguration where, CredentialStore store
             bool hasLogo = root.TryGetProperty("hasLogo", out JsonElement flag) && flag.ValueKind == JsonValueKind.True;
             int version = root.TryGetProperty("version", out JsonElement v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out int n) ? n : 0;
             (byte[]? logo, bool fetched) = hasLogo ? await LogoAsync(secret, cancel).ConfigureAwait(false) : (null, true);
+
+            // A logo that could not be fetched this time is not a logo taken away: the one kept stays (checked again as it is read), without
+            // the ETag, so the next refresh asks again. Until 2026-12-15 one failed fetch removed it (the independent review, W35-S18-AC6, R1-4).
+            if (logo is null && !fetched && cache.Read() is { Logo: { } keptLogo })
+            {
+                logo = keptLogo;
+            }
+
             cache.Write(new ThemeTokens(name, accent!, foreground!, logo is not null, version, fetched ? etag : null, logo));
             log?.Invoke($"the school's branding is kept, {(logo is not null ? "with" : "without")} a logo");
             return ThemeRefresh.Updated;

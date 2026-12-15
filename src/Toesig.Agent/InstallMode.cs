@@ -105,10 +105,14 @@ internal static class InstallMode
     // The school told of the uninstall with this user's credential, over the pinned connection, before the credential goes (W35-S22-AC8).
     private static UninstallNotice TellSchool(AgentLog log)
     {
-        if (Toesig.Agent.Core.Configuration.LaunchConfigurationFile.Read(Toesig.Agent.Core.Configuration.LaunchConfigurationFile.DefaultPath).Configuration is not { } where)
+        string launch = Toesig.Agent.Core.Configuration.LaunchConfigurationFile.DefaultPath;
+        if (Toesig.Agent.Core.Configuration.LaunchConfigurationFile.Read(launch).Configuration is not { } where)
         {
-            log.Write("the school was not told of the uninstall: this computer has no usable launch configuration");
-            return UninstallNotice.NoSchool;
+            // No launch configuration at all: never set up with a school. One there that cannot be used: set up, and the school could not be
+            // told (the independent review, W35-S18-AC6, R7-4).
+            UninstallNotice notice = SchoolNotice.WithoutConfiguration(File.Exists(launch));
+            log.Write(notice == UninstallNotice.NotTold ? "the school could not be told of the uninstall: this computer's launch configuration could not be used" : "the school was not told of the uninstall: this computer has no launch configuration");
+            return notice;
         }
 
         using var pinned = new System.Net.Http.HttpMessageInvoker(Toesig.Agent.Core.Transport.AgentConnections.Handler(where, log.Write));

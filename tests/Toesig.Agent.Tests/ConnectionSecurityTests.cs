@@ -33,6 +33,7 @@ internal static class ConnectionSecurityTests
         {
             NothingFetched(h, folder);
             Handshake(h, folder);
+            PlainInvokers(h);
 #if TOESIG_DEVELOPMENT
             Revocation(h, folder);
             Authorities(h, folder);
@@ -42,6 +43,21 @@ internal static class ConnectionSecurityTests
         {
             Directory.Delete(folder, recursive: true);
         }
+    }
+
+    // @ac(W42-S2-AC8) The independent review before the first release to a family (W35-S18-AC6, R1-1): setup handed its pinned handler to HttpClient, whose
+    // SendAsync reads a whole answer into memory before it returns, so every size limit the clients apply as they read (the notice, the
+    // logo, the redeemed credential) came after the whole body was already held. The running agent's clients were plain invokers already.
+    private static void PlainInvokers(Harness h)
+    {
+        h.Section("every client over the pinned connection is a plain invoker, never HttpClient, which reads a whole answer before a limit could apply (W35-S18-AC6's review, R1-1)");
+
+        string source = Path.Combine(Repository.Root(), "src");
+        string[] files = [.. Directory.EnumerateFiles(source, "*.cs", SearchOption.AllDirectories).Where(file => !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal) && !file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))];
+        string[] making = [.. files.Where(file => System.Text.RegularExpressions.Regex.IsMatch(File.ReadAllText(file), @"new\s+(System\.Net\.Http\.)?HttpClient\s*\(")).Select(file => Path.GetRelativePath(source, file))];
+        h.Expect(files.Length > 50, $"the agent's source is read ({files.Length} files)");
+        h.Expect(making.Length == 0, making.Length == 0 ? "no production code makes an HttpClient" : "an HttpClient is made in: " + string.Join(", ", making));
+        h.Expect(System.Text.RegularExpressions.Regex.IsMatch("using var http = new HttpClient(handler);", @"new\s+(System\.Net\.Http\.)?HttpClient\s*\("), "and the check finds one written as setup wrote it (its positive control)");
     }
 
     private static void NothingFetched(Harness h, string folder)

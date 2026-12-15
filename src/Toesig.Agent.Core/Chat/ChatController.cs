@@ -86,6 +86,9 @@ public sealed class ChatController
     private readonly List<string> _unread = [];
     private readonly List<(string Reference, string Body)> _unsent = [];
     private int _generation;
+    // Whether a room's conversation may be drawn: shut by a release's clear, and opened again by the next room's admission or a teacher's
+    // message for it, so nothing the student pressed just before a release draws the panel after it (the independent review, W35-S18-AC6, R7-3).
+    private bool _open = true;
     private string? _notice;
     private bool _away;
     private bool _closedByStudent;
@@ -182,6 +185,8 @@ public sealed class ChatController
         bool away;
         lock (_lock)
         {
+            // A teacher's message is for the room the session holds now (it checks the membership), so the conversation is that room's.
+            _open = true;
             generation = _generation;
             _teacher = from;
             isNew = _shown.Add(messageId);
@@ -291,6 +296,12 @@ public sealed class ChatController
         string reference = Guid.NewGuid().ToString("N");
         lock (_lock)
         {
+            // Typed into a panel a release has just taken away: nothing of it is kept, drawn or sent.
+            if (!_open)
+            {
+                return;
+            }
+
             _entries.Add(new ChatEntry(reference, ChatAuthor.Student, null, trimmed, ToWholeRoom: false, Confirmed: false));
             Trim();
         }
@@ -315,6 +326,12 @@ public sealed class ChatController
     {
         lock (_lock)
         {
+            // A line of a room a release has ended: it is not kept for the next room, and nothing is drawn for it.
+            if (!_open)
+            {
+                return;
+            }
+
             if (!_unsent.Contains((reference, body)))
             {
                 _unsent.Add((reference, body));
@@ -416,6 +433,12 @@ public sealed class ChatController
         string? notice = away ? StudentChatCopy.AwayNotice(SchoolName()) : null;
         lock (_lock)
         {
+            // Answered after a release: the break was the ended room's, and nothing of it carries into the next.
+            if (!_open)
+            {
+                return;
+            }
+
             _away = away;
             _notice = notice;
         }
@@ -423,11 +446,16 @@ public sealed class ChatController
         PresentIfOpen();
     }
 
-    /// <summary>A line under the conversation, not part of it.</summary>
+    /// <summary>A line under the conversation, not part of it; nothing once a release has ended the room's conversation.</summary>
     public void ShowNotice(string text)
     {
         lock (_lock)
         {
+            if (!_open)
+            {
+                return;
+            }
+
             _notice = text;
         }
 
@@ -447,6 +475,12 @@ public sealed class ChatController
         int generation;
         lock (_lock)
         {
+            // Asked for after a release, before the icon knew of it: there is no room's conversation to draw.
+            if (!_open)
+            {
+                return false;
+            }
+
             generation = _generation;
             wasClosed = _closedByStudent;
             _closedByStudent = false;
@@ -493,6 +527,15 @@ public sealed class ChatController
         return true;
     }
 
+    /// <summary>A room was admitted and the indicator names it: its conversation may be drawn, as the student may open it from the icon.</summary>
+    public void Begin()
+    {
+        lock (_lock)
+        {
+            _open = true;
+        }
+    }
+
     /// <summary>
     /// The membership ended: everything of the conversation goes with it, and so does the panel. Returns why the panel could not be
     /// taken off the screen, or null when nothing of it remains; the release says so rather than look complete (ADR-0015).
@@ -501,6 +544,7 @@ public sealed class ChatController
     {
         lock (_lock)
         {
+            _open = false;
             _generation++;
             _entries.Clear();
             _shown.Clear();
@@ -534,7 +578,7 @@ public sealed class ChatController
         bool showing = _surface.IsShowing;
         lock (_lock)
         {
-            if (_closedByStudent || (!showing && _entries.Count == 0 && _notice is null))
+            if (!_open || _closedByStudent || (!showing && _entries.Count == 0 && _notice is null))
             {
                 return;
             }

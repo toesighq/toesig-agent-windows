@@ -52,7 +52,8 @@ internal static class DevelopmentEnrolment
         // Wired as setup's program wires it, the check's verdicts given to its steps, so what a live run reads is what a parent would
         // (W35-S22-AC11).
         var verdicts = new HandshakeVerdicts();
-        using var http = new HttpClient(AgentConnections.Handler(where, log.Write, verdicts));
+        // A plain invoker, as setup's (the independent review, W35-S18-AC6, R1-1).
+        using var http = new HttpMessageInvoker(AgentConnections.Handler(where, log.Write, verdicts));
         var steps = new NothingOfWindows(
             new WindowsSetupSteps(where, new CredentialStore(credential, log.Write), http, version, AppContext.BaseDirectory, new ThemeCache(DevelopmentHooks.DataFolder ?? ThemeCache.DefaultFolder, where.Tenant), log.Write, verdicts),
             log.Write);

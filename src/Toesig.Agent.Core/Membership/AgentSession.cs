@@ -175,6 +175,9 @@ public sealed class AgentSession : IFrameSink, IDisposable
     /// </summary>
     public Guid? HeldExam => _exam?.Active;
 
+    /// <summary>Whether an exam's camera may be on (it is, or its notice says it is), for the notification-area icon (W35-S18-AC6's review, R7-1).</summary>
+    public bool CameraMayBeOn => _exam?.CameraMayBeOn ?? false;
+
     /// <summary>The capture service, which the beat asks whether capture is interrupted.</summary>
     public CaptureService Capture => _capture;
 
@@ -207,7 +210,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
 
         _examWork.Writer.TryComplete();
         _video?.Dispose();
-        _ = _exam?.StopForRelease();
+        _ = Guarded(() => _exam?.StopForRelease() ?? true, false, "stopping the exam as the session ended");
         if (_policy is not null)
         {
             _policy.Closed -= ReportClosed;
@@ -249,7 +252,8 @@ public sealed class AgentSession : IFrameSink, IDisposable
     private void Handle(AcceptedMessage message)
     {
         // Once consent is withdrawn nothing more is acted on, whatever arrives before the link is stopped (the security review of W35's
-        // fifty-first milestone, M1): the agent holds itself to the withdrawal, never only the server's ordering. Said once.
+        // fifty-first milestone, M1): the agent holds itself to the withdrawal, never only the server's ordering, for as long as it runs; an agent started
+        // again relies on the server, which admits nobody without consent. Said once.
         if (Volatile.Read(ref _withdrawn) == 1)
         {
             if (Interlocked.Exchange(ref _ignoredAfterWithdrawal, 1) == 0)
@@ -370,16 +374,20 @@ public sealed class AgentSession : IFrameSink, IDisposable
             return;
         }
 
-        if (_effects.Held is { IsActive: true } still)
+        // Held for capture, or admitted with its indicator up and its policy in force though capture never started: either is let go. Until
+        // 2026-12-15 only the first was, so an admission whose capture failed kept its banner and its block list through a withdrawal (the
+        // independent review, W35-S18-AC6, R2-2).
+        Guid? holding = _effects.Held is { IsActive: true } still ? still.Id : _effects.Admitted?.Membership;
+        if (holding is { } id)
         {
-            _log("a withdrawal arrived while a membership was still held, so it is let go on this computer before anything else");
-            _releasing = still.Id;
+            _log("a withdrawal arrived while a membership was still held or admitted, so it is let go on this computer before anything else");
+            _releasing = id;
 
             // In a release's order, and what did not stop said as a release would say it (the reviews of W35's fifty-first milestone):
             // nothing is acknowledged, since no release was sent for it, so the log is the only place a partial one could show.
-            string? videoRunning = _video?.StopAll();
-            bool examStopped = _exam?.StopForRelease() ?? true;
-            EffectOutcome outcome = _effects.ApplyRelease(still.Id, [MembershipEffects.CaptureStop, MembershipEffects.PolicyLift, MembershipEffects.IndicatorClear]);
+            string? videoRunning = Guarded(() => _video?.StopAll(), "stopping live video threw", "stopping live video for the withdrawal");
+            bool examStopped = Guarded(() => _exam?.StopForRelease() ?? true, false, "stopping the exam for the withdrawal");
+            EffectOutcome outcome = _effects.ApplyRelease(id, [MembershipEffects.CaptureStop, MembershipEffects.PolicyLift, MembershipEffects.IndicatorClear]);
             foreach (FailedEffect failed in outcome.Failed)
             {
                 _log($"letting the membership go for the withdrawal, {failed.Effect} failed: {failed.Detail}");
@@ -398,7 +406,24 @@ public sealed class AgentSession : IFrameSink, IDisposable
 
         (string headline, IReadOnlyList<string> paragraphs) = WithdrawalCopy.FromServer(Text(body, "headline"), Text(body, "body"));
         _log("consent was withdrawn: supervision has stopped on this computer, and the household is told why");
-        Withdrawn?.Invoke(headline, paragraphs);
+        _ = Guarded(() => { Withdrawn?.Invoke(headline, paragraphs); return true; }, false, "telling the household of the withdrawal");
+    }
+
+    // A step that must never keep what follows it from happening: whatever it throws is said by its kind and taken as not done, so a release's
+    // own effects still run and its acknowledgement still goes (the independent review, W35-S18-AC6, R2-1).
+    private T Guarded<T>(Func<T> step, T notDone, string what)
+    {
+        try
+        {
+            return step();
+        }
+#pragma warning disable CA1031 // Whatever a stop threw, the release goes on and says it was not done; nothing of it is thrown into the receive loop.
+        catch (Exception error)
+#pragma warning restore CA1031
+        {
+            _log($"{what} threw {error.GetType().Name}, so it is taken as not done");
+            return notDone;
+        }
     }
 
     // A message of the student's own, for the membership whose indicator is on the screen: built, checked against the schema and handed to
@@ -1055,24 +1080,27 @@ public sealed class AgentSession : IFrameSink, IDisposable
         bool running = _effects.Held is { IsActive: true } held && held.Id == membership && _capture.IsCapturing;
         EffectOutcome outcome = _effects.ApplyAdmission(admission, Effects(body));
 
-        // An indicator that could not be shown again stops capture, and live video with it: none runs without the indicator.
+        // An indicator that could not be shown again stops capture, and live video with it: none runs without the indicator. Each step after the
+        // effects is guarded, so whatever one throws the admission is still acknowledged (the independent review, W35-S18-AC6, R2-1).
         if (_effects.Held is not { IsActive: true })
         {
-            _ = _video?.StopAll();
+            _ = Guarded(() => _video?.StopAll(), "stopping live video threw", "stopping live video when the indicator could not be shown");
         }
 
         // A re-admission after a reconnect finds capture already running: the topology is said again for the connection that now has
         // it. A first admission's start has said it already.
         if (running && outcome.Applied.Contains(MembershipEffects.CaptureStart))
         {
-            _capture.SayTopology();
+            _ = Guarded(() => { _capture.SayTopology(); return true; }, false, "saying the topology again");
         }
 
-        // Admitted on a connection greeted now: what the student wrote while nothing could be sent goes, as they were told it would; and
-        // the membership's first application list goes at once, not at the next tick.
+        // Admitted on a connection greeted now: the room's conversation opens (a release closed the last one); what the student wrote while
+        // nothing could be sent goes, as they were told it would; and the membership's first application list goes at once, not at the next
+        // tick.
         if (_effects.Admitted?.Membership == membership)
         {
-            _chat?.SendKept();
+            _chat?.Begin();
+            _ = Guarded(() => { _chat?.SendKept(); return true; }, false, "sending the lines kept while nothing could be sent");
             if (_inventory is not null)
             {
                 _ = Task.Run(SampleApps);
@@ -1096,8 +1124,10 @@ public sealed class AgentSession : IFrameSink, IDisposable
         // Only a release of the membership held, or with none held, stops what runs for it: an earlier membership's release sent again late
         // never stops the exam or the live video of the one held now (the senior review of the whole of W35, L4).
         bool forHeld = _effects.Held is not { IsActive: true } held || held.Id == membership;
-        string? videoRunning = forHeld ? _video?.StopAll() : null;
-        bool examStopped = !forHeld || (_exam?.StopForRelease() ?? true);
+        // Guarded, so nothing either throws keeps the release's own effects from running or its acknowledgement from going: a throw is taken as
+        // not stopped, the release stays owed and is sent again (the independent review, W35-S18-AC6, R2-1).
+        string? videoRunning = forHeld ? Guarded(() => _video?.StopAll(), "stopping live video threw", "stopping live video for the release") : null;
+        bool examStopped = !forHeld || Guarded(() => _exam?.StopForRelease() ?? true, false, "stopping the exam for the release");
         EffectOutcome outcome = _effects.ApplyRelease(membership, Effects(body));
         string? notStopped = (examStopped, videoRunning) switch
         {

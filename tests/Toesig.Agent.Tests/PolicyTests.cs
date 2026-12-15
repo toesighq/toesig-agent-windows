@@ -308,13 +308,25 @@ internal static class PolicyTests
         using var policy = new PolicyController(sent.Send, null, new TestClock(), _ => { });
         var effects = new MembershipEffects(new ShownIndicator(), new NoCapture(), null, null, policy);
         var admission = new Admission(_membership, CaptureScope.FullDesktop, "Grade 9 Mathematics", null);
-        EffectOutcome missing = effects.ApplyAdmission(admission, [MembershipEffects.PolicyApply]);
+        EffectOutcome missing = effects.ApplyAdmission(admission, [MembershipEffects.IndicatorShow, MembershipEffects.PolicyApply]);
         h.Expect(missing.Failed.SingleOrDefault()?.Detail.Contains("no policy bundle", StringComparison.Ordinal) == true, "with no bundle, POLICY_APPLY is failed with its reason");
         policy.Received(Policy());
         EffectOutcome applied = effects.ApplyAdmission(admission, [MembershipEffects.PolicyApply]);
-        h.Expect(applied.Applied.SequenceEqual([MembershipEffects.PolicyApply]) && applied.Failed.Count == 0, "with its bundle, it is applied and said so");
+        h.Expect(applied.Applied.SequenceEqual([MembershipEffects.PolicyApply]) && applied.Failed.Count == 0, "with its bundle, it is applied and said so (sent again naming only what is still owed, the indicator naming the room)");
         EffectOutcome lifted = effects.ApplyRelease(_membership, [MembershipEffects.PolicyLift]);
         h.Expect(lifted.Applied.SequenceEqual([MembershipEffects.PolicyLift]) && policy.Active is null && Eventually.Reaches(() => sent.Count, 2) && Field(sent.At(1), "type") == "clear", "the release's POLICY_LIFT clears it, and is said applied");
+
+        // @ac(W42-S2-AC5) The independent review before the first release to a family (W35-S18-AC6, R2-4): POLICY_APPLY asked nothing of the indicator, so an
+        // admission for another membership while one was captured, its indicator refused, still put its block list in force, closing
+        // applications under a banner that named another room. A room's rules are put in force only while the indicator names that room.
+        var heldSent = new Recorded();
+        using var heldPolicy = new PolicyController(heldSent.Send, null, new TestClock(), _ => { });
+        var heldEffects = new MembershipEffects(new ShownIndicator(), new NoCapture(), null, null, heldPolicy);
+        _ = heldEffects.ApplyAdmission(admission, [MembershipEffects.IndicatorShow, MembershipEffects.CaptureStart]);
+        Guid other = Guid.NewGuid();
+        heldPolicy.Received(Policy(other));
+        EffectOutcome refused = heldEffects.ApplyAdmission(admission with { Membership = other, RoomName = "Grade 10" }, [MembershipEffects.IndicatorShow, MembershipEffects.PolicyApply]);
+        h.Expect(heldEffects.Held?.Id == _membership && refused.Failed.Any(f => f.Effect == MembershipEffects.PolicyApply && f.Detail.Contains("does not name this room", StringComparison.Ordinal)) && heldPolicy.Active is null, "an admission for another membership while one is captured, its indicator refused: its rules are not put in force, so nothing of its list closes anything");
     }
 
     private static void WindowsClosing(Harness h)

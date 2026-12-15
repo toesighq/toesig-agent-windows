@@ -61,7 +61,9 @@ internal static class SetupMode
 
         // The handler's check writes down why it refused a certificate, so setup can say which of three things went wrong (W35-S22-AC11).
         var verdicts = new HandshakeVerdicts();
-        using var http = new HttpClient(AgentConnections.Handler(where, log.Write, verdicts));
+        // A plain invoker, as the running agent's: HttpClient reads a whole answer into memory before it returns, so the clients' own limits
+        // on what they read would come after it (the independent review, W35-S18-AC6, R1-1). Each client bounds its own time.
+        using var http = new HttpMessageInvoker(AgentConnections.Handler(where, log.Write, verdicts));
 
         // One cache for the school's branding: setup's steps write it once the code is redeemed (and on a resume), and the window and the
         // indicator's preview read it, as the running agent's indicator will (ADR-0086 decision 6).

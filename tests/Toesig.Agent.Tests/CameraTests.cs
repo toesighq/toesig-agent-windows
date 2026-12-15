@@ -468,6 +468,8 @@ internal static class CameraTests
         string? started = LiveVideoTests.Until(relay, "examStartAck");
         h.Expect(grant is not null && LiveVideoTests.Field(grant, "camera") == "GRANTED" && started is not null && !started.Contains("\"failed\":[{", StringComparison.Ordinal) && ExamWire.Problem(Encoding.UTF8.GetBytes(started), "ExamStartAck") is null, "the camera granted, the start acknowledged with nothing failed");
         h.Expect(camera.IsOn && notice.IsShowing && notice.Drawing().Line == StudentExamCopy.Notice("Ridge High", ExamAllowance.CameraOnly), "the notice on the screen saying the camera is on, and the camera open");
+        // @ac(W42-S2-AC1) The session's answer to the icon, through a real exam over the test relay.
+        h.Expect(built.CameraMayBeOn, "and the session tells the notification-area icon the camera is on, so its menu never says it is off (W35-S18-AC6's review, R7-1)");
         byte[]? frame = Camera(relay);
         h.Expect(frame is not null && new Guid(frame.AsSpan(52, 16), bigEndian: true) == _member && frame.AsSpan(FrameEnvelope.HeaderBytes).SequenceEqual(source.Next), "its picture reaches the relay as a camera frame under the membership");
 
@@ -497,6 +499,7 @@ internal static class CameraTests
         string? released = heard?[^1];
         bool offAtRelease = !camera.IsOn && !source.IsOpen;
         h.Expect(released is not null && offAtRelease && !released.Contains("\"failed\":[{", StringComparison.Ordinal), "a release closes the camera before it is acknowledged, with nothing failed");
+        h.Expect(!built.CameraMayBeOn, "and the icon is then told the camera is off");
         h.Expect(heard is not null && !heard.Exists(text => LiveVideoTests.Field(text, "type") == "cameraStopped"), "and nothing told the relay the camera stopped on its own: not a report whose turn came once the camera was open again, for its exam or the last, and not the release's closing of it (W35-S21-AC2)");
         stop.Cancel();
         h.Expect(running.Wait(TimeSpan.FromSeconds(10)) && ui.Faults == 0, "and the connection ends when the agent stops, nothing on the interface thread having failed");

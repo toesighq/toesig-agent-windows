@@ -195,6 +195,30 @@ internal static class InstallTests
             h.Expect(SchoolNotice.TellAsync(where, nothing, pinned, lines.Add).GetAwaiter().GetResult() == UninstallNotice.NoSchool && unused.Requests.Count == 0, "with no credential kept, nothing is sent: a computer never set up with a school has no school to tell");
         }
 
+        // @ac(W42-S2-AC7) The independent review before the first release to a family (W35-S18-AC6, R7-4 and R1-3): every credential that could not be
+        // opened was "no school to tell", so a parent whose computer was set up with a school, its credential damaged or kept for another
+        // server, was told it never was, and the school was never told either. Only a computer that keeps no credential has no school.
+        string damagedPath = Path.Combine(root, "damaged-" + Guid.NewGuid().ToString("N"));
+        new CredentialStore(damagedPath).Save(where, Guid.NewGuid(), System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+        File.WriteAllBytes(damagedPath, System.Security.Cryptography.RandomNumberGenerator.GetBytes(64));
+        LaunchConfiguration elsewhere = LaunchConfiguration.Create("https" + "://" + "other.example", "wss" + "://" + "other.example/ws", Guid.NewGuid().ToString("D"), [Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32))], null).Configuration
+            ?? throw new InvalidOperationException("the other configuration is refused");
+        var notOpened = new Answering(System.Net.HttpStatusCode.OK);
+        using (var pinned = new System.Net.Http.HttpMessageInvoker(notOpened))
+        {
+            h.Expect(SchoolNotice.TellAsync(where, new CredentialStore(damagedPath), pinned, lines.Add).GetAwaiter().GetResult() == UninstallNotice.NotTold, "a credential kept but damaged: the school could not be told, never that there was no school");
+            h.Expect(SchoolNotice.TellAsync(elsewhere, store, pinned, lines.Add).GetAwaiter().GetResult() == UninstallNotice.NotTold, "and one kept for another server: the same, could not be told");
+            h.Expect(notOpened.Requests.Count == 0, "and nothing is sent without a credential that opens");
+        }
+
+        h.Expect(SchoolNotice.WithoutConfiguration(launchFileExists: true) == UninstallNotice.NotTold && SchoolNotice.WithoutConfiguration(launchFileExists: false) == UninstallNotice.NoSchool, "a launch configuration there but unusable: could not be told; none at all: no school");
+        string installMode = File.ReadAllText(Path.Combine(Repository.Root(), "src", "Toesig.Agent", "InstallMode.cs"));
+        h.Expect(installMode.Contains("SchoolNotice.WithoutConfiguration(File.Exists(launch))", StringComparison.Ordinal), "and the uninstaller asks it whether the launch configuration is there (its wiring, checked as text)");
+
+        // The program folder goes only once the uninstaller has exited (RemoveProgramsAfterExit), so the closing words never say it already has
+        // (the review, R5-5).
+        h.Expect(UninstallCopy.Done([], UninstallNotice.Told).StartsWith("Toesig has been removed from this computer, but for its program files, which go once you close this message.", StringComparison.Ordinal), "the closing words say the program files go once the message is closed, never that they already have");
+
         h.Expect(UninstallCopy.Done([], UninstallNotice.Told).EndsWith(UninstallCopy.SchoolTold, StringComparison.Ordinal) && UninstallCopy.Done([], UninstallNotice.NotTold).EndsWith(UninstallCopy.SchoolNotTold, StringComparison.Ordinal), "what the parent reads at the end says whether the school was told");
         h.Expect(UninstallCopy.Done([], UninstallNotice.NoSchool).EndsWith(UninstallCopy.NoSchoolToTell, StringComparison.Ordinal) && !UninstallCopy.Done([], UninstallNotice.NoSchool).Contains("stopped connecting", StringComparison.Ordinal), "and a computer never set up with a school is told there was none to tell, never that a school will see it stop connecting");
         h.Expect(!UninstallCopy.Ask.Contains("no longer supervised", StringComparison.Ordinal) && UninstallCopy.Ask.Contains("If this computer can reach", StringComparison.Ordinal), "and the question before it promises nothing it cannot keep");

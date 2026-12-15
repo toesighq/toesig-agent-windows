@@ -31,7 +31,7 @@ public static class SetupLaunchCopy
     public const string CannotStartTitle = "Toesig could not start setting up";
 
     /// <summary>The Mac's words for setup started without what it needs.</summary>
-    public const string CannotStart = "Toesig was opened without the details it needs to set itself up. Please use the setup link your school sent you. If that does not work, ask your school to send it again.";
+    public const string CannotStart = "Toesig was opened without the details it needs to set itself up. Please ask your child's school to help you set it up.";
 
     /// <summary>Every sentence a parent can read from a launch that cannot go on, for the checks that hold it to the honesty pattern.</summary>
     public static IReadOnlyList<string> All { get; } = [AlreadyOpenTitle, AlreadyOpen, CannotStartTitle, CannotStart];

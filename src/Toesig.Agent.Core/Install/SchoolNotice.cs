@@ -24,6 +24,12 @@ public static class SchoolNotice
     public static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
 
     /// <summary>
+    /// What became of telling the school when this computer's launch configuration cannot be used: none at all was never set up with a school;
+    /// one there that cannot be used was set up, and the school could not be told (the independent review, W35-S18-AC6, R7-4).
+    /// </summary>
+    public static UninstallNotice WithoutConfiguration(bool launchFileExists) => launchFileExists ? UninstallNotice.NotTold : UninstallNotice.NoSchool;
+
+    /// <summary>
     /// Tells the school, and says what became of it: told only when the server answered with success; no school to tell when this computer
     /// keeps no credential, having never been set up with one; and not told for a refusal, a school out of reach or out of time. Each is said
     /// in the log, never thrown.
@@ -34,15 +40,24 @@ public static class SchoolNotice
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(pinned);
         ArgumentNullException.ThrowIfNull(log);
-        if (store.Load(where, out _, out byte[]? secret) != CredentialState.Kept || secret is null)
+        CredentialState state = store.Load(where, out _, out byte[]? secret);
+        if (state != CredentialState.Kept || secret is null)
         {
             if (secret is not null)
             {
                 CryptographicOperations.ZeroMemory(secret);
             }
 
-            log("the school was not told of the uninstall: this computer keeps no credential for it");
-            return UninstallNotice.NoSchool;
+            // Only a computer that keeps no credential was never set up with a school. One kept and damaged, held open or kept for another
+            // server was set up with one, which could not be told: never said as no school (the independent review, W35-S18-AC6, R7-4).
+            if (state == CredentialState.None)
+            {
+                log("the school was not told of the uninstall: this computer keeps no credential for it");
+                return UninstallNotice.NoSchool;
+            }
+
+            log($"the school could not be told of the uninstall: the credential kept could not be used ({state})");
+            return UninstallNotice.NotTold;
         }
 
         try
@@ -87,8 +102,10 @@ public static class UninstallCopy
     public static string Done(IReadOnlyList<string> left, UninstallNotice told)
     {
         ArgumentNullException.ThrowIfNull(left);
+        // The program folder goes only once the uninstaller has exited (Installation.RemoveProgramsAfterExit), so it is never said to be gone
+        // already (the independent review, W35-S18-AC6, R5-5).
         string removed = left.Count == 0
-            ? "Toesig has been removed from this computer."
+            ? "Toesig has been removed from this computer, but for its program files, which go once you close this message."
             : $"Toesig has been removed, except {string.Join(" and ", left)}. Restart the computer, then remove Toesig again from Settings.";
         string school = told switch
         {

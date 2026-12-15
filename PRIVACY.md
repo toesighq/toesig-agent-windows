@@ -16,7 +16,7 @@ program sends only what setup needs to enrol the computer (listed below), and no
 
 ## Where it sends what it collects
 
-To the school's Toesig server, whose address comes with the code the school gives the parent, over an encrypted connection
+To the school's Toesig server, whose address is given to setup by whoever installs it for the school, over an encrypted connection
 whose certificate the program checks against keys pinned at setup. It sends nothing to advertisers or analytics services, and it
 contains no advertising or analytics code.
 
@@ -24,7 +24,8 @@ Two things can reach another address:
 
 - **Updates.** Now and then the program asks the school's server for the latest release. When there is a newer one, it downloads
   it from the https address the server names, which may be another site, and installs it only if its SHA-256 is the one the
-  server named and every program in it is signed as a Toesig release. Until releases are signed, it installs no update. The site
+  server named, Toesig's own programs and libraries in it are signed as a Toesig release and every other file in it is on a list that
+  Toesig's signed library carries. Until releases are signed, it installs no update. The site
   the package comes from sees the computer's public IP address, as with any download.
 - **A network check.** During a room, the school's server may ask Toesig's browser extension to open an address the server
   names, to see whether the browser's traffic leaves the computer the same way the program's does (a VPN can make them differ).
@@ -48,8 +49,9 @@ the notice they accepted.
 - with its first message on each connection: its identifiers, the program's version, the room or exam it holds if any, whether
   this computer's screen can be captured, how it was installed and what it found when it checked its own files' signature;
 - now and then, a request to the school's server for the school's name, colours and logo, and for the latest release;
-- when the school's server asks, before an admission or during a room: whether a VPN from Toesig's own lists is in use, as a
-  program or as a browser extension Toesig's extension recognises, and whether a virtual machine or a remote desktop session is,
+- when the school's server asks, before an admission or during a room: whether a VPN from Toesig's own list is in use, as a
+  network adapter carrying traffic or a running program (this Windows version gives the browser extension no list of VPN extensions
+  to look for), and whether a virtual machine or a remote desktop session is,
   never naming the family's other programs, extensions or network adapters;
 - when the school asks: each browser that has a window open, and whether Toesig's browser extension is in it.
 
@@ -72,7 +74,8 @@ the notice they accepted.
 - how many displays the computer has and their size, and a short technical reason when something could not be done as the room
   asked, such as a picture, enhanced screen view or the room's rules.
 
-**Only in an exam a teacher has started**, after the student has been asked: pictures from the camera, with a notice on the
+**Only in an exam a teacher has started**, after the student has been asked (or, when the program starts again inside that exam, on
+the school's server's word that the student already allowed it): pictures from the camera, with a notice on the
 screen. This Windows version does not use the microphone.
 
 ## What it never does
@@ -94,11 +97,12 @@ All of it for the signed-in Windows user only, in that user's own folders and se
 - A small log, held to a few megabytes, which says what the program did, such as when it connected and the name of any
   application a block list closed, and why it stopped. It holds no pictures of the screen and no chat messages.
 - Two small records of its own: an update that failed, so it is not tried again at once, and whether this computer's graphics
-  hardware can make live video. While an update is being checked, its download too, removed when the check ends.
+  hardware can make live video. While an update is being checked, its download too, removed when the check ends; one a shutdown or a
+  sign-out interrupts stays in the user's temporary folder (`%TEMP%\toesig-updates`), which nothing removes yet.
 - In Windows' settings for that user: the entry that starts it at sign-in, its entry in Settings > Apps and its registration with
   Chrome, Edge and Brave, so that Toesig's browser extension can reach it.
 
-Uninstalling removes all of it with the program, and says if anything could not be removed.
+Uninstalling removes all of it with the program, but for such a download, and says if anything could not be removed.
 
 ## How long the school keeps things
 
@@ -108,9 +112,12 @@ camera, that is recorded for the school's administrators to see.
 
 ## The choices a family has
 
-- **Seeing it.** Whenever the screen is being captured, a bar at the top of the screen says so, and an icon in the notification
+- **Seeing it.** Whenever the screen is being captured, a bar at the top of the screen says so: it is on the screen before capture
+  starts and put back within a second when another program closes, hides or moves it, though a full-screen program or a window kept
+  above it can cover it. An icon in the notification
   area says at any time whether the computer is supervised.
-- **The camera.** It is used only in an exam, after the student has been asked, and only if Windows' own privacy settings allow
+- **The camera.** It is used only in an exam, after the student has been asked (and again without asking if the program starts
+  again during that exam), and only if Windows' own privacy settings allow
   it. The program never changes those settings.
 - **Withdrawing consent.** A parent can withdraw consent through the school. The program then stops, says so on the screen and
   no longer starts when the student signs in. If Windows will not let it remove its own startup entry, it may start again but

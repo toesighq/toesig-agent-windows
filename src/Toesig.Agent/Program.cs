@@ -262,12 +262,13 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         // the entry could not be removed; and the agent stops, never started again by its supervisor (the program's wait, above).
         _withdrawalNotice = new WindowsWithdrawalNotice(_ui, theme.Read, log);
         WindowsWithdrawalNotice notice = _withdrawalNotice;
-        _session.Withdrawn += (headline, body) =>
-        {
-            SelfDisable disabled = DisableThisCopy(log);
-            WithdrawalRead = notice.ShowAsync(headline, WithdrawalCopy.ForHousehold(body, disabled));
-            Withdrawn.Set();
-        };
+        // The steps always end with the agent let stop, whatever removing the entry or showing the notice throws (WithdrawalSteps).
+        _session.Withdrawn += (headline, body) => WithdrawalSteps.Run(
+            () => DisableThisCopy(log),
+            disabled => notice.ShowAsync(headline, WithdrawalCopy.ForHousehold(body, disabled)),
+            shown => WithdrawalRead = shown,
+            () => Withdrawn.Set(),
+            log);
 
         // The school's branding, fetched at the start and hourly into the cache the indicator reads (W35-S6-AC3).
         _themeHttp = new HttpMessageInvoker(AgentConnections.Handler(connection.Where, log));
@@ -293,8 +294,8 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         _status = new WindowsStatusIcon(
             _ui,
             () => session.Admitted is var admitted && admitted is not null
-                ? new PanelSituation(connection.Connected, admitted, session.Capture.Gap, session.Capture.IsRunning, chat.Teacher, chat.Away)
-                : new PanelSituation(connection.Connected, null, null, session.Capture.IsRunning),
+                ? new PanelSituation(connection.Connected, admitted, session.Capture.Gap, session.Capture.IsRunning, chat.Teacher, chat.Away, session.CameraMayBeOn)
+                : new PanelSituation(connection.Connected, null, null, session.Capture.IsRunning, CameraOn: session.CameraMayBeOn),
             theme.Read,
             () => chat.UnreadCount,
             () =>

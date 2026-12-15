@@ -222,6 +222,24 @@ internal static class CaptureTests
         h.Expect(second[0] is FrameReady, "a focused display may go every second when its configuration says so");
         h.Expect(second[1] is NothingToSend && mixed.Captures.Count(c => c.Display == 1) == 1, "while the display beside it that is not focused still waits its two seconds (ADR-0016)");
 
+        // @ac(W42-S2-AC9) The independent review before the first release to a family (W35-S18-AC6, R3-4): a floor the relay set under the ceiling made every
+        // tick a floor tick, so a display that was not focused was captured and sent as a keyframe at every tick, changed or not, and a hidden
+        // tile with it: the data budget (ADR-0016) and PRIVACY.md's "at most one every two seconds" broken by a number the relay chose. The
+        // floor is never shorter than the ceiling.
+        var quick = new FakeSource();
+        var fast = new CaptureLoop(quick);
+        var asked = new HeldMembership(Guid.NewGuid());
+        fast.Start(asked, Configuration(asked.Id) with { KeyframeMs = 1 }, _one);
+        _ = fast.Tick(0);
+        h.Expect(fast.Tick(500) is [NothingToSend] && fast.Tick(1999) is [NothingToSend] && quick.Captures.Count == 1, "a floor of a millisecond from the relay sends nothing more often than the two-second ceiling, changed or not");
+        h.Expect(fast.Tick(2000) is [FrameReady { Frame.IsKeyframe: true }], "and at the ceiling an unchanged screen goes, as that floor's keyframe");
+        var unseenQuick = new FakeSource();
+        var hiddenFast = new CaptureLoop(unseenQuick);
+        var hiddenAsked = new HeldMembership(Guid.NewGuid());
+        hiddenFast.Start(hiddenAsked, Configuration(hiddenAsked.Id, DisplayMode.Keyframe) with { KeyframeMs = 1 }, _one);
+        _ = hiddenFast.Tick(0);
+        h.Expect(hiddenFast.Tick(1000) is [NothingToSend] && unseenQuick.Captures.Count == 1, "and a hidden tile is not captured or sent at every tick either");
+
         var many = new FakeSource();
         var four = new CaptureLoop(many);
         var all = new HeldMembership(Guid.NewGuid());

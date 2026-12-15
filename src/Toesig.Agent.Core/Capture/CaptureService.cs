@@ -58,6 +58,7 @@ public sealed class CaptureService : ICaptureControl, IDisposable
     private int _turnedAway;
     private volatile string? _reportedGap;
     private long _lastGapMs;
+    private readonly long _origin;
     private int _disposed;
     private volatile bool _interrupted;
 
@@ -69,10 +70,16 @@ public sealed class CaptureService : ICaptureControl, IDisposable
         _tenant = tenant;
         _device = device;
         _time = time;
+        _origin = time.GetTimestamp();
         _tick = tick ?? UsualTick;
         _thread = new Thread(Run) { IsBackground = true, Name = "Toesig capture" };
         _thread.Start();
     }
+
+    // Milliseconds since this service was made, on the monotonic clock: what every interval is timed by, so a wall clock set back, by Windows
+    // Time or by a student who may set it, never stops the pictures (the independent review, W35-S18-AC6, R3-2). The wall clock only dates a
+    // frame, which the server does not trust either (ADR-0104).
+    private long Elapsed() => (long)_time.GetElapsedTime(_origin).TotalMilliseconds;
 
     /// <summary>
     /// Whether capture is running or frames are still being written, read without the capture lock for the notification-area icon on
@@ -143,11 +150,26 @@ public sealed class CaptureService : ICaptureControl, IDisposable
     {
         lock (_lock)
         {
-            _loop.Stop();
-            _held = null;
-            _generation = _gate.Clear();
-            ForgetGaps();
-            _interrupted = false;
+            try
+            {
+                _loop.Stop();
+            }
+#pragma warning disable CA1031 // The loop has stopped before the source lets go; whatever letting go threw is said, and the stop is still a stop.
+            catch (Exception error)
+#pragma warning restore CA1031
+            {
+                // The loop lets the capture source go last, once it has stopped: a source that could not let go (a device lost) is said and
+                // never makes the stop throw or look failed, which kept the membership held and every release owed (the independent review,
+                // W35-S18-AC6, R3-5).
+                Report($"capture stopped, and the capture source could not let go of what it held ({error.GetType().Name})");
+            }
+            finally
+            {
+                _held = null;
+                _generation = _gate.Clear();
+                ForgetGaps();
+                _interrupted = false;
+            }
         }
 
         // Frames handed over before the stop are being written; wait a little for them, so a release is not acknowledged over them.
@@ -173,7 +195,7 @@ public sealed class CaptureService : ICaptureControl, IDisposable
     {
         lock (_lock)
         {
-            return _loop.ForceKeyframe(membership, _time.GetUtcNow().ToUnixTimeMilliseconds());
+            return _loop.ForceKeyframe(membership, Elapsed());
         }
     }
 
@@ -265,7 +287,8 @@ public sealed class CaptureService : ICaptureControl, IDisposable
                 return;
             }
 
-            long now = _time.GetUtcNow().ToUnixTimeMilliseconds();
+            long now = Elapsed();
+            long dated = _time.GetUtcNow().ToUnixTimeMilliseconds();
             int generation = _generation;
             foreach (CaptureTick tick in _loop.Tick(now))
             {
@@ -275,7 +298,7 @@ public sealed class CaptureService : ICaptureControl, IDisposable
                     case FrameReady ready:
                         _displaysSeen.Add(ready.DisplayIndex);
                         _displayGap.Remove(ready.DisplayIndex);
-                        Hand(ready.Frame, now, generation);
+                        Hand(ready.Frame, dated, generation);
                         break;
                     case ScopeGap gap:
                         _displaysSeen.Add(gap.DisplayIndex);
@@ -294,7 +317,8 @@ public sealed class CaptureService : ICaptureControl, IDisposable
     }
 
     // Admitted to the gate and handed to the sink under the lock, so a stop never sees a frame of its generation still to come.
-    private void Hand(OutgoingFrame frame, long now, int generation)
+    // <paramref name="dated"/> is the wall clock's time, which only dates the frame.
+    private void Hand(OutgoingFrame frame, long dated, int generation)
     {
         // A membership released while this tick ran (the release does not wait for the lock): nothing more of it goes.
         // And none without the device it comes from: a run whose credential is not read has nothing to name.
@@ -306,7 +330,7 @@ public sealed class CaptureService : ICaptureControl, IDisposable
 
         uint sequence = _sequences.GetValueOrDefault(frame.DisplayIndex) + 1;
         _sequences[frame.DisplayIndex] = sequence;
-        if (FrameEnvelope.Encode(new FrameIdentity(_tenant, device, frame.Membership), frame.DisplayIndex, sequence, now, frame.IsKeyframe, frame.ChangeScore, frame.Picture) is not { } envelope)
+        if (FrameEnvelope.Encode(new FrameIdentity(_tenant, device, frame.Membership), frame.DisplayIndex, sequence, dated, frame.IsKeyframe, frame.ChangeScore, frame.Picture) is not { } envelope)
         {
             return;
         }

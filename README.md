@@ -16,7 +16,8 @@ The rules the agent is built to keep:
 - **It captures the screen only while a teacher has admitted the student to a monitored room.** Not before admission, not
   after release, not on a schedule and not because the computer happens to be connected.
 - **It shows a persistent indicator on the screen whenever it is capturing**, so the student always knows.
-- **It uses the camera only in an exam a teacher has started**, after the student has been told, and never otherwise. This
+- **It uses the camera only in an exam a teacher has started**, after the student has been told and has allowed it, and never otherwise
+  (an agent started again inside that exam opens it again on the school's server's word that the student allowed it). This
   version does not use the microphone at all.
 - **It is installed by a parent**, who reads a plain-language disclosure and consents before anything is captured. It
   installs for one Windows user, needs no administrator rights and can be removed from Settings > Apps at any time.
@@ -34,8 +35,9 @@ What it cannot do, said plainly:
 ## How it connects
 
 The agent talks to the school's Toesig server over an encrypted WebSocket and checks the server's certificate against
-pinned keys. The server's address, the school and the pins come from the setup a parent completes with a code from the
-school. They are never written into this source code.
+pinned keys. The server's address, the school and the pins are given to setup by whoever installs it for the school (today in
+person, on setup's command line); how a family that installs alone will receive them is decided with signed releases. They are
+never written into this source code.
 
 Nothing a certificate names is fetched before its pin is checked, and no connection follows a redirect. When a pin names
 the server's own key, as the school's server is set up to keep it, that is the whole check; when it names a certificate
@@ -126,9 +128,11 @@ address, as with any page the browser opens.
 When a room is admitted with its rules, the agent gives them to the browser extension, gives them again every ten seconds (the
 extension drops rules it is not given again within thirty, so an agent that stops leaves nothing in force for long), and clears them at
 the release. A released room's rules are never applied again. Applications the room blocks are asked to close as their own close button
-would, so they can save or ask first; nothing is ever forced, Windows' own shell and the agent's programs are never touched, and a list
-that would close more than ten of the open applications closes none. An application that stays (one running with administrator
-rights, which Windows will not let the agent ask) is reported as not closed, never as closed. The student is told when one is closed.
+would, so they can save or ask first; nothing is ever forced, Windows' own shell (its programs of those names in Windows' own folder)
+and the agent's programs are never touched, and a list that would close open applications of more than ten different names closes none.
+An application that stays (one running with administrator rights, which Windows will not let the agent ask) is never reported as
+closed; the agent's log says it stayed. The student is shown a Windows notification when one is closed, which Windows may hold back
+(during focus assist, say).
 
 ## What it shows
 
@@ -161,8 +165,8 @@ read through Windows' accessibility interface; how Narrator actually sounds is s
 From the moment the agent starts, an icon in the notification area says whether the computer is supervised, so a student can check
 between lessons rather than only when something appears. Each state has its own shape: a ring struck through when Toesig cannot
 reach the school, an empty ring when it is connected and not in a room, a filled disc in a room. Opening it says, in plain words,
-which room, what the teacher can see and what they cannot (the camera and microphone are off; a study room sees the schoolwork, not
-the rest of the screen), and who else is watching when the school names them. It is read from the agent each time, never kept: in a
+which room, what the teacher can see and what they cannot (the camera and microphone are off, or, while an exam's camera is on, that
+the camera is watched too; a study room sees the schoolwork, not the rest of the screen), and who else is watching when the school names them. It is read from the agent each time, never kept: in a
 room it never says nothing is watched, even while the connection is lost, since capture resumes the moment it reconnects. It does not
 replace the bar.
 

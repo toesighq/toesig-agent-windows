@@ -88,7 +88,14 @@ internal static class ExamTests
 
         (ExamController resumed, Fakes again) = Make();
         var back = resumed.StartAsync(new ExamStart(_session, _membership, _startEffects, true), _held).GetAwaiter().GetResult();
-        h.Expect(back is { Grant: { Camera: GrantState.Granted, Mic: GrantState.Granted } } && !again.Events.Contains("asked") && again.Camera.IsOn, "restarted inside an exam the student already answered: not asked again");
+        h.Expect(back is { Grant.Camera: GrantState.Granted } && !again.Events.Contains("asked") && again.Camera.IsOn, "restarted inside an exam the student already answered: not asked again");
+        // @ac(W42-S2-AC2) The independent review before the first release to a family (W35-S18-AC6, R4-1): a resume read Windows' own microphone setting as
+        // the student's answer, so the notice told the child "your teacher can listen at any time" on an agent with no microphone, and a
+        // listening span would have been let in. The relay's word that the student allowed the camera covers the camera alone (ADR-0094),
+        // so a resume grants no microphone, as the question grants none.
+        h.Expect(back is { Grant: { Mic: GrantState.Unavailable, Detail: ExamQuestionCopy.MicrophoneNotBuilt } }, "a resume grants the microphone nothing, for the reason the question gives");
+        h.Expect(again.Events.Contains("notice: Greenside High: your camera is on for this exam, and your microphone is off") && !again.Events.Any(e => e.Contains("can listen", StringComparison.Ordinal)), "and the notice says the microphone is off, never that a teacher can listen");
+        h.Expect(!resumed.MayListen(_session) && !again.Mic.IsOn, "and a listening span is refused");
 
         (ExamController broken, Fakes stuck) = Make();
         stuck.Answer = new ExamGrant(GrantState.Granted, GrantState.Granted);

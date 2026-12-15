@@ -71,6 +71,8 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
     private ExamGrant? _grant;
     // What the notice says the exam allows, read by the camera's own gate without the controller's lock (ADR-0092 decision 4).
     private volatile ExamAllowance _allowance = ExamAllowance.Neither;
+    // Whether an exam is held (_active is not null), kept beside every change of it for readers that may not take the lock.
+    private volatile bool _examHeld;
     private Guid? _asking;
 
     // The last stop of the camera's own told for the relay; read through StandingStop, which holds it to the exam running and a camera
@@ -140,6 +142,14 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
     public bool SaysCameraOn => StudentExamCopy.HasCamera(_allowance);
 
     /// <summary>
+    /// Whether the camera may be on: an exam is held and its notice says the camera is on, which bounds it, since the camera opens and stays
+    /// open only while the notice says so (ADR-0092 decision 4). What the notification-area icon says, so it never says less than the notice
+    /// (the independent review, W35-S18-AC6, R7-1); read without a lock, since the interface thread asks and a camera's open can hold the
+    /// exam's lock for as long as its driver takes.
+    /// </summary>
+    public bool CameraMayBeOn => _examHeld && SaysCameraOn;
+
+    /// <summary>
     /// Starts the exam the relay named: nothing unless <paramref name="stillHeld"/> says its membership is held, asked before the student is
     /// asked and again after they answer; then the grant decided and each effect applied in order. Null when it is not this computer's to
     /// answer (another membership, or none held).
@@ -167,6 +177,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
             }
 
             _active = start;
+            _examHeld = true;
             grant = sameExam ? _grant : null;
             askNow = grant is null && !start.GrantAlreadyGiven;
             if (askNow)
@@ -216,6 +227,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                 if (_active?.ExamSession == start.ExamSession && !camera.IsOn)
                 {
                     _active = null;
+                    _examHeld = false;
                     _grant = null;
                 }
 
@@ -250,6 +262,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
             {
                 microphone.Close();
                 _active = null;
+                _examHeld = false;
                 _grant = null;
             }
 
@@ -328,6 +341,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
             if (stopped)
             {
                 _active = null;
+                _examHeld = false;
                 _grant = null;
             }
 
@@ -335,11 +349,17 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
         }
     }
 
-    // Restarted inside an exam the student already answered: not asked again, Windows' settings still have their say.
+    // Restarted inside an exam the student already answered: not asked again, Windows' settings still have their say. The camera alone: the
+    // relay's word that the student allowed it covers the camera (ADR-0094), and nothing on this computer asked about a microphone, which this
+    // agent does not have, so a resume grants none, for the reason the question gives. Until 2026-12-15 Windows' own microphone setting was
+    // read as the student's answer, so the notice told the child a teacher could listen (the independent review, W35-S18-AC6, R4-1).
     private ExamGrant Resumed()
     {
-        (PrivacyState cameraPrivacy, PrivacyState micPrivacy) = privacy();
-        return new ExamGrant(cameraPrivacy == PrivacyState.Allowed ? GrantState.Granted : GrantState.Unavailable, micPrivacy == PrivacyState.Allowed ? GrantState.Granted : GrantState.Unavailable, Blocked(cameraPrivacy, micPrivacy));
+        (PrivacyState cameraPrivacy, _) = privacy();
+        return new ExamGrant(
+            cameraPrivacy == PrivacyState.Allowed ? GrantState.Granted : GrantState.Unavailable,
+            GrantState.Unavailable,
+            Blocked(cameraPrivacy, PrivacyState.Allowed) ?? ExamQuestionCopy.MicrophoneNotBuilt);
     }
 
     // The student asked, unless the exam was cancelled before the question could be shown; true when they answered.

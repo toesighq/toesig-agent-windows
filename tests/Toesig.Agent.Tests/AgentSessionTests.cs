@@ -39,6 +39,7 @@ internal static class AgentSessionTests
         {
             OverTheWire(h, folder);
             Owed(h, folder);
+            Unshaken(h, folder);
         }
         finally
         {
@@ -412,6 +413,85 @@ internal static class AgentSessionTests
             stop.Cancel();
             _ = running.Wait(TimeSpan.FromSeconds(10));
         }
+    }
+
+    // @ac(W42-S2-AC3) @ac(W42-S2-AC4) What the independent review before the first release to a family found in the session (W35-S18-AC6): a release whose exam stop threw
+    // skipped every other effect and was never acknowledged (R2-1), and a withdrawal let a membership go only when capture was held, so a
+    // banner shown for an admission whose capture never started stayed up (R2-2).
+    private static void Unshaken(Harness h, string folder)
+    {
+        h.Section("a release is applied and acknowledged whatever the exam's stop throws, and a withdrawal lets go of a membership whose banner is up though its capture never started (W35-S18-AC6's review, R2-1, R2-2, ADR-0015)");
+
+        using var authority = new TestAuthority();
+        LaunchConfiguration where = LaunchConfiguration.Create("https://" + TestAuthority.Host, "wss://" + TestAuthority.Host + "/ws", _tenant.ToString("D"), [TestAuthority.PinOf(authority.Server)], authority.WriteRoot(folder)).Configuration
+            ?? throw new InvalidOperationException("the test's configuration is refused");
+        var store = new CredentialStore(Path.Combine(folder, "unshaken-credential"));
+        store.Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
+        DisplayInfo[] displays = [new(0, "display", 1920, 1080, true)];
+
+        using (var relay = new TestRelay(authority, TestRelay.Greeting("10", "300"), answer: text => Kind(text) == "hello" ? Admit() : null))
+        {
+            var connection = new RelayConnection(where, store, "0.1.0", null, relay.Connect, null) { ScreenPermission = () => "granted" };
+            var indicator = new RecordingIndicator();
+            var exam = new Toesig.Agent.Core.Exam.ExamController(new QuietNotice(), new StalledDevice(), new StalledDevice(), new NoAsk(), () => (Toesig.Agent.Core.Exam.PrivacyState.Allowed, Toesig.Agent.Core.Exam.PrivacyState.Allowed), () => null);
+            using var session = new AgentSession(connection, where.Tenant, indicator, sink => new CaptureService(new QuietSource(), () => displays, sink, where.Tenant, () => connection.Device ?? Guid.Empty, TimeProvider.System, TimeSpan.FromHours(1)), _ => { }, exam: exam);
+            using var stop = new CancellationTokenSource();
+            Task<RelayResult> running = connection.RunAsync(stop.Token);
+            h.Expect(Until(relay, "admitAck") is not null && session.Capture.IsCapturing && indicator.Shown is not null, "admitted and capturing, with an exam whose devices throw when they are closed, as a stalled driver's can");
+            relay.Send(Release());
+            string? released = Until(relay, "releaseAck");
+            h.Expect(released is not null && Applied(released).Contains("INDICATOR_CLEAR") && !session.Capture.IsCapturing && indicator.Shown is null, "the release is acknowledged, capture stopped and the banner cleared, though the exam's stop threw");
+            h.Expect(released is not null && FailedEffects(released).Contains("CAPTURE_STOP"), "and the exam's stop is said as capture not stopped, so the release stays owed rather than looking complete");
+            stop.Cancel();
+            _ = running.Wait(TimeSpan.FromSeconds(10));
+        }
+
+        string bannerOnly = Admit().Replace("\"effects\":[\"INDICATOR_SHOW\",\"CAPTURE_START\"]", "\"effects\":[\"INDICATOR_SHOW\"]", StringComparison.Ordinal);
+        using (var relay = new TestRelay(authority, TestRelay.Greeting("10", "300"), answer: text => Kind(text) == "hello" ? bannerOnly : null))
+        {
+            var connection = new RelayConnection(where, store, "0.1.0", null, relay.Connect, null) { ScreenPermission = () => "granted" };
+            var indicator = new RecordingIndicator();
+            using var session = new AgentSession(connection, where.Tenant, indicator, sink => new CaptureService(new QuietSource(), () => displays, sink, where.Tenant, () => connection.Device ?? Guid.Empty, TimeProvider.System, TimeSpan.FromHours(1)), _ => { });
+            int told = 0;
+            session.Withdrawn += (_, _) => Interlocked.Increment(ref told);
+            using var stop = new CancellationTokenSource();
+            Task<RelayResult> running = connection.RunAsync(stop.Token);
+            h.Expect(Until(relay, "admitAck") is not null && indicator.Shown is not null && !session.Capture.IsCapturing && session.Admitted is not null, "an admission whose capture did not start: the banner is up and the room is admitted, with nothing held for capture");
+            relay.Send(Withdraw());
+            h.Expect(Eventually.Reaches(() => Volatile.Read(ref told), 1, TimeSpan.FromSeconds(5)) && Eventually.Reaches(() => indicator.Shown is null ? 1 : 0, 1, TimeSpan.FromSeconds(5)) && session.Admitted is null, "a withdrawal lets that membership go on this computer: the banner cleared and the room no longer admitted, before the household is told");
+            stop.Cancel();
+            _ = running.Wait(TimeSpan.FromSeconds(10));
+        }
+    }
+
+    private static string[] FailedEffects(string? text)
+    {
+        using JsonDocument document = JsonDocument.Parse(text ?? "{}");
+        return document.RootElement.TryGetProperty("failed", out JsonElement failed) ? [.. failed.EnumerateArray().Select(e => e.GetProperty("effect").GetString()!)] : [];
+    }
+
+    private sealed class QuietNotice : Toesig.Agent.Core.Exam.IExamNotice
+    {
+        public bool IsShowing => false;
+
+        public string? Show(string line) => null;
+
+        public string? Clear() => null;
+    }
+
+    // A device whose driver has stalled: closing it throws, as a wait on a faulted close rethrows.
+    private sealed class StalledDevice : Toesig.Agent.Core.Exam.IExamDevice
+    {
+        public bool IsOn => false;
+
+        public string? Open() => "stalled";
+
+        public void Close() => throw new InvalidOperationException("the driver stalled");
+    }
+
+    private sealed class NoAsk : Toesig.Agent.Core.Exam.IExamAsk
+    {
+        public Task<Toesig.Agent.Core.Exam.ExamGrant?> AskAsync(Toesig.Agent.Core.Exam.ExamQuestion question, CancellationToken takenDown) => Task.FromResult<Toesig.Agent.Core.Exam.ExamGrant?>(null);
     }
 
     // The server's withdrawal as withdrawalNotice.ts writes it, its steps for a Mac included; the school's name made up.

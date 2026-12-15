@@ -35,8 +35,8 @@ internal enum FrameAction
 /// for a frame only when the loop asks. The frame is halved on the graphics card to the smallest halving still at least the send width,
 /// only that copy is read back, and it is scaled here to the send width; nothing full-size is read, kept or sent. A picture is kept for
 /// its display and width and handed back only while Windows reports no change. Any failure forgets every picture and copy kept for that
-/// display, and a lost graphics card closes everything opened on it. A study room's masking is W35-S5-AC6's: until it exists, a study room
-/// is a gap, never the desktop (ADR-0020). A rotated display is refused rather than sent on its side. Live video takes the main display
+/// display, and a lost graphics card closes everything opened on it. A study room keeps only its study browsers' visible windows, the
+/// rest black (StudyMask, W35-S5-AC6), and is a gap, never the desktop, when none is visible (ADR-0020). A rotated display is refused rather than sent on its side. Live video takes the main display
 /// from the same duplication (one process may hold only one of a display), at its own rate, as NV12 at a halving the card made (ADR-0089
 /// decision 1); the stills and live video each keep their own account of the frame they last took, so neither takes a change the other saw
 /// as no change. Every call holds one lock (DXGI's objects may be used from any thread, one at a time), and the stills' pictures are

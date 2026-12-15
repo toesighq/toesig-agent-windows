@@ -45,6 +45,7 @@ internal static class ChatTests
         Links(h);
         Wire(h);
         Released(h);
+        AfterTheRelease(h);
         Replaced(h);
         Panel(h);
         Scrolling(h);
@@ -247,6 +248,39 @@ internal static class ChatTests
         EffectOutcome stuck = effects.ApplyRelease(effects.Admitted!.Membership, [MembershipEffects.IndicatorClear]);
         surface.FailHide = false;
         h.Expect(stuck.Failed.SingleOrDefault() is { Effect: MembershipEffects.IndicatorClear } failure && failure.Detail.Contains("chat panel", StringComparison.Ordinal) && !indicator.IsShowing, "a conversation that would not go: the clear reported failed, naming it, though the indicator went, so the release stays owed");
+    }
+
+    // @ac(W42-S2-AC6) The independent review before the first release to a family (W35-S18-AC6, R7-3): a break the student declared, a line that could not be
+    // written, a notice and the icon's open could each land just after a release cleared the conversation, and draw the panel again for a
+    // room that had ended, saying the student was away into the next one. A release closes the conversation until the next room opens it.
+    private static void AfterTheRelease(Harness h)
+    {
+        h.Section("nothing the student pressed just before a release draws the panel after it, and the next room's conversation draws again (W35-S18-AC6's review, R7-3, ADR-0015)");
+
+        var late = new RecordingChat();
+        var chat = new ChatController(late) { SchoolName = () => "Ridge High" };
+        var indicator = new ShownIndicator();
+        var effects = new MembershipEffects(indicator, new StillCapture(), clearChat: chat.Clear);
+        var room = new Admission(Guid.NewGuid(), CaptureScope.FullDesktop, "Grade 9", null);
+        effects.ApplyAdmission(room, [MembershipEffects.IndicatorShow]);
+        chat.Received("r1", "Ms Dube", "hello", toWholeRoom: false);
+        h.Expect(late.IsShowing, "a room's conversation on the screen");
+        chat.DeclareAway = away =>
+        {
+            // The release lands while the break is being sent, so its answer comes after it.
+            _ = effects.ApplyRelease(room.Membership, [MembershipEffects.IndicatorClear]);
+            return away;
+        };
+        late.RaiseAway(true);
+        h.Expect(!late.IsShowing && !chat.Away, "a break answered after the release draws no panel, and nothing says the student is away");
+        chat.Unsent("ref-late", "a line handed over before the release");
+        chat.ShowNotice(StudentChatCopy.Offline);
+        h.Expect(!late.IsShowing, "nor does a line that could not be written after all, or a notice");
+        h.Expect(!chat.Reopen() && !late.IsShowing, "nor the icon's open, after the release");
+
+        effects.ApplyAdmission(room with { Membership = Guid.NewGuid() }, [MembershipEffects.IndicatorShow]);
+        chat.Begin();
+        h.Expect(chat.Reopen() && late.IsShowing && !chat.Away && late.LastNotice is null && late.Last is { Count: 0 }, "the next room opens its conversation again, empty, with nothing of the last room's break, notice or unsent line in it");
     }
 
     // @ac(W35-S22-AC5) The transcript follows a new message only when the student is at its end or the message is their own (W18-S8-AC11):
@@ -546,6 +580,11 @@ internal static class ChatTests
         string? released = Until(relay, "releaseAck");
         h.Expect(released is not null && released.Contains("\"applied\":[\"INDICATOR_CLEAR\"]", StringComparison.Ordinal) && !surface.IsShowing && chat.UnreadCount == 0, "a release over the wire clears the conversation with the indicator, and is acknowledged");
         h.Expect(!chat.DeclareAway!(true), "and with no membership, nothing of the student's can be sent");
+
+        // The release closed the conversation (W35-S18-AC6's review, R7-3): the next room's admission opens it again, which the session does.
+        Guid next = Guid.NewGuid();
+        relay.Send(Admit().Replace(_membership.ToString("D"), next.ToString("D"), StringComparison.Ordinal));
+        h.Expect(Until(relay, "admitAck") is not null && chat.Reopen() && surface.IsShowing && surface.Last is { Count: 0 } && !chat.Away, "the next room's admission opens its conversation again: the student can open it from the icon, empty, with nothing of the last room in it");
         stop.Cancel();
         h.Expect(running.Wait(TimeSpan.FromSeconds(10)), "and the connection ends when the agent stops");
     }

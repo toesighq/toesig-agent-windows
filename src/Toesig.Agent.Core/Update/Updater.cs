@@ -230,7 +230,8 @@ public sealed class Updater(IUpdateSteps steps, string programs, string workspac
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                // A download left behind is removed by the next check's workspace, or the uninstaller.
+                // A download left behind stays in the workspace: nothing removes it yet, a follow-up before the first signed release (the
+                // independent review of W42, R5-8, which found this comment saying otherwise).
             }
         }
 

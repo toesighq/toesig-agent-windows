@@ -128,6 +128,72 @@ internal static class CaptureServiceTests
         failing.Release();
         Step(failClock, TimeSpan.FromSeconds(2));
         h.Expect(!failures.IsInterrupted, "and once the membership is released, though nobody stopped capture, the beat no longer says locked");
+
+        // @ac(W42-S2-AC9) The independent review before the first release to a family (W35-S18-AC6, R3-2): the cadence was timed on the wall clock, so a
+        // clock set back (by Windows Time, or by a student with the rights to set it) made every interval negative, and no picture went for
+        // as long as it was set back while the beat stayed healthy. The intervals are timed on the monotonic clock; the wall clock only dates
+        // a frame, which the server does not trust either (ADR-0104).
+        h.Section("the cadence is timed on the monotonic clock: a wall clock set back an hour never stops the pictures (W35-S18-AC6's review, R3-2)");
+
+        var steady = new TestClock();
+        var stepped = new SteppedClock(steady);
+        var stepSource = new QuietSource();
+        var stepSink = new RecordingSink();
+        using var steppedService = new CaptureService(stepSource, () => _one, stepSink, tenant, () => device, stepped);
+        var stepHeld = new HeldMembership(Guid.NewGuid());
+        h.Expect(steady.WaitFor(_tick) && steppedService.StartCapture(stepHeld, CaptureScope.FullDesktop) && Step(steady) && Eventually.Reaches(() => stepSink.Frames.Count, 1), "a first frame at the first tick");
+        h.Expect(steppedService.StillKeyframe(stepHeld.Id) && Step(steady) && Eventually.Reaches(() => stepSink.Frames.Count, 2), "a proctor's picture now, honoured");
+        stepped.Back = TimeSpan.FromHours(1);
+        stepSource.Level = 120;
+        h.Expect(Step(steady) && Step(steady) && Eventually.Reaches(() => stepSink.Frames.Count, 3), "with the wall clock then set back an hour, a changed screen still goes two seconds on");
+        h.Expect(Step(steady, TimeSpan.FromSeconds(4)) && steppedService.StillKeyframe(stepHeld.Id) && Step(steady) && Eventually.Reaches(() => stepSink.Frames.Count, 4), "and a proctor's next picture now, more than five seconds after the last, is honoured too");
+
+        // The review again (R3-5): the loop lets the capture source go last, and a source that could not let go threw out of the stop, so the
+        // service kept the membership it no longer captured, never cleared its gate and said capture was not stopped on every release sent
+        // again, a release owed for ever over a capture that had stopped.
+        h.Section("a capture source that cannot let go of what it held never makes a stop throw or look failed, and capture starts again afterwards (W35-S18-AC6's review, R3-5)");
+
+        var lostClock = new TestClock();
+        var lostSource = new QuietSource();
+        var lostSink = new RecordingSink();
+        using var lost = new CaptureService(lostSource, () => _one, lostSink, tenant, () => device, lostClock);
+        var before = new HeldMembership(Guid.NewGuid());
+        h.Expect(lostClock.WaitFor(_tick) && lost.StartCapture(before, CaptureScope.FullDesktop) && Step(lostClock) && Eventually.Reaches(() => lostSink.Frames.Count, 1), "capturing");
+        lostSource.DiscardFails = true;
+        Exception? stopThrew = null;
+        try
+        {
+            lost.StopCapture();
+        }
+#pragma warning disable CA1031 // What the stop throws is what is checked.
+        catch (Exception error)
+#pragma warning restore CA1031
+        {
+            stopThrew = error;
+        }
+
+        h.Expect(stopThrew is null && !lost.IsCapturing, "the stop does not throw, and capture has stopped");
+        h.Expect(lostSink.Reports.Any(r => r.Contains("could not let go", StringComparison.Ordinal)), "and what the source could not do is said");
+        lostSource.DiscardFails = false;
+        int stoppedAt = lostSink.Frames.Count;
+        lostSource.Level = 77;
+        h.Expect(Step(lostClock) && Step(lostClock) && lostSink.Frames.Count == stoppedAt, "nothing is captured or sent after the stop");
+        var after = new HeldMembership(Guid.NewGuid());
+        h.Expect(lost.StartCapture(after, CaptureScope.FullDesktop) && Step(lostClock) && Eventually.Reaches(() => lostSink.Frames.Count, stoppedAt + 1), "and a later membership's capture starts and sends as before");
+    }
+
+    // The test clock with a wall clock that can be set back, as Windows Time or a student can: timers and the monotonic clock go on as before.
+    private sealed class SteppedClock(TestClock inner) : TimeProvider
+    {
+        public TimeSpan Back { get; set; }
+
+        public override long TimestampFrequency => inner.TimestampFrequency;
+
+        public override long GetTimestamp() => inner.GetTimestamp();
+
+        public override DateTimeOffset GetUtcNow() => inner.GetUtcNow() - Back;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) => inner.CreateTimer(callback, state, dueTime, period);
     }
 
     // Ticks one at a time over <paramref name="by"/> (one tick when not given): each waits for the capture thread's timer before the
@@ -185,8 +251,14 @@ internal static class CaptureServiceTests
             return GapOn.Contains(displayIndex) ? throw new NoStudyWindowException() : new Surface(Level);
         }
 
+        public bool DiscardFails { get; set; }
+
         public void Discard()
         {
+            if (DiscardFails)
+            {
+                throw new InvalidOperationException("the device was lost");
+            }
         }
 
         private sealed class Surface(byte level) : ICaptureSurface

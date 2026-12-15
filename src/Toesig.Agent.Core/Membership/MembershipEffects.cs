@@ -81,7 +81,11 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
             CaptureStart => Start(admission),
             // The room's policy in force (W35-S14-AC1): the extension given its web rules and the blocked applications closed. Without a
             // controller, as in a build that has none, it is failed with its reason, never acknowledged.
-            PolicyApply => policy is null ? "restrictions are not implemented in this agent build yet" : policy.Apply(admission.Membership),
+            PolicyApply => policy is null ? "restrictions are not implemented in this agent build yet"
+                // Only while the indicator names this room, as capture: an admission for another membership whose indicator was refused never
+                // puts its block list in force (the independent review, W35-S18-AC6, R2-4).
+                : !Names(admission.Membership) ? "the indicator on the screen does not name this room, so its rules were not put in force"
+                : policy.Apply(admission.Membership),
             _ => null,
         });
     }
@@ -114,6 +118,15 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
             PolicyLift => Lift(membership),
             _ => null,
         });
+    }
+
+    // Whether the indicator on the screen names <paramref name="membership"/>'s room, read under the lock that changes it.
+    private bool Names(Guid membership)
+    {
+        lock (_showGate)
+        {
+            return _indicatorFor == membership;
+        }
     }
 
     private string? Lift(Guid membership)

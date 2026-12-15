@@ -230,6 +230,16 @@ internal static class ThemeTests
         before = calls;
         h.Expect(Refresh() == ThemeRefresh.Updated && calls == before + 2 && cache.Read() is { HasLogo: true, ETag: Weak }, "so the next refresh asks again, and the logo comes back");
 
+        // @ac(W42-S2-AC8) The independent review before the first release to a family (W35-S18-AC6, R1-4): a logo that could not be fetched took the one kept
+        // with it, so after one failed fetch the school's logo left the banner until a later refresh fetched it. The one kept stays, without
+        // its ETag, so the next refresh asks again.
+        answer = "changed";
+        logoAnswer = "unavailable";
+        h.Expect(Refresh() == ThemeRefresh.Updated && cache.Read() is { HasLogo: true, ETag: null } stayed && stayed.Logo!.SequenceEqual(logo) && File.Exists(cache.LogoPath), "a logo kept, then a refresh whose fetch of it fails: the logo kept stays, without its ETag, so it is asked for again");
+        answer = "tokens";
+        logoAnswer = "png";
+        h.Expect(Refresh() == ThemeRefresh.Updated && cache.Read() is { HasLogo: true, ETag: Weak }, "and the next refresh fetches it again");
+
         answer = "no logo";
         h.Expect(Refresh() == ThemeRefresh.Updated && cache.Read() is { HasLogo: false, Logo: null } && !File.Exists(cache.LogoPath), "a theme that loses its logo loses the logo kept");
 
