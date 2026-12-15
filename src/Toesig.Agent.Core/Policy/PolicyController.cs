@@ -430,7 +430,10 @@ public sealed class PolicyController : IDisposable
             return;
         }
 
-        // ADR-0097: an entry the rule refuses is left out as it stands, never trimmed into one it allows, and said once per membership.
+        // ADR-0097: an entry the rule refuses is left out as it stands, never trimmed into one it allows, and said once per membership. A
+        // pass still running for the last membership can set the flag just after a new admission cleared it, which loses that admission's
+        // one line, as it can _saidTooWide's; and a policy edited within a membership says nothing new. Both are only the log: the server
+        // leaves such entries out of what it sends, and none is ever acted on.
         string[] blocked = [.. policy.BlockedApps.Where(BlockListRule.Allows)];
         if (blocked.Length < policy.BlockedApps.Count)
         {

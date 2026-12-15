@@ -330,6 +330,9 @@ internal static class PolicyTests
         ("\u00a0Steam", false),
         ("Steam\ufeff", false),
         ("Steam\u2028", false),
+        ("\u001cSteam", true),
+        ("\U0001D400\U0001D401\U0001D402", true),
+        ("\U0001D400\U0001D401", false),
     ];
 
     private static void Rule(Harness h)
