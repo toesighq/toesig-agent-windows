@@ -56,9 +56,6 @@ public sealed class PolicyController : IDisposable
     /// <summary>How long the extension keeps a policy it is not given again (ADR-0037 section 4).</summary>
     public static readonly TimeSpan Lease = TimeSpan.FromSeconds(30);
 
-    /// <summary>The shortest block-list entry the agent acts on: one or two letters would close nearly everything.</summary>
-    public const int ShortestBlockedName = 3;
-
     /// <summary>The most applications one pass closes: a list that names more (a vendor's name, say) closes none, and is said.</summary>
     public const int MostClosedAtOnce = 10;
 
@@ -78,6 +75,7 @@ public sealed class PolicyController : IDisposable
     private ITimer? _renewal;
     private Task _sending = Task.CompletedTask;
     private bool _saidTooWide;
+    private bool _saidIgnored;
     private int _enforcing;
     private bool _disposed;
 
@@ -182,6 +180,7 @@ public sealed class PolicyController : IDisposable
             {
                 _closedNames.Clear();
                 _saidTooWide = false;
+                _saidIgnored = false;
             }
 
             _active = _pending;
@@ -431,10 +430,21 @@ public sealed class PolicyController : IDisposable
             return;
         }
 
-        string[] blocked = [.. policy.BlockedApps.Select(name => name.Trim()).Where(name => name.Length >= ShortestBlockedName)];
-        if (blocked.Length < policy.BlockedApps.Count(name => name.Trim().Length > 0))
+        // ADR-0097: an entry the rule refuses is left out as it stands, never trimmed into one it allows, and said once per membership.
+        string[] blocked = [.. policy.BlockedApps.Where(BlockListRule.Allows)];
+        if (blocked.Length < policy.BlockedApps.Count)
         {
-            _log($"block-list entries shorter than {ShortestBlockedName} characters are not acted on: they would close nearly everything");
+            bool say;
+            lock (_gate)
+            {
+                say = !_saidIgnored;
+                _saidIgnored = true;
+            }
+
+            if (say)
+            {
+                _log($"{policy.BlockedApps.Count - blocked.Length} of the room's block-list entries are not acted on: an entry needs at least {BlockListRule.MinLettersOrDigits} letters or digits and no space at either end, or it would close more than it names");
+            }
         }
 
         if (blocked.Length == 0)

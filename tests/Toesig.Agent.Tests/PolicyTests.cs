@@ -32,6 +32,8 @@ internal static class PolicyTests
         Extension(h);
         Egress(h);
         Closing(h);
+        Rule(h);
+        Refused(h);
         Effects(h);
         WindowsClosing(h);
 #if TOESIG_DEVELOPMENT
@@ -268,11 +270,12 @@ internal static class PolicyTests
         h.Expect(Eventually.Reaches(() => Count(closed), 2) && closed.Contains(("Spotify", true)) && Count(said, "Spotify is blocked in this room: its windows left the screen") == 1, "one whose windows leave the screen while it runs on, in the notification area, counts as closed from the screen, and that is said");
         h.Expect(closed.Contains(("Steam", true)), "the one that ended is reported closed, the student told the first time");
         h.Expect(Eventually.Reaches(() => Count(said, "Discord is blocked in this room and stayed on the screen"), 1) && !closed.Any(c => c.App == "Discord"), "the one that stayed is said, and never reported as closed");
-        h.Expect(Count(said, "shorter than 3 characters") >= 1, "an entry of one or two letters is not acted on, and said: it would close nearly everything");
+        h.Expect(Count(said, "2 of the room's block-list entries are not acted on") == 1, "an entry of one or two letters, or a space, is not acted on, and said: it would close nearly everything");
 
         closer.Apps.Add(new ClosableApp(11, 2, "Steam"));
         clock.Advance(PolicyController.Renewal);
         h.Expect(Eventually.Reaches(() => Count(closed), 3) && closed.Contains(("Steam", false)), "reopened, it is closed again at the next pass, and the student is not told twice");
+        h.Expect(Count(said, "block-list entries are not acted on") == 1, "the entries left out are said once for the membership, not at every pass");
         closer.Apps.Add(new ClosableApp(13, 3, "Steam"));
         closer.Stubborn.Clear();
         _ = closer.Apps.RemoveAll(app => app.Pid == 20);
@@ -298,6 +301,79 @@ internal static class PolicyTests
         vendor.Received(Policy(null, "Microsoft"));
         _ = vendor.Apply(_membership);
         h.Expect(Eventually.Reaches(() => Count(wideSaid, "names more than 10"), 1) && wide.Asked.Count == 0, "a list naming more than ten of the open applications (a vendor's name, say) closes none of them, and says so");
+    }
+
+    // @ac(W43-S7-AC1) ADR-0097 (D140): the cases the server's rule and the Mac agent's are tested with, so the three copies count alike.
+    private static readonly (string Entry, bool Allowed)[] _ruleCases =
+    [
+        ("Discord", true),
+        ("Minecraft", true),
+        ("VS Code", true),
+        ("Zoom", true),
+        ("com.valvesoftware.steam", true),
+        ("C++ IDE", true),
+        ("abc", true),
+        ("a1b", true),
+        ("\u00dcn\u00efc\u00f6d\u00e9", true),
+        ("", false),
+        ("e", false),
+        ("QQ", false),
+        (" ", false),
+        ("a b", false),
+        ("...", false),
+        ("C++", false),
+        (" Discord", false),
+        ("Discord ", false),
+        ("\u0009Steam", false),
+        ("Steam\u0085", false),
+        ("\u0085Steam", false),
+        ("\u00a0Steam", false),
+        ("Steam\ufeff", false),
+        ("Steam\u2028", false),
+    ];
+
+    private static void Rule(Harness h)
+    {
+        h.Section("which block-list entries the agent acts on: three letters or digits, no space at either end (W43-S7, ADR-0097)");
+        foreach ((string entry, bool allowed) in _ruleCases)
+        {
+            h.Expect(BlockListRule.Allows(entry) == allowed, $"{Shown(entry)} is {(allowed ? "acted on" : "left out")}, as the server and the Mac decide");
+        }
+
+        h.Expect(BlockListRule.Allows("\u2167\u00b2\u02b0") && !BlockListRule.Allows("ab\ud800"), "every letter and number category counts (a Roman numeral, a superscript two, a modifier letter), and a lone surrogate does not");
+    }
+
+    private static string Shown(string entry) => '"' + string.Concat(entry.Select(c => c is < ' ' or > '~' ? $"\\u{(int)c:x4}" : c.ToString())) + '"';
+
+    private static void Refused(Harness h)
+    {
+        // @ac(W43-S7-AC2) An entry the rule refuses closes nothing: it is never trimmed into one the rule allows, and is said once.
+        h.Section("an entry the rule refuses closes nothing, even one a trim would have made usable (W43-S7, ADR-0097)");
+
+        var closer = new MadeUpScreen();
+        closer.Apps.AddRange([new ClosableApp(10, 1, "Discord"), new ClosableApp(20, 1, "C++ Builder"), new ClosableApp(30, 1, "Loading..."), new ClosableApp(40, 1, "Calculator")]);
+        var said = new List<string>();
+        var clock = new TestClock();
+        using var policy = new PolicyController(new Recorded().Send, closer, clock, line =>
+        {
+            lock (said)
+            {
+                said.Add(line);
+            }
+        });
+        policy.Received(Policy(null, " Discord", "Discord\u00a0", "C++", "...", "a b", "Calculator"));
+        _ = policy.Apply(_membership);
+        h.Expect(Eventually.Reaches(() => closer.Asked.Count, 1), "applied, the one entry the rule allows is acted on");
+        clock.Advance(PolicyController.Renewal);
+        Thread.Sleep(300);
+        h.Expect(closer.Asked.SequenceEqual([40]) && closer.LastBlocked.SequenceEqual(["Calculator"]), "only Calculator is asked to close: \" Discord\" is not trimmed into Discord, and C++ and ... close nothing their letters do not name");
+        h.Expect(Count(said, "5 of the room's block-list entries are not acted on") == 1, "the entries left out are counted and said once");
+
+        Guid next = Guid.Parse("99887766-5544-4332-8221-100f0e0d0c0b");
+        policy.Lift(_membership);
+        policy.Received(Policy(next, " Discord", "Calculator"));
+        _ = policy.Apply(next);
+        h.Expect(Eventually.Reaches(() => Count(said, "1 of the room's block-list entries are not acted on"), 1), "the next admission says its own once more");
     }
 
     private static void Effects(Harness h)
