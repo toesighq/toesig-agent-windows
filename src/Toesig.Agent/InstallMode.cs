@@ -110,7 +110,7 @@ internal static class InstallMode
         {
             // No launch configuration at all: never set up with a school. One there that cannot be used: set up, and the school could not be
             // told (the independent review, W35-S18-AC6, R7-4).
-            UninstallNotice notice = SchoolNotice.WithoutConfiguration(File.Exists(launch));
+            UninstallNotice notice = SchoolNotice.WithoutConfiguration(File.Exists(launch), File.Exists(Toesig.Agent.Core.Enrolment.CredentialStore.DefaultPath));
             log.Write(notice == UninstallNotice.NotTold ? "the school could not be told of the uninstall: this computer's launch configuration could not be used" : "the school was not told of the uninstall: this computer has no launch configuration");
             return notice;
         }

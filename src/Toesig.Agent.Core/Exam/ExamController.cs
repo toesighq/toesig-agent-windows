@@ -179,6 +179,18 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
             _active = start;
             _examHeld = true;
             grant = sameExam ? _grant : null;
+
+            // A new exam says nothing of a camera until its own grant: what the last exam allowed is not this one's, so the icon and the
+            // camera's gate read the camera as off, and a notice still drawn for the exam this one replaces is drawn again saying so (both
+            // reviews of W42's own diff; R4-3).
+            if (!sameExam && StudentExamCopy.HasCamera(_allowance))
+            {
+                _allowance = ExamAllowance.Neither;
+                if (notice.IsShowing)
+                {
+                    _ = notice.Show(StudentExamCopy.Notice(school(), _allowance));
+                }
+            }
             askNow = grant is null && !start.GrantAlreadyGiven;
             if (askNow)
             {
@@ -228,6 +240,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                 {
                     _active = null;
                     _examHeld = false;
+                    _allowance = ExamAllowance.Neither;
                     _grant = null;
                 }
 
@@ -263,6 +276,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                 microphone.Close();
                 _active = null;
                 _examHeld = false;
+                _allowance = ExamAllowance.Neither;
                 _grant = null;
             }
 
@@ -342,6 +356,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
             {
                 _active = null;
                 _examHeld = false;
+                _allowance = ExamAllowance.Neither;
                 _grant = null;
             }
 

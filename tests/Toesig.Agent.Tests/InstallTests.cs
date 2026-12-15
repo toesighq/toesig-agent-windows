@@ -211,9 +211,11 @@ internal static class InstallTests
             h.Expect(notOpened.Requests.Count == 0, "and nothing is sent without a credential that opens");
         }
 
-        h.Expect(SchoolNotice.WithoutConfiguration(launchFileExists: true) == UninstallNotice.NotTold && SchoolNotice.WithoutConfiguration(launchFileExists: false) == UninstallNotice.NoSchool, "a launch configuration there but unusable: could not be told; none at all: no school");
+        h.Expect(SchoolNotice.WithoutConfiguration(launchFileExists: true, credentialFileExists: false) == UninstallNotice.NotTold && SchoolNotice.WithoutConfiguration(launchFileExists: false, credentialFileExists: false) == UninstallNotice.NoSchool, "a launch configuration there but unusable: could not be told; none at all and no credential: no school");
+        // The security review of W42's diff: a credential kept with its launch configuration gone is a computer set up with a school.
+        h.Expect(SchoolNotice.WithoutConfiguration(launchFileExists: false, credentialFileExists: true) == UninstallNotice.NotTold, "a credential kept with the launch configuration gone: set up, so could not be told, never no school");
         string installMode = File.ReadAllText(Path.Combine(Repository.Root(), "src", "Toesig.Agent", "InstallMode.cs"));
-        h.Expect(installMode.Contains("SchoolNotice.WithoutConfiguration(File.Exists(launch))", StringComparison.Ordinal), "and the uninstaller asks it whether the launch configuration is there (its wiring, checked as text)");
+        h.Expect(installMode.Contains("SchoolNotice.WithoutConfiguration(File.Exists(launch), File.Exists(Toesig.Agent.Core.Enrolment.CredentialStore.DefaultPath))", StringComparison.Ordinal), "and the uninstaller asks it whether the launch configuration and the credential are there (its wiring, checked as text)");
 
         // The program folder goes only once the uninstaller has exited (RemoveProgramsAfterExit), so the closing words never say it already has
         // (the review, R5-5).

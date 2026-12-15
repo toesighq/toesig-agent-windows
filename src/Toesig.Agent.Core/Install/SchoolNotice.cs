@@ -24,10 +24,12 @@ public static class SchoolNotice
     public static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
 
     /// <summary>
-    /// What became of telling the school when this computer's launch configuration cannot be used: none at all was never set up with a school;
-    /// one there that cannot be used was set up, and the school could not be told (the independent review, W35-S18-AC6, R7-4).
+    /// What became of telling the school when this computer's launch configuration cannot be used: with no launch configuration and no
+    /// credential at all it was never set up with a school; with either there, it was, and the school could not be told (the independent
+    /// review, W35-S18-AC6, R7-4; a credential kept with its launch configuration gone, the security review of W42's diff).
     /// </summary>
-    public static UninstallNotice WithoutConfiguration(bool launchFileExists) => launchFileExists ? UninstallNotice.NotTold : UninstallNotice.NoSchool;
+    public static UninstallNotice WithoutConfiguration(bool launchFileExists, bool credentialFileExists) =>
+        launchFileExists || credentialFileExists ? UninstallNotice.NotTold : UninstallNotice.NoSchool;
 
     /// <summary>
     /// Tells the school, and says what became of it: told only when the server answered with success; no school to tell when this computer

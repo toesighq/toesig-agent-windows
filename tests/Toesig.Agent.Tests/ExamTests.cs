@@ -97,6 +97,30 @@ internal static class ExamTests
         h.Expect(again.Events.Contains("notice: Greenside High: your camera is on for this exam, and your microphone is off") && !again.Events.Any(e => e.Contains("can listen", StringComparison.Ordinal)), "and the notice says the microphone is off, never that a teacher can listen");
         h.Expect(!resumed.MayListen(_session) && !again.Mic.IsOn, "and a listening span is refused");
 
+        // @ac(W42-S2-AC1) Both reviews of W42's own diff: what the notice said an exam allowed outlived the exam, so a later exam's question,
+        // before any answer, had the notification-area icon say the camera was watched; and a notice still drawn for an exam a new one
+        // replaced went on saying the camera was on after it was closed (R4-3).
+        (ExamController twice, Fakes second) = Make();
+        second.Answer = new ExamGrant(GrantState.Granted, GrantState.Unavailable);
+        _ = twice.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        h.Expect(twice.CameraMayBeOn && second.Camera.IsOn, "a first exam's camera on, and the icon told so");
+        h.Expect(twice.StopForRelease() && !twice.CameraMayBeOn && !twice.SaysCameraOn, "released: the icon is told the camera is off, and the notice's word goes with it");
+        second.Hold = new TaskCompletionSource<ExamGrant?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<ExamStarted?> later = twice.StartAsync(new ExamStart(Guid.NewGuid(), _membership, _startEffects, false), _held);
+        h.Expect(Eventually.Reaches(() => second.Events.Count(e => e == "asked"), 2) && !twice.CameraMayBeOn, "a later exam's question on the screen, not yet answered: the icon says nothing of a camera");
+        second.Hold.SetResult(new ExamGrant(GrantState.Granted, GrantState.Unavailable));
+        h.Expect(later.GetAwaiter().GetResult() is not null && twice.CameraMayBeOn && second.Camera.IsOn, "and once the student allows it, the camera is said again");
+
+        (ExamController replaced, Fakes replacing) = Make();
+        replacing.Answer = new ExamGrant(GrantState.Granted, GrantState.Unavailable);
+        _ = replaced.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        replacing.Hold = new TaskCompletionSource<ExamGrant?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<ExamStarted?> replacement = replaced.StartAsync(new ExamStart(Guid.NewGuid(), _membership, _startEffects, false), _held);
+        h.Expect(Eventually.Reaches(() => replacing.Events.Count(e => e == "asked"), 2) && !replacing.Camera.IsOn && !replaced.CameraMayBeOn, "a new exam replacing one whose camera was on: the camera closed, and the icon says nothing of a camera while its question is up");
+        h.Expect(replacing.Notice.IsShowing && replacing.Events.Last(e => e.StartsWith("notice: ", StringComparison.Ordinal)) == "notice: Greenside High: this exam is running, and your camera and microphone are off", "and the notice still on the screen is drawn again saying the camera is off");
+        replacing.Hold.SetResult(new ExamGrant(GrantState.Refused, GrantState.Unavailable));
+        _ = replacement.GetAwaiter().GetResult();
+
         (ExamController broken, Fakes stuck) = Make();
         stuck.Answer = new ExamGrant(GrantState.Granted, GrantState.Granted);
         stuck.Camera.Fails = true;
