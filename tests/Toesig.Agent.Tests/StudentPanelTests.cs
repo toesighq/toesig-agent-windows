@@ -75,7 +75,7 @@ internal static class StudentPanelTests
         PanelContent longName = StudentPanel.Build(_school, new PanelSituation(true, assessment with { RoomName = new string('M', 300) }));
         h.Expect(longName.RoomLine.Length == 120, "a room's name from the server at most 120 characters, as the indicator draws it");
 
-        // @ac(W43-S2-AC1) The exam's camera (the independent review before the first release to a family, W35-S18-AC6, R7-1): every room's words ended "Your
+        // @ac(W44-S2-AC1) The exam's camera (the independent review before the first release to a family, W35-S18-AC6, R7-1): every room's words ended "Your
         // camera and microphone are off", so a student whose camera was on for an exam was told it was off. While the camera is on, or the
         // exam's notice says it is, the menu says the camera is watched, in the Mac's words with the microphone's second sentence taken out,
         // since this agent has no microphone (ADR-0088).

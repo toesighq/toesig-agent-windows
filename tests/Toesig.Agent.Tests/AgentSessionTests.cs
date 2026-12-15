@@ -415,7 +415,7 @@ internal static class AgentSessionTests
         }
     }
 
-    // @ac(W43-S2-AC3) @ac(W43-S2-AC4) What the independent review before the first release to a family found in the session (W35-S18-AC6): a release whose exam stop threw
+    // @ac(W44-S2-AC3) @ac(W44-S2-AC4) What the independent review before the first release to a family found in the session (W35-S18-AC6): a release whose exam stop threw
     // skipped every other effect and was never acknowledged (R2-1), and a withdrawal let a membership go only when capture was held, so a
     // banner shown for an admission whose capture never started stayed up (R2-2).
     private static void Unshaken(Harness h, string folder)

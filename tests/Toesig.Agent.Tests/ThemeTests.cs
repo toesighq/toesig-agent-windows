@@ -230,7 +230,7 @@ internal static class ThemeTests
         before = calls;
         h.Expect(Refresh() == ThemeRefresh.Updated && calls == before + 2 && cache.Read() is { HasLogo: true, ETag: Weak }, "so the next refresh asks again, and the logo comes back");
 
-        // @ac(W43-S2-AC8) The independent review before the first release to a family (W35-S18-AC6, R1-4): a logo that could not be fetched took the one kept
+        // @ac(W44-S2-AC8) The independent review before the first release to a family (W35-S18-AC6, R1-4): a logo that could not be fetched took the one kept
         // with it, so after one failed fetch the school's logo left the banner until a later refresh fetched it. The one kept stays, without
         // its ETag, so the next refresh asks again.
         answer = "changed";

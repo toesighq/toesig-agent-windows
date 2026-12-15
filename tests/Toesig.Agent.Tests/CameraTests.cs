@@ -468,7 +468,7 @@ internal static class CameraTests
         string? started = LiveVideoTests.Until(relay, "examStartAck");
         h.Expect(grant is not null && LiveVideoTests.Field(grant, "camera") == "GRANTED" && started is not null && !started.Contains("\"failed\":[{", StringComparison.Ordinal) && ExamWire.Problem(Encoding.UTF8.GetBytes(started), "ExamStartAck") is null, "the camera granted, the start acknowledged with nothing failed");
         h.Expect(camera.IsOn && notice.IsShowing && notice.Drawing().Line == StudentExamCopy.Notice("Ridge High", ExamAllowance.CameraOnly), "the notice on the screen saying the camera is on, and the camera open");
-        // @ac(W43-S2-AC1) The session's answer to the icon, through a real exam over the test relay.
+        // @ac(W44-S2-AC1) The session's answer to the icon, through a real exam over the test relay.
         h.Expect(built.CameraMayBeOn, "and the session tells the notification-area icon the camera is on, so its menu never says it is off (W35-S18-AC6's review, R7-1)");
         byte[]? frame = Camera(relay);
         h.Expect(frame is not null && new Guid(frame.AsSpan(52, 16), bigEndian: true) == _member && frame.AsSpan(FrameEnvelope.HeaderBytes).SequenceEqual(source.Next), "its picture reaches the relay as a camera frame under the membership");

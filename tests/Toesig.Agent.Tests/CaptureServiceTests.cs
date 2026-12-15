@@ -129,7 +129,7 @@ internal static class CaptureServiceTests
         Step(failClock, TimeSpan.FromSeconds(2));
         h.Expect(!failures.IsInterrupted, "and once the membership is released, though nobody stopped capture, the beat no longer says locked");
 
-        // @ac(W43-S2-AC9) The independent review before the first release to a family (W35-S18-AC6, R3-2): the cadence was timed on the wall clock, so a
+        // @ac(W44-S2-AC9) The independent review before the first release to a family (W35-S18-AC6, R3-2): the cadence was timed on the wall clock, so a
         // clock set back (by Windows Time, or by a student with the rights to set it) made every interval negative, and no picture went for
         // as long as it was set back while the beat stayed healthy. The intervals are timed on the monotonic clock; the wall clock only dates
         // a frame, which the server does not trust either (ADR-0104).

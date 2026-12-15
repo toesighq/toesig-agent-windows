@@ -303,7 +303,7 @@ internal static class PolicyTests
         h.Expect(Eventually.Reaches(() => Count(wideSaid, "names more than 10"), 1) && wide.Asked.Count == 0, "a list naming more than ten of the open applications (a vendor's name, say) closes none of them, and says so");
     }
 
-    // @ac(W43-S7-AC1) ADR-0097 (D140): the cases the server's rule and the Mac agent's are tested with, so the three copies count alike.
+    // @ac(W44-S7-AC1) ADR-0097 (D140): the cases the server's rule and the Mac agent's are tested with, so the three copies count alike.
     private static readonly (string Entry, bool Allowed)[] _ruleCases =
     [
         ("Discord", true),
@@ -337,7 +337,7 @@ internal static class PolicyTests
 
     private static void Rule(Harness h)
     {
-        h.Section("which block-list entries the agent acts on: three letters or digits, no space at either end (W43-S7, ADR-0097)");
+        h.Section("which block-list entries the agent acts on: three letters or digits, no space at either end (W44-S7, ADR-0097)");
         foreach ((string entry, bool allowed) in _ruleCases)
         {
             h.Expect(BlockListRule.Allows(entry) == allowed, $"{Shown(entry)} is {(allowed ? "acted on" : "left out")}, as the server and the Mac decide");
@@ -350,8 +350,8 @@ internal static class PolicyTests
 
     private static void Refused(Harness h)
     {
-        // @ac(W43-S7-AC2) An entry the rule refuses closes nothing: it is never trimmed into one the rule allows, and is said once.
-        h.Section("an entry the rule refuses closes nothing, even one a trim would have made usable (W43-S7, ADR-0097)");
+        // @ac(W44-S7-AC2) An entry the rule refuses closes nothing: it is never trimmed into one the rule allows, and is said once.
+        h.Section("an entry the rule refuses closes nothing, even one a trim would have made usable (W44-S7, ADR-0097)");
 
         var closer = new MadeUpScreen();
         closer.Apps.AddRange([new ClosableApp(10, 1, "Discord"), new ClosableApp(20, 1, "C++ Builder"), new ClosableApp(30, 1, "Loading..."), new ClosableApp(40, 1, "Calculator")]);
@@ -395,7 +395,7 @@ internal static class PolicyTests
         EffectOutcome lifted = effects.ApplyRelease(_membership, [MembershipEffects.PolicyLift]);
         h.Expect(lifted.Applied.SequenceEqual([MembershipEffects.PolicyLift]) && policy.Active is null && Eventually.Reaches(() => sent.Count, 2) && Field(sent.At(1), "type") == "clear", "the release's POLICY_LIFT clears it, and is said applied");
 
-        // @ac(W43-S2-AC5) The independent review before the first release to a family (W35-S18-AC6, R2-4): POLICY_APPLY asked nothing of the indicator, so an
+        // @ac(W44-S2-AC5) The independent review before the first release to a family (W35-S18-AC6, R2-4): POLICY_APPLY asked nothing of the indicator, so an
         // admission for another membership while one was captured, its indicator refused, still put its block list in force, closing
         // applications under a banner that named another room. A room's rules are put in force only while the indicator names that room.
         var heldSent = new Recorded();

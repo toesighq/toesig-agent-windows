@@ -222,7 +222,7 @@ internal static class CaptureTests
         h.Expect(second[0] is FrameReady, "a focused display may go every second when its configuration says so");
         h.Expect(second[1] is NothingToSend && mixed.Captures.Count(c => c.Display == 1) == 1, "while the display beside it that is not focused still waits its two seconds (ADR-0016)");
 
-        // @ac(W43-S2-AC9) The independent review before the first release to a family (W35-S18-AC6, R3-4): a floor the relay set under the ceiling made every
+        // @ac(W44-S2-AC9) The independent review before the first release to a family (W35-S18-AC6, R3-4): a floor the relay set under the ceiling made every
         // tick a floor tick, so a display that was not focused was captured and sent as a keyframe at every tick, changed or not, and a hidden
         // tile with it: the data budget (ADR-0016) and PRIVACY.md's "at most one every two seconds" broken by a number the relay chose. The
         // floor is never shorter than the ceiling.
