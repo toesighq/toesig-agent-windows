@@ -3,8 +3,6 @@ using System.IO.Pipes;
 using System.Runtime.Versioning;
 using System.Security.Principal;
 using System.Text;
-using System.Text.Json;
-using Microsoft.Win32;
 using Toesig.Agent.Core.Extension;
 
 namespace Toesig.Agent.Tests;
@@ -12,9 +10,8 @@ namespace Toesig.Agent.Tests;
 /// <summary>
 /// @ac(W35-S14-AC2) @ac(W35-S14-AC5) The local channel between the browser extension and the agent (ADR-0037, as W5-S1 and W2-S1-AC9 on
 /// macOS): the browser's own framing, its length checked before anything is read; a pipe for this Windows user alone, every client asked
-/// who it runs as, another user's process and a process Windows will not identify refused; the real bridge program copying frames both
-/// ways without parsing them; and the native-messaging host registered for this user only, under each browser's own key, for the
-/// extension's id alone, and removed again. The registration is written to a test's own key, never the browsers' real ones.
+/// who it runs as, another user's process and a process Windows will not identify refused; and the real bridge program copying frames both
+/// ways without parsing them. The native-messaging host's registration is NativeMessagingTests' (W50-S1).
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static class ExtensionChannelTests
@@ -24,7 +21,6 @@ internal static class ExtensionChannelTests
         Framing(h);
         Pipe(h);
         Stalled(h);
-        Registration(h);
         Bridge(h);
     }
 
@@ -253,38 +249,6 @@ internal static class ExtensionChannelTests
         }
 
         h.Expect(Eventually.Reaches(() => pipe.Refused, 1) && Count(heard) == 0 && !pipe.SendAsync([1]).GetAwaiter().GetResult(), $"{who} is refused: nothing it sends is heard, and nothing is sent to it");
-    }
-
-    private static void Registration(Harness h)
-    {
-        h.Section("the native-messaging host registered for this user only, for the extension alone, and removed (W35-S14-AC5)");
-
-        string subkey = @"Software\ToesigTests\" + Guid.NewGuid().ToString("N");
-        string folder = Path.Combine(Path.GetTempPath(), "toesig-hosts-" + Guid.NewGuid().ToString("N"));
-        string bridge = Path.Combine(folder, "Toesig.Bridge.exe");
-        using RegistryKey root = Registry.CurrentUser.CreateSubKey(subkey, writable: true);
-        try
-        {
-            h.Expect(Throws<ArgumentException>(() => NativeMessagingRegistration.Register(root, folder, bridge)) && Throws<ArgumentException>(() => NativeMessagingRegistration.Register(root, folder, "Toesig.Bridge.exe")), "a bridge that does not exist, or is not named by its full path, is never registered");
-            Directory.CreateDirectory(folder);
-            File.WriteAllBytes(bridge, [0x4D, 0x5A]);
-            string manifest = NativeMessagingRegistration.Register(root, folder, bridge);
-            h.Expect(NativeMessagingRegistration.Browsers.All(b => root.OpenSubKey(b.Key)?.GetValue("") as string == manifest) && NativeMessagingRegistration.Browsers.Select(b => b.Browser).SequenceEqual(["Chrome", "Edge", "Brave"]), "each browser's own key names the manifest: Chrome's, Edge's and Brave's, in the user's own part of the registry");
-            using JsonDocument written = JsonDocument.Parse(File.ReadAllText(manifest));
-            JsonElement m = written.RootElement;
-            h.Expect(m.GetProperty("name").GetString() == "com.toesig.bridge" && m.GetProperty("path").GetString() == bridge && m.GetProperty("type").GetString() == "stdio", "the manifest names the bridge and the host the extension asks for");
-            h.Expect(m.GetProperty("allowed_origins").EnumerateArray().Select(o => o.GetString()).SequenceEqual(["chrome-extension" + "://" + NativeMessagingRegistration.ExtensionId + "/"]) && NativeMessagingRegistration.ExtensionId == "cpbcecjcfmhlofiehfcfdpjajkbjogkl", "and lets the extension's id alone start it");
-            NativeMessagingRegistration.Unregister(root, folder);
-            h.Expect(NativeMessagingRegistration.Browsers.All(b => root.OpenSubKey(b.Key) is null) && !File.Exists(manifest), "removed: every key and the manifest gone, as the uninstaller removes them");
-        }
-        finally
-        {
-            Registry.CurrentUser.DeleteSubKeyTree(subkey, throwOnMissingSubKey: false);
-            if (Directory.Exists(folder))
-            {
-                Directory.Delete(folder, recursive: true);
-            }
-        }
     }
 
     private static void Bridge(Harness h)

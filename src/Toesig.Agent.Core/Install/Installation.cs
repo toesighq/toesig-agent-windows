@@ -198,6 +198,21 @@ public static class Installation
         using Process? started = Process.Start(removal);
     }
 
+    /// <summary>
+    /// Whether <paramref name="folder"/> is the program folder <paramref name="programs"/> or a folder beneath it, as a version folder an
+    /// update made is: the test by which an agent knows it is the installed one, which the updater asks before it runs and the browsers'
+    /// registration before it writes anything (W50-S1-AC4). Both are made full paths and compared without regard to case, as Windows
+    /// compares them, each ending in a separator, so a folder beside the program folder whose name begins with the same letters is not it.
+    /// </summary>
+    public static bool IsWithin(string folder, string programs)
+    {
+        ArgumentNullException.ThrowIfNull(folder);
+        ArgumentNullException.ThrowIfNull(programs);
+        string here = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)) + Path.DirectorySeparatorChar;
+        string installed = Path.TrimEndingDirectorySeparator(Path.GetFullPath(programs)) + Path.DirectorySeparatorChar;
+        return here.StartsWith(installed, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static void Try(List<string> left, string what, Action remove)
     {
         try

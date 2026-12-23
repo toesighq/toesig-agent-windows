@@ -103,7 +103,9 @@ All of it for the signed-in Windows user only, in that user's own folders and se
   hardware can make live video. While an update is being checked, its download too, removed when the check ends; one a shutdown or a
   sign-out interrupts stays in the user's temporary folder (`%TEMP%\toesig-updates`), which nothing removes yet.
 - In Windows' settings for that user: the entry that starts it at sign-in, its entry in Settings > Apps and its registration with
-  Chrome, Edge and Brave, so that Toesig's browser extension can reach it.
+  the browsers Toesig supports, so that Toesig's browser extension can reach it: one entry under each of Chrome's, Chromium's, Edge's
+  and Mozilla's settings, each naming a small file in Toesig's own folder. These are written whether or not those browsers are
+  installed, so that a browser installed later can reach it too.
 
 Uninstalling removes all of it with the program, but for such a download, and says if anything could not be removed.
 

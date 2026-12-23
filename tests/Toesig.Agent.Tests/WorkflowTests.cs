@@ -36,6 +36,10 @@ internal static partial class WorkflowTests
     private const string PackagesGiven = "TOESIG_PACKAGES: ${{ runner.temp }}/package\n          TOESIG_PACKAGE_VERSION: 0.0.1";
     private const string ReleaseAgentCheck = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check-release-agent.ps1 -Package \"${{ runner.temp }}/package/toesig-agent-windows-x64\"";
 
+    // @ac(W50-S1-AC4) The positive control's agent, a Release build run from where its package was unpacked rather than from the installed program
+    // folder, registers nothing for this user's browsers and says so: asked of the script as its other checks are, so it cannot quietly go.
+    private const string RegisteredNothing = "if ($written.Count -eq 0 -and $text.Contains('browsers: no browser is connected and nothing is written for one, because this agent is not running from the installed program folder')) { Pass ";
+
     // What the packaged agent's check must still ask of it (W35-S18-AC7), each in a line that runs: its code for no usable configuration,
     // a Release build's start, first a configuration it can use taken (so a check refusing everything fails), and only where the agent has
     // never run: on GitHub's runner alone unless told otherwise (CI=true by itself is not enough), never where its folder or the browser
@@ -48,6 +52,7 @@ internal static partial class WorkflowTests
         "if (Test-Path -LiteralPath $folder) { throw",
         "if (-not $ThrowawayMachine -and ($env:CI -ne 'true' -or $env:GITHUB_ACTIONS -ne 'true')) { throw ",
         "if ($registeredBefore.Count -gt 0) { Remove-Item -LiteralPath $folder -Recurse -Force; throw ",
+        RegisteredNothing,
     ];
 
     private static readonly string[] _releaseAgentReasons =
@@ -193,11 +198,13 @@ internal static partial class WorkflowTests
         h.Expect(Problems(good.Replace(releaseAgentStep, "      - if: false\n        name: the packaged agent\n        run: " + ReleaseAgentCheck, StringComparison.Ordinal)).Count > 0, "and one whose condition is on the step's first line");
         string gate = "if (-not $ThrowawayMachine -and ($env:CI -ne 'true' -or $env:GITHUB_ACTIONS -ne 'true')) { throw 'x' }\n";
         string registered = "if ($registeredBefore.Count -gt 0) { Remove-Item -LiteralPath $folder -Recurse -Force; throw 'x' }\n";
-        string script = gate + "if ($process.ExitCode -eq 77) { Pass 'x' } else { Fail 'y' }\nif (Test-ReleaseStart $text) { Pass 'x' }\nif ((Read-AgentLog).Contains('no connection to the relay: this computer is not enrolled')) { $taken = $true; break }\nif (Test-Path -LiteralPath $folder) { throw 'x' }\n" + registered + "$cases = @(\n  @{ Reason = 'the server must use https://' },\n  @{ Reason = 'the relay must use wss://' },\n  @{ Reason = 'a release build accepts no trust anchor' }\n)\n";
+        string nothing = RegisteredNothing + "'x' } else { Fail 'y' }\n";
+        string script = gate + "if ($process.ExitCode -eq 77) { Pass 'x' } else { Fail 'y' }\nif (Test-ReleaseStart $text) { Pass 'x' }\nif ((Read-AgentLog).Contains('no connection to the relay: this computer is not enrolled')) { $taken = $true; break }\nif (Test-Path -LiteralPath $folder) { throw 'x' }\n" + registered + nothing + "$cases = @(\n  @{ Reason = 'the server must use https://' },\n  @{ Reason = 'the relay must use wss://' },\n  @{ Reason = 'a release build accepts no trust anchor' }\n)\n";
         h.Expect(DroppedAsks(script).Length == 0, "a check that asks everything passes (planted)");
         h.Expect(DroppedAsks(script.Replace(gate, "# " + gate, StringComparison.Ordinal)).Length == 1, "and one that would run anywhere is refused");
         h.Expect(DroppedAsks(script.Replace(" -or $env:GITHUB_ACTIONS -ne 'true'", "", StringComparison.Ordinal)).Length == 1, "and one that takes CI=true alone for GitHub's runner");
         h.Expect(DroppedAsks(script.Replace(registered, "", StringComparison.Ordinal)).Length == 1, "and one that runs where the browser bridge is already registered");
+        h.Expect(DroppedAsks(script.Replace(nothing, "", StringComparison.Ordinal)).Length == 1 && DroppedAsks(script.Replace(nothing, "# " + nothing, StringComparison.Ordinal)).Length == 1, "and one that no longer asks the agent, run from where it was unpacked, to register nothing for the browsers (W50-S1-AC4)");
         h.Expect(DroppedAsks(script.Replace("  @{ Reason = 'the relay", "  # @{ Reason = 'the relay", StringComparison.Ordinal)).Length == 1, "and one whose refusal is commented out is refused");
         h.Expect(DroppedAsks(script.Replace("  @{ Reason = 'the relay must use wss://' },\n", "", StringComparison.Ordinal) + "Write-Output \"Reason = 'the relay must use wss://'\"\n").Length == 1, "and one that names a reason only outside its cases");
         h.Expect(DroppedAsks(script.Replace("if ($process.ExitCode -eq 77)", "# if ($process.ExitCode -eq 77)", StringComparison.Ordinal)).Length == 1, "and one whose code check is commented out");
@@ -215,7 +222,7 @@ internal static partial class WorkflowTests
 
         string[] dropped = DroppedAsks(File.ReadAllText(Path.Combine(root, "scripts", "check-release-agent.ps1")));
         h.Expect(dropped.Length == 0, dropped.Length == 0
-            ? "the packaged agent's check still asks every refusal by its reason, its code and a Release start, after a positive control (W35-S18-AC7)"
+            ? "the packaged agent's check still asks every refusal by its reason, its code and a Release start, after a positive control (W35-S18-AC7), and that the agent run from where it was unpacked registers nothing (W50-S1-AC4)"
             : "the packaged agent's check no longer asks: " + string.Join("; ", dropped));
 
         string props = File.ReadAllText(Path.Combine(root, "Directory.Build.props"));

@@ -108,7 +108,11 @@ when minimised, is listed in any other room as "A Windows app, named only in a r
 ## The browser extension's channel
 
 Toesig's browser extension reaches the agent through a small bridge program the browser starts for it, registered for the signed-in
-Windows user only (Chrome, Edge and Brave; Firefox waits for the extension's Firefox build) and for Toesig's extension alone. The bridge
+Windows user only and for Toesig's extension alone, under the keys in that user's part of the registry that the browsers Toesig supports
+read: Chrome's, Chromium's, Edge's and Mozilla's (Firefox's, which Tor Browser reads too; Toesig never covers Tor Browser). The Chromium
+browsers' manifest names the extension by its id, and Firefox's, a file of its own, by its add-on ID. Every key is written at each start
+whether or not its browser is installed, so a browser installed later finds the bridge. Only the agent installed in the user's program
+folder writes them: a development build, or a package run from where it was unpacked, writes nothing for any browser. The bridge
 copies bytes between the browser and a pipe that only that Windows user can open, reading nothing it carries; the agent asks every
 process that connects who it runs as, and refuses another user's, another session's and one Windows will not identify.
 

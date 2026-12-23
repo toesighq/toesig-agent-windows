@@ -101,6 +101,13 @@ internal static class InstallTests
         }
 
         _ = NativeMessagingRegistration.Register(places.User, Path.Combine(places.Data, "native-messaging"), bridge);
+        // An earlier version's key under Brave's own name, which this version never writes (W50-S1-AC1), as a computer updated from it has.
+        const string brave = @"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.toesig.bridge";
+        using (RegistryKey earlier = places.User.CreateSubKey(brave, writable: true))
+        {
+            earlier.SetValue("", Path.Combine(places.Data, "native-messaging", "com.toesig.bridge.json"), RegistryValueKind.String);
+        }
+
         File.WriteAllText(Path.Combine(places.Data, "credential"), "a credential");
         StartupEntry.Write(places.User, Path.Combine(places.Programs, "Toesig.Supervisor.exe"));
         var order = new List<string>();
@@ -109,6 +116,12 @@ internal static class InstallTests
         h.Expect(left.Count == 0, "and everything is removed, nothing said as left");
         h.Expect(StartupEntry.Read(places.User) is null && places.User.OpenSubKey(Installation.UninstallKey) is null, "the startup entry and the uninstall entry are gone");
         h.Expect(NativeMessagingRegistration.Browsers.All(b => places.User.OpenSubKey(b.Key) is null), "and so is each browser's registration");
+        // @ac(W50-S1-AC3) The uninstaller takes every key the agent may have written, an earlier version's under Brave's own name included, and the
+        // keys above them it made for browsers that are not installed, left holding nothing.
+        h.Expect(places.User.OpenSubKey(brave) is null && places.User.OpenSubKey(@"Software\BraveSoftware") is null, "an earlier version's key under Brave's own name included");
+        string[] made = [@"Software\Google", @"Software\Chromium", @"Software\Microsoft\Edge", @"Software\Mozilla"];
+        h.Expect(made.All(key => places.User.OpenSubKey(key) is null), "and the keys made for them, left holding nothing, with them");
+        h.Expect(places.User.OpenSubKey(@"Software\Microsoft\Windows") is not null, "while the key above Edge's, which holds Windows' own branch (the startup entry's), stays");
         h.Expect(!Directory.Exists(places.Data), "and the agent's data, the credential with it");
         h.Expect(File.Exists(Path.Combine(beside, "theirs.txt")), "while another program's folder beside it is untouched");
         h.Expect(Directory.Exists(places.Programs), "the program folder is left for after the uninstaller exits");

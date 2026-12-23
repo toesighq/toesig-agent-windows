@@ -2,10 +2,11 @@
 # anchor; not only the configuration that built it. The package is a Release build (package.ps1), so this is what would ship.
 #
 # A Release agent reads its launch configuration from the user's own folder (%LOCALAPPDATA%\Toesig\launch.json) and nowhere else, so
-# this writes that file; and the positive control runs a real Release agent, which also registers its browser bridge for this user and
-# writes in that folder. So it runs only on a computer that is thrown away after the run (CI sets CI=true) or when told it may with
+# this writes that file; and the positive control runs a real Release agent, which writes in that folder. Run from where its package was
+# unpacked rather than the installed program folder, that agent must register nothing for this user's browsers (W50-S1-AC4), which is
+# asked of it below. So it runs only on a computer that is thrown away after the run (CI sets CI=true) or when told it may with
 # -ThrowawayMachine, it refuses wherever the agent's folder already exists (a CI runner never has one), and it takes away everything the
-# runs made, the bridge's registrations and the folder, whether it passes or not.
+# runs made, any registration with the browsers and the folder, whether it passes or not.
 #
 # First the positive control: a configuration a Release agent can use is taken, which the agent says by going on to its link and saying
 # it is not enrolled (it connects to nothing); a check that refused everything would fail here. Then each refusal, by its own reason in
@@ -29,12 +30,15 @@ $configuration = Join-Path $folder 'launch.json'
 $log = Join-Path $folder 'agent.log'
 if (Test-Path -LiteralPath $folder) { throw "the agent's folder already exists ($folder): this check runs only where the agent has never run" }
 $null = New-Item -ItemType Directory -Force -Path $folder
-# What the positive control's agent registers for this user's browsers (W35-S14), taken away at the end.
-$bridges = @('Software\Google\Chrome\NativeMessagingHosts\com.toesig.bridge', 'Software\Microsoft\Edge\NativeMessagingHosts\com.toesig.bridge',
-    'Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.toesig.bridge', 'Software\Mozilla\NativeMessagingHosts\com.toesig.bridge')
+# Every key an agent may register for this user's browsers (W50-S1), Brave's own included, which earlier versions wrote: none may be there
+# before the runs, the positive control's agent must write none, and any it wrote is taken away at the end. The tests hold this list to
+# the agent's own (NativeMessagingTests).
+$bridges = @('Software\Google\Chrome\NativeMessagingHosts\com.toesig.bridge', 'Software\Chromium\NativeMessagingHosts\com.toesig.bridge',
+    'Software\Microsoft\Edge\NativeMessagingHosts\com.toesig.bridge', 'Software\Mozilla\NativeMessagingHosts\com.toesig.bridge',
+    'Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.toesig.bridge')
 $registeredBefore = @($bridges | Where-Object { Test-Path -LiteralPath "HKCU:\$_" })
-# A registration left by an agent once installed and since removed would be overwritten by the positive control and not put back: such a
-# machine is not one the agent has never run on.
+# A registration left by an agent once installed and since removed would hide whether the positive control's agent wrote one, and would be
+# taken away at the end: such a machine is not one the agent has never run on.
 if ($registeredBefore.Count -gt 0) { Remove-Item -LiteralPath $folder -Recurse -Force; throw "the browser bridge is already registered for this user ($($registeredBefore -join ', ')): this check runs only where the agent has never run" }
 
 $failures = 0
@@ -80,6 +84,10 @@ try {
     if ($taken) { Pass "the agent took the configuration and went on to its link, which says this computer is not enrolled" } else { Fail "the agent never went on past a usable configuration (exited: $($process.HasExited)): $text" }
     if (Test-ReleaseStart $text) { Pass "its log says it started, as a Release build" } else { Fail "its log does not show a Release build starting: $text" }
     if ($text -notmatch 'no usable launch configuration') { Pass "and it found nothing wrong with the configuration" } else { Fail "a usable configuration was refused: $text" }
+    # Run from where its package was unpacked, not the installed program folder, it writes nothing for this user's browsers and says so once
+    # (W50-S1-AC4); none was there before, so any key found now is the agent's.
+    $written = @($bridges | Where-Object { Test-Path -LiteralPath "HKCU:\$_" })
+    if ($written.Count -eq 0 -and $text.Contains('browsers: no browser is connected and nothing is written for one, because this agent is not running from the installed program folder')) { Pass "and, run from where it was unpacked, it registered nothing for this user's browsers and said so" } else { Fail "run from where it was unpacked, it registered for this user's browsers ($($written -join ', ')) or did not say it wrote nothing: $text" }
     if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit(10000) | Out-Null }
 
     $cases = @(

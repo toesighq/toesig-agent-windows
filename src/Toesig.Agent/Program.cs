@@ -390,24 +390,11 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
     }
 
     // The browser extension's channel (W35-S14-AC2, AC3): this user's pipe, each frame checked by the channel and what it carries passed to
-    // the session, which sends it only during a membership. The bridge is registered for this user's browsers when it is installed beside
-    // the agent (in a development build it is not, and nothing is registered); a registration that fails is said and the agent goes on,
-    // with the browsers then reported as not covered.
+    // the session, which sends it only during a membership. The bridge is registered for this user's browsers first (RegisterForBrowsers).
     private void OpenExtensionChannel(ExtensionChannel extensions, AgentSession session, PolicyController policy)
     {
         string bridge = Path.Combine(AppContext.BaseDirectory, "Toesig.Bridge.exe");
-        if (File.Exists(bridge))
-        {
-            try
-            {
-                string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Toesig", "native-messaging");
-                _ = NativeMessagingRegistration.Register(Microsoft.Win32.Registry.CurrentUser, folder, bridge);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException)
-            {
-                log($"the bridge could not be registered for this user's browsers ({error.GetType().Name}); they will be reported as not covered");
-            }
-        }
+        RegisterForBrowsers(bridge);
 
         // Which browser a connection is from, as Windows says: the program that started the bridge.
         // Only a client that is the installed bridge is asked about: another program of the student's that opened the pipe covers nothing.
@@ -445,6 +432,26 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         };
         pipe.Disconnected += extensions.Ended;
         pipe.Start();
+    }
+
+    // The bridge registered for every supported browser of this user's at each start, installed or not (W50-S1): only by an agent running
+    // from the installed program folder, or in a development build whose hooks name a scratch key and folder; anywhere else nothing is
+    // written and the log says so once, so no test or development build ever writes the user's own keys (as the Mac's agent since W48's
+    // close-out). A registration that fails is said and the agent goes on, with the browsers then reported as not covered.
+    private void RegisterForBrowsers(string bridge)
+    {
+        Toesig.Agent.Core.Install.InstallPlaces? places = null;
+        try
+        {
+            places = Toesig.Agent.Core.Install.InstallPlaces.ForUser();
+        }
+        catch (InvalidOperationException)
+        {
+            // No program folder can be named for this user, so this agent is not the installed one.
+        }
+
+        NativeMessagingPlace? place = NativeMessagingPlace.For(AppContext.BaseDirectory, places?.Programs, places?.Data, DevelopmentHooks.BrowserRegistry, DevelopmentHooks.BrowserHosts);
+        _ = NativeMessagingRegistration.AtStart(place, bridge, Microsoft.Win32.Registry.CurrentUser, log);
     }
 
     // ADR-0022's self-disable on a consent withdrawal: this copy's startup entry, the installed folder's supervisor whether this copy runs
@@ -485,9 +492,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             return;
         }
 
-        string here = Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppContext.BaseDirectory)) + Path.DirectorySeparatorChar;
-        string installed = Path.TrimEndingDirectorySeparator(Path.GetFullPath(programs)) + Path.DirectorySeparatorChar;
-        if (!here.StartsWith(installed, StringComparison.OrdinalIgnoreCase))
+        if (!Toesig.Agent.Core.Install.Installation.IsWithin(AppContext.BaseDirectory, programs))
         {
             log("the agent is not running from the installed program folder, so it does not update itself");
             return;

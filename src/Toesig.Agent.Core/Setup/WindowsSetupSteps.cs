@@ -12,11 +12,11 @@ namespace Toesig.Agent.Core.Setup;
 
 /// <summary>
 /// What setup does on a real Windows computer (W35-S8): the credential read from its store, the code redeemed and the school asked through
-/// the pinned connection, the extension's bridge registered for this user's browsers (Chrome, Edge and Brave, from the folder the agent was
-/// installed to), the school's branding kept where the window and the indicator read it and the startup entry naming the supervisor installed
-/// beside the agent, in this user's own hive. Nothing elevated, nothing system-wide, nothing captured. The enrolment code decides the school
-/// (W50-S8, D149): the agent's own configuration is written naming the school the server says the code belongs to before the credential is
-/// kept, reopened setup takes the server's word on the device's status, and the branding follows the school.
+/// the pinned connection, the extension's bridge registered for this user's browsers (under every key the supported browsers read, from the
+/// folder the agent was installed to), the school's branding kept where the window and the indicator read it and the startup entry naming
+/// the supervisor installed beside the agent, in this user's own hive. Nothing elevated, nothing system-wide, nothing captured. The enrolment
+/// code decides the school (W50-S8, D149): the agent's own configuration is written naming the school the server says the code belongs to
+/// before the credential is kept, reopened setup takes the server's word on the device's status, and the branding follows the school.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class WindowsSetupSteps : ISetupSteps
@@ -163,8 +163,9 @@ public sealed class WindowsSetupSteps : ISetupSteps
     }
 
     /// <summary>
-    /// The bridge registered for Chrome, Edge and Brave when it is installed beside the agent; a registration that fails is said and the
-    /// browsers reported as not reached. Firefox is always reported as one Toesig cannot be added to yet.
+    /// The bridge registered under every supported browser's key (NativeMessagingRegistration, W50-S1) when it is installed beside the agent; a
+    /// registration that fails is said and the browsers reported as not reached. The browsers setup names are as they were: Edge, Chrome and
+    /// Brave, and Firefox always as one Toesig cannot be added to yet.
     /// </summary>
     public IReadOnlyList<BrowserCoverage> AddToBrowsers()
     {

@@ -2,7 +2,7 @@ namespace Toesig.Agent.Core.RunModel;
 
 /// <summary>
 /// What the run model's end-to-end test may change, in a development build only: where the logs go, the launch configuration and the
-/// credential store it opens, the folder for its other files, a suffix on the session locks
+/// credential store it opens, the folder for its other files, a scratch key and folder for the browsers' registration, a suffix on the session locks
 /// so a test run cannot collide with a real agent or another run, the agent's path, the supervisor's waits shortened, a planted
 /// sequence of exit codes for the agent, a file the agent waits for before it stops, a planted crash, a session said to be ending
 /// while a file exists (so a planted end-of-session notice is taken as confirmed) and that session going on at the last moment. A
@@ -33,6 +33,18 @@ public static class DevelopmentHooks
     /// live run writes nothing of its own there.
     /// </summary>
     public static string? DataFolder => Read("TOESIG_TEST_DATA_FOLDER");
+
+    /// <summary>
+    /// A key beneath HKCU\Software\ToesigTests in which the agent registers the browser bridge in place of the user's own keys, wherever it
+    /// runs from, with <see cref="BrowserHosts"/> (W50-S1-AC4, as the macOS agent's scratch Library since W48's close-out): both, or neither.
+    /// </summary>
+    public static string? BrowserRegistry => Read("TOESIG_TEST_BROWSER_REGISTRY");
+
+    /// <summary>The folder, a full path, in which the agent writes the browsers' manifests with <see cref="BrowserRegistry"/>.</summary>
+    public static string? BrowserHosts => Read("TOESIG_TEST_BROWSER_HOSTS");
+
+    /// <summary>The two browser hooks' names, for the log line that says no browser is connected: a development build's alone.</summary>
+    public static string? BrowserHookNames => "TOESIG_TEST_BROWSER_REGISTRY and TOESIG_TEST_BROWSER_HOSTS";
 
     /// <summary>Whether the test planted a crash in this program ("agent" or "supervisor").</summary>
     public static bool CrashIn(string program) => Read("TOESIG_TEST_CRASH") == program;
@@ -103,6 +115,12 @@ public static class DevelopmentHooks
     public static string? CredentialPath => null;
 
     public static string? DataFolder => null;
+
+    public static string? BrowserRegistry => null;
+
+    public static string? BrowserHosts => null;
+
+    public static string? BrowserHookNames => null;
 
     public static bool CrashIn(string program) => false;
 
