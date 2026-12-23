@@ -32,10 +32,15 @@ internal static class PolicyTests
         Extension(h);
         Egress(h);
         Closing(h);
+        AskedOnce(h);
+        Told(h);
+        Unshown(h);
+        StillOpen(h);
         Rule(h);
         Refused(h);
         Effects(h);
         WindowsClosing(h);
+        WindowsAskedOnce(h);
 #if TOESIG_DEVELOPMENT
         string folder = Path.Combine(Path.GetTempPath(), "toesig-policy-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -65,7 +70,9 @@ internal static class PolicyTests
         var connection = new RelayConnection(where, store, "0.1.0", null, relay.Connect, null) { ScreenPermission = () => "granted" };
         var sent = new Recorded();
         var screen = new MadeUpScreen();
-        screen.Apps.Add(new ClosableApp(10, 1, "Steam"));
+        screen.Apps.AddRange([new ClosableApp(10, 1, "Steam"), new ClosableApp(20, 1, "Chess"), new ClosableApp(30, 1, "Discord")]);
+        screen.Stubborn.Add(20);
+        screen.ToTray.Add(30);
         var clock = new TestClock();
         using var policy = new PolicyController(sent.Send, screen, clock, _ => { });
         var inbox = new Inbox(relay);
@@ -75,7 +82,7 @@ internal static class PolicyTests
         Task<RelayResult> running = connection.RunAsync(stop.Token);
         h.Expect(inbox.Find("hello") is not null && Eventually.Reaches(() => connection.Connected ? 1 : 0, 1), "connected");
 
-        relay.Send($$"""{"type":"policyBundle","tenantId":"{{tenant:D}}","deviceId":"11223344-5566-4778-899a-bbccddeeff00","protocolVersion":"1","membershipId":"{{_membership:D}}","roomName":"Grade 9 Mathematics","webMode":"BLOCKLIST","blockedDomains":["games.example.org"],"allowedDomains":[],"notifyDomains":[],"blockedApps":["Steam"],"titleDetail":"APP_AND_DOMAIN"}""");
+        relay.Send($$"""{"type":"policyBundle","tenantId":"{{tenant:D}}","deviceId":"11223344-5566-4778-899a-bbccddeeff00","protocolVersion":"1","membershipId":"{{_membership:D}}","roomName":"Grade 9 Mathematics","webMode":"BLOCKLIST","blockedDomains":["games.example.org"],"allowedDomains":[],"notifyDomains":[],"blockedApps":["Steam","Chess","Discord"],"titleDetail":"APP_AND_DOMAIN"}""");
         relay.Send($$"""{"type":"admit","membershipId":"{{_membership:D}}","roomId":"room-1","roomName":"Grade 9 Mathematics","roomType":"SUPERVISED_STUDY","admittedAt":"2026-12-03T05:00:00.000Z","profile":{"captureScope":"FULL_DESKTOP","windowTitleDetail":"APP_AND_DOMAIN","recordingEligible":false},"effects":["INDICATOR_SHOW","POLICY_APPLY"]}""");
         string? ack = inbox.Find("admitAck");
         h.Expect(ack is not null && ack.Contains("\"POLICY_APPLY\"", StringComparison.Ordinal) && !ack.Contains("not implemented", StringComparison.Ordinal) && Applied(ack).Contains("POLICY_APPLY"), "the admission's POLICY_APPLY, with its bundle come first, is acknowledged applied");
@@ -83,13 +90,28 @@ internal static class PolicyTests
         string? blocked = inbox.Find("activityEvent");
         h.Expect(blocked is not null && blocked.Contains("\"kind\":\"APP_BLOCKED\"", StringComparison.Ordinal) && blocked.Contains("\"domain\":\"Steam\"", StringComparison.Ordinal) && blocked.Contains(_membership.ToString("D"), StringComparison.Ordinal), "the blocked application is closed and reported as the Mac reports it, under the membership");
 
+        // @ac(W50-S6-AC3) Through the session, as the relay hears it: APP_BLOCKED once for each copy that closed, never for one still open.
+        h.Expect(Eventually.Reaches(() => policy.Passes, 1) && screen.Asked.Order().SequenceEqual([10, 20, 30]), "Chess, which refuses its close, and Discord, which hides in the notification area, were asked with it");
+        for (int pass = 2; pass <= 4; pass++)
+        {
+            clock.Advance(PolicyController.Renewal);
+            _ = Eventually.Reaches(() => policy.Passes, pass);
+        }
+
+        h.Expect(policy.Passes == 4 && inbox.Find("activityEvent", TimeSpan.FromSeconds(2)) is null, "three passes later the relay has heard nothing more: Chess, still open, and Discord, still running, are never reported closed, and Steam is not reported twice (W50-S6-AC3)");
+        screen.Apps.Add(new ClosableApp(11, 2, "Steam"));
+        clock.Advance(PolicyController.Renewal);
+        string? again = inbox.Find("activityEvent");
+        h.Expect(again is not null && again.Contains("\"domain\":\"Steam\"", StringComparison.Ordinal) && Eventually.Reaches(() => policy.Passes, 5) && inbox.Find("activityEvent", TimeSpan.FromSeconds(2)) is null, "Steam opened again, a new copy, is closed and reported once more, once (W50-S6-AC3)");
+
+        // Found by its type: the passes above renewed the policy to the extension as the clock moved.
         relay.Send($$"""{"type":"egressCheck","nonce":"0123456789abcdef","url":"{{"https" + "://" + "relay.example.org/egress"}}"}""");
-        h.Expect(Eventually.Reaches(() => sent.Count, 2) && Field(sent.At(1), "type") == "egressCheck", "the relay's egress check is passed to the extension");
+        h.Expect(Eventually.Reaches(() => sent.CountOf("egressCheck"), 1), "the relay's egress check is passed to the extension");
 
         relay.Send($$"""{"type":"release","membershipId":"{{_membership:D}}","releasedAt":"2026-12-03T05:10:00.000Z","reason":"proctor","effects":["INDICATOR_CLEAR","POLICY_LIFT"]}""");
         string? released = inbox.Find("releaseAck");
         h.Expect(released is not null && Applied(released).Contains("POLICY_LIFT"), "the release's POLICY_LIFT is acknowledged applied");
-        h.Expect(Eventually.Reaches(() => sent.Count, 3) && Field(sent.At(2), "type") == "clear", "and the extension is cleared");
+        h.Expect(Eventually.Reaches(() => sent.CountOf("clear"), 1) && Field(sent.At(sent.Count - 1), "type") == "clear", "and the extension is cleared, nothing after it");
         stop.Cancel();
         h.Expect(running.Wait(TimeSpan.FromSeconds(10)), "and the connection ends when the agent stops");
     }
@@ -105,10 +127,11 @@ internal static class PolicyTests
     {
         private readonly List<string> _seen = [];
 
-        public string? Find(string kind)
+        // Waits ten seconds at most, or as long as a check that nothing came needs.
+        public string? Find(string kind, TimeSpan? within = null)
         {
             var waiting = Stopwatch.StartNew();
-            while (waiting.Elapsed < TimeSpan.FromSeconds(10))
+            while (waiting.Elapsed < (within ?? TimeSpan.FromSeconds(10)))
             {
                 int at = _seen.FindIndex(text => Field(text, "type") == kind);
                 if (at >= 0)
@@ -247,7 +270,8 @@ internal static class PolicyTests
         closer.Stubborn.Add(20);
         closer.ToTray.Add(40);
         var said = new List<string>();
-        var closed = new List<(string App, bool First)>();
+        var closed = new List<string>();
+        var told = new ShownNotices();
         var clock = new TestClock();
         using var policy = new PolicyController(new Recorded().Send, closer, clock, line =>
         {
@@ -255,26 +279,26 @@ internal static class PolicyTests
             {
                 said.Add(line);
             }
-        });
-        policy.Closed += (_, app, _, first) =>
+        }, tell: told.Show);
+        policy.Closed += (_, app) =>
         {
             lock (closed)
             {
-                closed.Add((app, first));
+                closed.Add(app);
             }
         };
         policy.Received(Policy(null, "steam", "Discord", "Spotify", "ca", " "));
-        _ = policy.Apply(_membership);
-        h.Expect(Eventually.Reaches(() => closer.Asked.Count, 3), "applied, the blocked applications are asked to close");
+        h.Expect(Ended(policy, () => _ = policy.Apply(_membership)) && closer.Asked.Count == 3, "applied, the blocked applications are asked to close");
         h.Expect(closer.Asked.Order().SequenceEqual([10, 20, 40]) && closer.LastBlocked.SequenceEqual(["steam", "Discord", "Spotify"]), "only those the list names, matched as the Mac matches; nothing else is touched");
-        h.Expect(Eventually.Reaches(() => Count(closed), 2) && closed.Contains(("Spotify", true)) && Count(said, "Spotify is blocked in this room: its windows left the screen") == 1, "one whose windows leave the screen while it runs on, in the notification area, counts as closed from the screen, and that is said");
-        h.Expect(closed.Contains(("Steam", true)), "the one that ended is reported closed, the student told the first time");
-        h.Expect(Eventually.Reaches(() => Count(said, "Discord is blocked in this room and stayed on the screen"), 1) && !closed.Any(c => c.App == "Discord"), "the one that stayed is said, and never reported as closed");
+
+        // @ac(W50-S6-AC3) W35 counted one that hid as closed; it is still running, so it is still open (the builder's, for the owner to confirm).
+        h.Expect(!closed.Contains("Spotify") && Count(said, "Spotify is blocked in this room: its windows left the screen") == 1, "one whose windows leave the screen while it runs on, in the notification area, is still open: never reported as closed, and that is said (W50-S6-AC3)");
+        h.Expect(closed.SequenceEqual(["Steam"]) && told.Shown.Count(notice => notice.Title == "Steam was closed") == 1, "the one that ended is reported closed, and the student told");
+        h.Expect(Count(said, "Discord is blocked in this room and stayed on the screen") == 1 && !closed.Contains("Discord"), "the one that stayed is said, and never reported as closed");
         h.Expect(Count(said, "2 of the room's block-list entries are not acted on") == 1, "an entry of one or two letters, or a space, is not acted on, and said: it would close nearly everything");
 
         closer.Apps.Add(new ClosableApp(11, 2, "Steam"));
-        clock.Advance(PolicyController.Renewal);
-        h.Expect(Eventually.Reaches(() => Count(closed), 3) && closed.Contains(("Steam", false)), "reopened, it is closed again at the next pass, and the student is not told twice");
+        h.Expect(Ended(policy, () => clock.Advance(PolicyController.Renewal)) && closed.SequenceEqual(["Steam", "Steam"]) && told.Shown.Count(notice => notice.Title == "Steam was closed") == 1, "reopened, it is closed again at the next pass, and the student is not told twice");
         h.Expect(Count(said, "block-list entries are not acted on") == 1, "the entries left out are said once for the membership, not at every pass");
         closer.Apps.Add(new ClosableApp(13, 3, "Steam"));
         closer.Stubborn.Clear();
@@ -301,6 +325,210 @@ internal static class PolicyTests
         vendor.Received(Policy(null, "Microsoft"));
         _ = vendor.Apply(_membership);
         h.Expect(Eventually.Reaches(() => Count(wideSaid, "names more than 10"), 1) && wide.Asked.Count == 0, "a list naming more than ten of the open applications (a vendor's name, say) closes none of them, and says so");
+    }
+
+    // @ac(W50-S6-AC1) D155, D165: a running copy of a blocked application, told apart by its process and when that process started, is asked
+    // to close once in a membership; one still open is not asked again at the next ten-second pass or after; a copy opened again is asked;
+    // an edit to the room's list within the membership asks nothing again; a new membership starts afresh and a release forgets them all.
+    private static void AskedOnce(Harness h)
+    {
+        h.Section("a running copy of a blocked application is asked to close once in a membership, told apart by its process and its start (W50-S6-AC1, D155, D165)");
+
+        var closer = new MadeUpScreen();
+        closer.Apps.AddRange([new ClosableApp(20, 5, "Chess"), new ClosableApp(30, 5, "Minecraft")]);
+        closer.Stubborn.Add(20);
+        var clock = new TestClock();
+        using var policy = new PolicyController(new Recorded().Send, closer, clock, _ => { }, tell: new ShownNotices().Show);
+        policy.Received(Policy(null, "Chess", "Minecraft"));
+        h.Expect(Ended(policy, () => _ = policy.Apply(_membership)) && closer.Asked.Order().SequenceEqual([20, 30]), "applied: Chess, with unsaved work, and Minecraft are each asked to close");
+        h.Expect(Passes(policy, clock, 3) && closer.Asked.Count(pid => pid == 20) == 1, "Chess, still open, is not asked again at the next three ten-second passes: its save prompt does not come back every ten seconds");
+
+        // The child saves and closes Chess, then opens it again: another process, asked as any copy is.
+        _ = closer.Apps.RemoveAll(app => app.Pid == 20);
+        closer.Apps.Add(new ClosableApp(21, 9, "Chess"));
+        closer.Stubborn.Add(21);
+        h.Expect(Passes(policy, clock, 1) && closer.Asked.Count(pid => pid == 21) == 1, "Chess opened again, a new process, is asked once");
+        h.Expect(Passes(policy, clock, 1) && closer.Asked.Count(pid => pid == 21) == 1, "and not again at the pass after");
+
+        // Windows gives that number to a copy that started later: told apart by its start, so it is asked.
+        _ = closer.Apps.RemoveAll(app => app.Pid == 21);
+        closer.Apps.Add(new ClosableApp(21, 10, "Chess"));
+        h.Expect(Passes(policy, clock, 1) && closer.Asked.Count(pid => pid == 21) == 2, "a copy given the process number an earlier copy had is told apart by when it started, and asked");
+        h.Expect(Ended(policy, () => policy.Received(Policy(null, "Chess", "Minecraft", "Discord"))) && closer.Asked.Count(pid => pid == 21) == 2, "the room's list edited by the proctor within the membership asks nothing again");
+
+        // Its window not found again just as it was to be asked (the real closer looks again first): nothing was sent to it, so it has not
+        // had its one asking.
+        closer.Apps.Add(new ClosableApp(40, 11, "Minecraft"));
+        closer.Missing.Add(40);
+        h.Expect(Passes(policy, clock, 1) && !closer.Asked.Contains(40), "a copy whose window could not be found again just as it was to be asked is sent nothing");
+        closer.Missing.Clear();
+        h.Expect(Passes(policy, clock, 1) && closer.Asked.Count(pid => pid == 40) == 1, "so it has not had its one asking, and the next pass asks it");
+
+        Guid next = Guid.Parse("11112222-3333-4444-8555-666677778888");
+        policy.Received(Policy(next, "Chess"));
+        h.Expect(Ended(policy, () => _ = policy.Apply(next)) && closer.Asked.Count(pid => pid == 21) == 3, "a new membership starts afresh: the copy still open is asked once in it");
+        policy.Lift(next);
+        h.Expect(policy.Kept == 0, "the release forgets every copy asked and everything the child was told");
+        Guid third = Guid.Parse("99990000-1111-4222-8333-444455556666");
+        policy.Received(Policy(third, "Chess"));
+        h.Expect(Ended(policy, () => _ = policy.Apply(third)) && closer.Asked.Count(pid => pid == 21) == 4, "admitted again after the release, the copy still open is asked once more");
+    }
+
+    // @ac(W50-S6-AC2) D155: the child is told in the Mac's words (its PolicyController's closedNotice and notAllowedNotice), a title and a text:
+    // a copy that closed and a copy still open after the patience; once each, never again at the passes after; as on the Mac, once per
+    // application in a membership, so a copy opened again is asked and the child, told already, is not told twice; told again in a new one.
+    private static void Told(Harness h)
+    {
+        h.Section("the child is told in the Mac's words: one that closed, and one still open after it was asked (W50-S6-AC2, D155)");
+
+        var closer = new MadeUpScreen();
+        closer.Apps.AddRange([new ClosableApp(20, 5, "Chess"), new ClosableApp(30, 5, "Minecraft")]);
+        closer.Stubborn.Add(20);
+        var told = new ShownNotices();
+        var clock = new TestClock();
+        using var policy = new PolicyController(new Recorded().Send, closer, clock, _ => { }, tell: told.Show);
+        policy.Received(Policy(null, "Chess", "Minecraft"));
+        h.Expect(Ended(policy, () => _ = policy.Apply(_membership)) && told.Shown.Length == 2, "applied: the child is told about each");
+        h.Expect(told.Shown.Contains(("Chess is not allowed in Grade 9 Mathematics", "Your school does not allow Chess during Grade 9 Mathematics. Save your work, then close it.")), "Chess, still open after it was asked, is not allowed in this room: the child is told so, and to save their work and close it, in the Mac's words");
+        h.Expect(told.Shown.Contains(("Minecraft was closed", "Your school does not allow Minecraft during Grade 9 Mathematics.")), "Minecraft, which closed, is said to have closed and why, under the Mac's title, never Toesig's");
+        h.Expect(!told.Shown.Any(notice => notice.Title.Contains("Chess was closed", StringComparison.Ordinal) || notice.Text.Contains("Chess was closed", StringComparison.Ordinal)), "and Chess is never said to have closed, when it is still open");
+        h.Expect(Passes(policy, clock, 3) && told.Shown.Length == 2, "three passes later nothing has been said again");
+
+        // Opened again in this membership: each copy is asked, and the child, told about each already in this membership, is not told twice.
+        _ = closer.Apps.RemoveAll(app => app.Pid == 20);
+        closer.Apps.AddRange([new ClosableApp(22, 6, "Chess"), new ClosableApp(31, 6, "Minecraft")]);
+        closer.Stubborn.Add(22);
+        h.Expect(Passes(policy, clock, 1) && closer.Asked.Order().SequenceEqual([20, 22, 30, 31]) && told.Shown.Length == 2, "Chess and Minecraft opened again are each asked, as the new copies they are, and the child, told about both already in this membership, is not told twice (as the Mac)");
+
+        // Another membership: told again, naming its own room.
+        Guid next = Guid.Parse("11112222-3333-4444-8555-666677778888");
+        closer.Apps.Add(new ClosableApp(32, 7, "Minecraft"));
+        policy.Received(Policy(next, "Chess", "Minecraft") with { RoomName = "English Essay" });
+        h.Expect(Ended(policy, () => _ = policy.Apply(next)) && told.Shown.Skip(2).Order().SequenceEqual([("Chess is not allowed in English Essay", "Your school does not allow Chess during English Essay. Save your work, then close it."), ("Minecraft was closed", "Your school does not allow Minecraft during English Essay.")]), "a new membership tells the child again, naming its own room");
+
+        h.Expect(PolicyCopy.NotAllowed("Chess", "\u200b ") == ("Chess is not allowed in this room", "Your school does not allow Chess during this room. Save your work, then close it.") && PolicyCopy.Closed("Chess", "") == ("Chess was closed", "Your school does not allow Chess during this room."), "a room with no name reads as this room, as the Windows agent has said since W35");
+        h.Expect(PolicyCopy.Closed("\u200b", "Grade 9") == ("An application was closed", "Your school does not allow this application during Grade 9.") && PolicyCopy.NotAllowed("\n", "Grade 9") == ("An application is not allowed in Grade 9", "Your school does not allow this application during Grade 9. Save your work, then close it."), "and an application with no name as an application");
+        string[] words = [.. new[] { PolicyCopy.Closed("Chess", "Grade 9"), PolicyCopy.NotAllowed("Chess", "Grade 9"), PolicyCopy.Closed("", ""), PolicyCopy.NotAllowed("", "") }.SelectMany(notice => new[] { notice.Title, notice.Text })];
+        h.Expect(words.All(word => !Overclaim.Rule.IsMatch(word) && !word.Contains('\u2014', StringComparison.Ordinal) && !word.Contains('\u2013', StringComparison.Ordinal)), "and nothing the child is told claims more than the agent does (ADR-0017), nor carries a dash the house style refuses");
+    }
+
+    // @ac(W50-S6-AC2) A notice that could not be shown is said in the agent's log once and tried again at the next pass, as the Mac's is,
+    // without the application being asked again; a "was closed" notice is owed though the application has gone; a release takes an owed
+    // notice with it.
+    private static void Unshown(Harness h)
+    {
+        h.Section("a notice that could not be shown is tried again at the next pass, without asking again (W50-S6-AC2)");
+
+        var closer = new MadeUpScreen();
+        closer.Apps.Add(new ClosableApp(20, 5, "Chess"));
+        closer.Stubborn.Add(20);
+        var told = new ShownNotices { Failures = 1 };
+        var said = new List<string>();
+        var clock = new TestClock();
+        using var policy = new PolicyController(new Recorded().Send, closer, clock, line => Add(said, line), tell: told.Show);
+        policy.Received(Policy(null, "Chess"));
+        h.Expect(Ended(policy, () => _ = policy.Apply(_membership)) && closer.Asked.SequenceEqual([20]) && told.Shown.Length == 0 && told.Tried == 1, "Chess is asked, stays, and the notice telling the child why could not be shown");
+        h.Expect(Count(said, "the student could not be told that Chess is not allowed in this room") == 1, "the agent's log says so");
+        h.Expect(Passes(policy, clock, 1) && told.Shown.SequenceEqual([("Chess is not allowed in Grade 9 Mathematics", "Your school does not allow Chess during Grade 9 Mathematics. Save your work, then close it.")]), "the next pass shows it");
+        h.Expect(closer.Asked.SequenceEqual([20]), "without asking Chess to close again, so no save prompt comes back");
+        h.Expect(Passes(policy, clock, 3) && told.Shown.Length == 1 && closer.Asked.SequenceEqual([20]) && Count(said, "could not be told") == 1, "once shown it is not shown again, Chess is still not asked again, and the failure was said once");
+
+        var gone = new MadeUpScreen();
+        gone.Apps.Add(new ClosableApp(30, 5, "Minecraft"));
+        var toldGone = new ShownNotices { Failures = 1 };
+        var saidGone = new List<string>();
+        var goneClock = new TestClock();
+        using var closing = new PolicyController(new Recorded().Send, gone, goneClock, line => Add(saidGone, line), tell: toldGone.Show);
+        closing.Received(Policy(null, "Minecraft"));
+        h.Expect(Ended(closing, () => _ = closing.Apply(_membership)) && gone.Asked.SequenceEqual([30]) && toldGone.Shown.Length == 0 && Count(saidGone, "the student could not be told that Minecraft was closed") == 1, "Minecraft closes, the notice saying so could not be shown, and the log says so");
+        h.Expect(Passes(closing, goneClock, 1) && toldGone.Shown.SequenceEqual([("Minecraft was closed", "Your school does not allow Minecraft during Grade 9 Mathematics.")]), "the next pass tells the child, though Minecraft has gone: they saw it vanish, and are owed the reason");
+        h.Expect(Passes(closing, goneClock, 2) && toldGone.Shown.Length == 1, "and once told, they are not told again");
+
+        var stuck = new MadeUpScreen();
+        stuck.Apps.Add(new ClosableApp(20, 5, "Chess"));
+        stuck.Stubborn.Add(20);
+        var never = new ShownNotices { Failures = int.MaxValue };
+        var saidNever = new List<string>();
+        var neverClock = new TestClock();
+        using var unseen = new PolicyController(new Recorded().Send, stuck, neverClock, line => Add(saidNever, line), tell: never.Show);
+        unseen.Received(Policy(null, "Chess"));
+        h.Expect(Ended(unseen, () => _ = unseen.Apply(_membership)) && Passes(unseen, neverClock, 4) && never.Tried == 5 && Count(saidNever, "could not be told") == 1 && stuck.Asked.SequenceEqual([20]), "a notification area that can never show one is tried at every pass, said in the log once, and Chess asked once");
+        Guid next = Guid.Parse("11112222-3333-4444-8555-666677778888");
+        unseen.Lift(_membership);
+        unseen.Received(Policy(next, "Chess"));
+        h.Expect(Ended(unseen, () => _ = unseen.Apply(next)) && Count(saidNever, "could not be told") == 2 && stuck.Asked.SequenceEqual([20, 20]), "the next membership asks again, and says its own failure once more");
+
+        var owing = new MadeUpScreen();
+        owing.Apps.Add(new ClosableApp(30, 5, "Minecraft"));
+        var owed = new ShownNotices { Failures = 1 };
+        var owedClock = new TestClock();
+        using var released = new PolicyController(new Recorded().Send, owing, owedClock, _ => { }, tell: owed.Show);
+        released.Received(Policy(null, "Minecraft"));
+        h.Expect(Ended(released, () => _ = released.Apply(_membership)) && owed.Tried == 1 && owed.Shown.Length == 0, "Minecraft closes, and the notice saying so could not be shown");
+        released.Lift(_membership);
+        released.Received(Policy(next, "Minecraft") with { RoomName = "English Essay" });
+        h.Expect(Ended(released, () => _ = released.Apply(next)) && owed.Shown.Length == 0, "a notice owed when the student was released is not shown in the next membership, about another room");
+    }
+
+    // @ac(W50-S6-AC3) Reported closed once for each copy that closed, never for one still open; one that hid in the notification area, its
+    // program still running, is still open (the builder's, for the owner to confirm: on the Mac an application that has not terminated has
+    // refused): told it is not allowed, never reported and not asked again, its window brought back or not.
+    private static void StillOpen(Harness h)
+    {
+        h.Section("a copy that closed is reported once; one still open, or hidden in the notification area, never (W50-S6-AC3)");
+
+        var closer = new MadeUpScreen();
+        closer.Apps.AddRange([new ClosableApp(10, 5, "Steam"), new ClosableApp(20, 5, "Chess"), new ClosableApp(30, 5, "Discord")]);
+        closer.Stubborn.Add(20);
+        closer.ToTray.Add(30);
+        var told = new ShownNotices();
+        var closed = new List<string>();
+        var said = new List<string>();
+        var clock = new TestClock();
+        using var policy = new PolicyController(new Recorded().Send, closer, clock, line => Add(said, line), tell: told.Show);
+        policy.Closed += (_, app) => Add(closed, app);
+        policy.Received(Policy(null, "Steam", "Chess", "Discord"));
+        h.Expect(Ended(policy, () => _ = policy.Apply(_membership)) && closer.Asked.Order().SequenceEqual([10, 20, 30]), "applied: each is asked to close");
+        h.Expect(closed.SequenceEqual(["Steam"]), "only Steam, which closed, is reported closed; Chess, which refused, never");
+        h.Expect(told.Shown.Contains(("Discord is not allowed in Grade 9 Mathematics", "Your school does not allow Discord during Grade 9 Mathematics. Save your work, then close it.")) && !told.Shown.Any(notice => notice.Title.StartsWith("Discord was closed", StringComparison.Ordinal) || notice.Text.StartsWith("Discord was closed", StringComparison.Ordinal)), "Discord, its window gone and its program still running in the notification area, is still open: the child is told it is not allowed and to close it, never that it was closed");
+        h.Expect(Count(said, "Discord is blocked in this room: its windows left the screen and its program still runs") == 1, "and the agent's log says why");
+
+        // Its window brought back from the notification area is the same copy.
+        closer.Apps.Add(new ClosableApp(30, 5, "Discord"));
+        h.Expect(Passes(policy, clock, 3) && closer.Asked.Count(pid => pid == 30) == 1 && closer.Asked.Count(pid => pid == 20) == 1, "Discord's window brought back is the same copy, not asked again; nor is Chess");
+        h.Expect(closed.SequenceEqual(["Steam"]) && told.Shown.Length == 3, "and three passes on nothing more is reported or said");
+
+        closer.Apps.Add(new ClosableApp(11, 6, "Steam"));
+        h.Expect(Passes(policy, clock, 1) && closed.SequenceEqual(["Steam", "Steam"]), "Steam opened again and closed is reported again: once for each copy that closed");
+        h.Expect(Passes(policy, clock, 2) && closed.SequenceEqual(["Steam", "Steam"]), "and not again");
+    }
+
+    // Starts one pass over the screen and waits for it to end, so what the test reads next is what that pass did.
+    private static bool Ended(PolicyController policy, Action start, TimeSpan? limit = null)
+    {
+        int before = policy.Passes;
+        start();
+        return limit is { } patient ? Eventually.Reaches(() => policy.Passes, before + 1, patient) : Eventually.Reaches(() => policy.Passes, before + 1);
+    }
+
+    // The next ten-second passes, as many as asked, each waited for before the clock moves again.
+    private static bool Passes(PolicyController policy, TestClock clock, int count, TimeSpan? limit = null)
+    {
+        bool all = true;
+        for (int pass = 0; pass < count; pass++)
+        {
+            all &= Ended(policy, () => clock.Advance(PolicyController.Renewal), limit);
+        }
+
+        return all;
+    }
+
+    private static void Add(List<string> list, string line)
+    {
+        lock (list)
+        {
+            list.Add(line);
+        }
     }
 
     // @ac(W44-S7-AC1) ADR-0097 (D140): the cases the server's rule and the Mac agent's are tested with, so the three copies count alike.
@@ -447,10 +675,60 @@ internal static class PolicyTests
         }
     }
 
-    // A window of the test's own, in PowerShell: one that closes when asked, or one that refuses its close.
-    private static Process Start(bool refuses)
+    // @ac(W50-S6-AC1) On Windows itself, with the real closer and the policy's own ten-second passes: a window of the test's own that refuses
+    // its close, as an application with unsaved work does, is sent WM_CLOSE once over four passes and is still running: asked once, never forced.
+    private static void WindowsAskedOnce(Harness h)
     {
-        string refusal = refuses ? "$f.add_FormClosing({ $_.Cancel = $true }); " : "";
+        h.Section("on Windows, a blocked window that refuses its close is asked once over four passes, and never forced (W50-S6-AC1)");
+
+        string asked = Path.Combine(Path.GetTempPath(), "toesig-asked-" + Guid.NewGuid().ToString("N") + ".txt");
+        using Process stubborn = Start(refuses: true, countIn: asked);
+        try
+        {
+            var closer = new WindowsAppCloser(pid => pid == stubborn.Id, Path.GetTempPath());
+            h.Expect(Eventually.Reaches(() => closer.Matching(["PowerShell"]).Count, 1, TimeSpan.FromSeconds(30)), "the test's window is on the screen, found by its program's description");
+            var told = new ShownNotices();
+            var clock = new TestClock();
+            using var policy = new PolicyController(new Recorded().Send, closer, clock, _ => { }, tell: told.Show);
+            policy.Received(Policy(null, "PowerShell"));
+            TimeSpan patient = WindowsAppCloser.Patience * 4;
+            h.Expect(Ended(policy, () => _ = policy.Apply(_membership), patient) && Eventually.Reaches(() => Lines(asked), 1) && !stubborn.HasExited, "applied: it is asked to close, by WM_CLOSE to its window as its close button would, refuses, and is still running after the patience: never forced");
+            h.Expect(Passes(policy, clock, 3, patient) && Lines(asked) == 1 && !stubborn.HasExited, "three ten-second passes later it has been asked once, and not again");
+            h.Expect(told.Shown.Length == 1 && told.Shown[0].Title.EndsWith(" is not allowed in Grade 9 Mathematics", StringComparison.Ordinal), "and the child was told once that it is not allowed");
+        }
+        finally
+        {
+            // Only the test's own window, started above, is ended here.
+            if (!stubborn.HasExited)
+            {
+                stubborn.Kill(entireProcessTree: true);
+            }
+
+            _ = stubborn.WaitForExit(5000);
+            File.Delete(asked);
+        }
+    }
+
+    // The lines a file holds, or none when it is not there yet.
+    private static int Lines(string file)
+    {
+        try
+        {
+            return File.Exists(file) ? File.ReadAllLines(file).Length : 0;
+        }
+        catch (IOException)
+        {
+            // Being written by the window that counts: read again on the next look.
+            return 0;
+        }
+    }
+
+    // A window of the test's own, in PowerShell: one that closes when asked, or one that refuses its close, writing a line to a file of the
+    // test's each time it is asked when one is named.
+    private static Process Start(bool refuses, string? countIn = null)
+    {
+        string count = countIn is null ? "" : "Add-Content -LiteralPath '" + countIn.Replace("'", "''", StringComparison.Ordinal) + "' -Value 'asked'; ";
+        string refusal = refuses ? "$f.add_FormClosing({ " + count + "$_.Cancel = $true }); " : "";
         string script = "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.Form; $f.Text = 'Toesig block test'; $f.ShowInTaskbar = $true; " + refusal + "[void]$f.ShowDialog()";
         return Process.Start(new ProcessStartInfo("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]) { UseShellExecute = false, CreateNoWindow = true })!;
     }
@@ -504,6 +782,14 @@ internal static class PolicyTests
             }
         }
 
+        public int CountOf(string type)
+        {
+            lock (_frames)
+            {
+                return _frames.Count(frame => Field(frame, "type") == type);
+            }
+        }
+
         public async Task<bool> Send(byte[] frame)
         {
             // Two sends at once would mean the controller let a frame overtake another.
@@ -523,6 +809,45 @@ internal static class PolicyTests
         }
     }
 
+    // What the child was told, as the notification area would show it: each notice's title and text, in order; a number of notices may be
+    // refused first, as a notification area that is stuck refuses them.
+    private sealed class ShownNotices
+    {
+        private readonly List<(string Title, string Text)> _shown = [];
+        private int _tried;
+
+        public int Failures { get; set; }
+
+        public int Tried => Volatile.Read(ref _tried);
+
+        public (string Title, string Text)[] Shown
+        {
+            get
+            {
+                lock (_shown)
+                {
+                    return [.. _shown];
+                }
+            }
+        }
+
+        public bool Show(string title, string text)
+        {
+            lock (_shown)
+            {
+                _ = Interlocked.Increment(ref _tried);
+                if (Failures > 0)
+                {
+                    Failures--;
+                    return false;
+                }
+
+                _shown.Add((title, text));
+                return true;
+            }
+        }
+    }
+
     private sealed class MadeUpScreen : IAppCloser
     {
         private readonly Lock _gate = new();
@@ -532,6 +857,9 @@ internal static class PolicyTests
         public HashSet<int> Stubborn { get; } = [];
 
         public HashSet<int> ToTray { get; } = [];
+
+        // Copies whose windows are not found again just as they are to be asked: nothing is sent to them.
+        public HashSet<int> Missing { get; } = [];
 
         public List<int> Asked { get; } = [];
 
@@ -561,6 +889,11 @@ internal static class PolicyTests
                 if (!stillWanted())
                 {
                     NotAsked++;
+                    return CloseOutcome.NotAsked;
+                }
+
+                if (Missing.Contains(app.Pid))
+                {
                     return CloseOutcome.NotAsked;
                 }
 

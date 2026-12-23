@@ -266,6 +266,20 @@ internal static class StudentPanelTests
         icon.Quiet = true;
         icon.Announce(Toesig.Agent.Core.Chat.StudentChatCopy.UnreadAnnouncement);
         h.Expect(icon.LastAnnouncement == Toesig.Agent.Core.Chat.StudentChatCopy.UnreadAnnouncement, "a message waiting is announced from the icon as a notification, which Narrator reads");
+
+        // @ac(W50-S6-AC2) The block list's notices go out under the Mac's title, never Toesig's, with its text; showing one says whether it was
+        // given to Windows, so the policy tries again one that was not. What is longer than a notification holds is cut with an ellipsis.
+        const string title = "Chess is not allowed in Grade 9 Mathematics";
+        const string text = "Your school does not allow Chess during Grade 9 Mathematics. Save your work, then close it.";
+        h.Expect(icon.Announce(title, text) && icon.LastAnnouncementTitle == title && icon.LastAnnouncement == text, "a notice from the block list is shown under its own title, the Mac's, never Toesig's, with its text, and says it was shown");
+        string longTitle = "Chess is not allowed in Grade 10 Physical Sciences, Term 3 Assessment, Paper 2, Section B";
+        string longText = "Your school does not allow Chess during " + new string('R', 300) + ". Save your work, then close it.";
+        h.Expect(icon.Announce(longTitle, longText) && icon.LastAnnouncementTitle is { Length: 63 } cut && cut.EndsWith('\u2026') && longTitle.StartsWith(cut[..^1], StringComparison.Ordinal) && icon.LastAnnouncement is { Length: 255 } cutText && cutText.EndsWith('\u2026') && longText.StartsWith(cutText[..^1], StringComparison.Ordinal), "a title longer than the 63 characters a notification holds, or a text longer than its 255, is cut to them and ends in an ellipsis, never cut off with nothing to say so");
+        string emoji = "Chess is not allowed in " + new string('R', 37) + "\U0001F3C6 Cup";
+        h.Expect(icon.Announce(emoji, text) && icon.LastAnnouncementTitle is { Length: 62 } before && !char.IsHighSurrogate(before[^2]) && emoji.StartsWith(before[..^1], StringComparison.Ordinal), "a cut that would fall inside a character outside the Basic Multilingual Plane falls before it, never between its two halves");
+        var gone = new WindowsStatusIcon(ui, () => new PanelSituation(true), () => _school, () => 0) { Quiet = true };
+        gone.Dispose();
+        h.Expect(!gone.Announce(title, text), "an icon no longer in the notification area says the notice was not shown, so the block list tries it again at its next pass");
         admitted = null;
         connected = false;
         icon.RefreshNow();

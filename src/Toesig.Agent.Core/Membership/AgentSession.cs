@@ -1041,8 +1041,9 @@ public sealed class AgentSession : IFrameSink, IDisposable
             TaskScheduler.Default);
     }
 
-    // An application the room blocks was closed: said to the server as the Mac says it, for the membership it was closed under only.
-    private void ReportClosed(Guid membership, string app, string room, bool first)
+    // An application the room blocks was closed: said to the server as the Mac says it, for the membership it was closed under only, once
+    // for each copy that closed (the policy raises it for nothing else, W50-S6).
+    private void ReportClosed(Guid membership, string app)
     {
         // The admission read once: a release between two reads must not leave the report half for one membership and half for none.
         if (_effects.Admitted is not { } admission || admission.Membership != membership)

@@ -10,10 +10,11 @@ namespace Toesig.Agent.Core.Policy;
 /// student's own session, whose name holds a blocked entry (as the Mac matches, ignoring case) or whose program is named by one exactly;
 /// each asked to close as its own close button would (WM_CLOSE to each of its windows, a Store app's frame included), so it may save or
 /// ask, and never forced. Before it is asked, the process is checked to be the one matched (its start time), and the policy asked once more.
-/// It has closed when its process ends, or when its windows leave the screen while it runs on (as one that sits in the notification area
-/// does, or a Store app Windows suspends), within three seconds. Never touched: the agent's own programs (by the folder it runs from, so a
-/// program renamed to look like one is not spared) and Windows' shell. An application running with administrator rights cannot be asked by
-/// a program without them (Windows drops the message), so it stays and is said.
+/// It has ended when its process ends within three seconds; when its windows leave the screen while it runs on (as one that sits in the
+/// notification area does, or a Store app Windows suspends) it has hidden, which the policy counts as still open, not closed (W50-S6, the
+/// builder's, for the owner to confirm). Never touched: the agent's own programs (by the folder it runs from, so a program renamed to look
+/// like one is not spared) and Windows' shell. An application running with administrator rights cannot be asked by a program without them
+/// (Windows drops the message), so it stays and is said.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed partial class WindowsAppCloser : IAppCloser

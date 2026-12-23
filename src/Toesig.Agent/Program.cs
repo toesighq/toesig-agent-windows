@@ -229,6 +229,8 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         ExtensionPipe pipe = _extensionPipe;
         // The policy goes only to a connection a browser started whose extension has said hello, never to another program of the student's;
         // each one sent starts or continues a room's run of policies, which the channel's lease counts from (W50-S2-AC1).
+        // What the block list did is told to the student from the notification-area icon, made below: until it is, a notice is not shown,
+        // and the policy tries it again at its next pass.
         _policy = new PolicyController(
             frame =>
             {
@@ -242,7 +244,8 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             new WindowsAppCloser(),
             TimeProvider.System,
             log,
-            theme.Read);
+            theme.Read,
+            (title, text) => _status?.Announce(title, text) == true);
         PolicyController policy = _policy;
         DesktopDuplicationSource source = _source;
 
@@ -365,15 +368,6 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             });
         WindowsStatusIcon status = _status;
         chat.Waiting += _ => status.Announce(StudentChatCopy.UnreadAnnouncement);
-
-        // The student told, once per application per room, that one their school blocks was closed (as the Mac tells them).
-        policy.Closed += (membership, app, room, first) =>
-        {
-            if (first && policy.Active?.Membership == membership)
-            {
-                status.Announce(PolicyCopy.Closed(app, room));
-            }
-        };
     }
 
     // Exam mode (W35-S11): Windows' own privacy settings read and the exam notice drawn as the Mac's (ADR-0091). The camera is the one this

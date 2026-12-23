@@ -18,7 +18,10 @@ public enum CloseOutcome
     /// <summary>Its process ended.</summary>
     Ended,
 
-    /// <summary>Its windows left the screen and its process still runs, as one that sits in the notification area does.</summary>
+    /// <summary>
+    /// Its windows left the screen and its process still runs, as one that sits in the notification area does: still open, as one that
+    /// stayed is (W50-S6).
+    /// </summary>
     Hidden,
 
     /// <summary>It was not asked: the policy ended, or the process is not the one matched.</summary>
@@ -43,10 +46,14 @@ public interface IAppCloser
 /// bundle waits until the admission's POLICY_APPLY names its membership; then the extension is given the web rules, renewed every ten
 /// seconds against its thirty-second lease (so an agent that stops leaves nothing in force for long), given at once to an extension that
 /// says hello, and cleared at the release; and the applications the room blocks are closed, asked to close as their own close button
-/// would and never forced, the policy asked again just before each. A released membership's policy is never put in force again, whatever
-/// arrives after. An application that stays (one running with administrator rights, which Windows will not let the agent ask) is said and
-/// never reported as closed. The policy ends with the membership, not with the network: it is renewed through an outage. What the
-/// controller sends the extension goes in the order it was decided, so a renewal can never land after the clear.
+/// would and never forced, the policy asked again just before each. Each running copy is asked once in a membership (D155, D165), told
+/// apart by its process and when that process started: one that refuses (it has unsaved work, or runs with administrator rights, which
+/// Windows will not let the agent ask) or hides in the notification area is still open, is never asked again while it runs and is never
+/// reported as closed; a copy opened again is asked; a new membership starts afresh. The student is told in the Mac's words, once per
+/// application in a membership, that one was closed or that one still open is not allowed, and a notice that could not be shown is tried
+/// again at the next pass. A released membership's policy is never put in force again, whatever arrives after. The policy ends with the
+/// membership, not with the network: it is renewed through an outage. What the controller sends the extension goes in the order it was
+/// decided, so a renewal can never land after the clear.
 /// </summary>
 public sealed class PolicyController : IDisposable
 {
@@ -67,8 +74,27 @@ public sealed class PolicyController : IDisposable
     private readonly TimeProvider _time;
     private readonly Action<string> _log;
     private readonly Func<ThemeTokens?> _theme;
+    private readonly Func<string, string, bool>? _tell;
     private readonly Lock _gate = new();
-    private readonly HashSet<string> _closedNames = new(StringComparer.OrdinalIgnoreCase);
+
+    // The running copies asked to close in this membership, each by its process and when that process started (D155, D165): asked once,
+    // never again while it runs. A copy opened again is another process, so it is asked; a new membership and a release forget them all.
+    private readonly HashSet<(int Pid, long Started)> _asked = [];
+
+    // Of those, the copies still open after they were asked (they stayed, or hid in the notification area with their program running), each
+    // owed the notice that it is not allowed until that has been shown.
+    private readonly HashSet<(int Pid, long Started)> _stillOpen = [];
+
+    // Applications the student has been told were closed, and told are not allowed, in this membership: each notice once per application
+    // in a membership, as the Mac says it. A notice that could not be shown gives its name back.
+    private readonly HashSet<string> _toldClosed = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _toldNotAllowed = new(StringComparer.OrdinalIgnoreCase);
+
+    // "Was closed" notices that could not be shown: tried again at the next pass, though the application has gone, as the Mac's are.
+    private readonly HashSet<string> _closedOwed = new(StringComparer.OrdinalIgnoreCase);
+
+    // What the log has said about this membership's notices, each line once rather than at every pass.
+    private readonly HashSet<string> _saidOnce = new(StringComparer.Ordinal);
     private readonly HashSet<Guid> _released = [];
     private RoomPolicy? _pending;
     private RoomPolicy? _active;
@@ -77,11 +103,13 @@ public sealed class PolicyController : IDisposable
     private bool _saidTooWide;
     private bool _saidIgnored;
     private int _enforcing;
+    private int _passes;
     private bool _disposed;
 
     /// <param name="toExtensions">Sends a frame to every extension that may hear it.</param>
     /// <param name="closer">Closes blocked applications; none when not given.</param>
-    public PolicyController(Func<byte[], Task<bool>> toExtensions, IAppCloser? closer, TimeProvider time, Action<string> log, Func<ThemeTokens?>? theme = null)
+    /// <param name="tell">Shows the student a notice, its title and its text, and says whether it was shown; none when not given.</param>
+    public PolicyController(Func<byte[], Task<bool>> toExtensions, IAppCloser? closer, TimeProvider time, Action<string> log, Func<ThemeTokens?>? theme = null, Func<string, string, bool>? tell = null)
     {
         ArgumentNullException.ThrowIfNull(toExtensions);
         ArgumentNullException.ThrowIfNull(time);
@@ -91,10 +119,14 @@ public sealed class PolicyController : IDisposable
         _time = time;
         _log = log;
         _theme = theme ?? (() => null);
+        _tell = tell;
     }
 
-    /// <summary>An application the room blocks was closed: its membership, its name, the room, and whether it is the first time this membership.</summary>
-    public event Action<Guid, string, string, bool>? Closed;
+    /// <summary>
+    /// An application the room blocks was closed, its process ended: its membership and its name, once for each copy that closed, and never
+    /// for one still open (W50-S6).
+    /// </summary>
+    public event Action<Guid, string>? Closed;
 
     /// <summary>The policy in force, if any.</summary>
     public RoomPolicy? Active
@@ -176,9 +208,10 @@ public sealed class PolicyController : IDisposable
                 return "the room's web rules are too large for the extension's channel, so they were not applied";
             }
 
+            // Another membership starts afresh (D165): nothing asked, told or owed yet. An edit to the same membership's list is not a fresh start.
             if (_active?.Membership != membership)
             {
-                _closedNames.Clear();
+                Forget();
                 _saidTooWide = false;
                 _saidIgnored = false;
             }
@@ -209,7 +242,7 @@ public sealed class PolicyController : IDisposable
             }
 
             _active = null;
-            _closedNames.Clear();
+            Forget();
             _renewal?.Dispose();
             _renewal = null;
             Send(Clear("released"));
@@ -395,8 +428,9 @@ public sealed class PolicyController : IDisposable
             TaskScheduler.Default);
     }
 
-    // One pass over the student's screen at a time, off the caller's thread: each blocked application asked to close, the policy asked
-    // again just before each, the student told once per application per membership, and one that stays said and never reported as closed.
+    // One pass over the student's screen at a time, off the caller's thread: each running copy of a blocked application asked to close once
+    // in a membership, the policy asked again just before each, the student told once per application per membership, and one still open
+    // said and never reported as closed.
     private void Enforce()
     {
         if (_closer is null || Interlocked.Exchange(ref _enforcing, 1) == 1)
@@ -419,6 +453,7 @@ public sealed class PolicyController : IDisposable
             finally
             {
                 Volatile.Write(ref _enforcing, 0);
+                _ = Interlocked.Increment(ref _passes);
             }
         });
     }
@@ -428,6 +463,19 @@ public sealed class PolicyController : IDisposable
         if (Active is not { } policy)
         {
             return;
+        }
+
+        // A "was closed" notice that could not be shown at an earlier pass is shown now, though the application has gone (as the Mac's): the
+        // student saw it vanish and is owed the reason.
+        string[] owed;
+        lock (_gate)
+        {
+            owed = [.. _closedOwed.Order(StringComparer.Ordinal)];
+        }
+
+        foreach (string name in owed)
+        {
+            TellClosed(policy, name);
         }
 
         // ADR-0097: an entry the rule refuses is left out as it stands, never trimmed into one it allows, and said once per membership. A
@@ -483,34 +531,186 @@ public sealed class PolicyController : IDisposable
 
         foreach (ClosableApp app in matched)
         {
-            CloseOutcome outcome = _closer.Close(app, StillWanted);
-            if (outcome is CloseOutcome.Ended or CloseOutcome.Hidden)
+            // Asked once in a membership (D155, D165): marked before it is asked, in the same check as the membership, so a copy that answers
+            // with a save prompt and stays is never asked again while it runs (it was asked at every pass, and its prompt came back every ten
+            // seconds), and nothing is asked once the membership has ended. A copy asked already and still open whose notice could not be
+            // shown is told now instead.
+            (int Pid, long Started) copy = (app.Pid, app.Started);
+            bool ask;
+            bool tellAgain;
+            lock (_gate)
             {
-                bool first;
+                if (_disposed || _active?.Membership != policy.Membership)
+                {
+                    return;
+                }
+
+                ask = _asked.Add(copy);
+                tellAgain = !ask && _stillOpen.Contains(copy) && !_toldNotAllowed.Contains(app.Name);
+            }
+
+            if (tellAgain)
+            {
+                TellNotAllowed(policy, app.Name);
+            }
+
+            if (!ask)
+            {
+                continue;
+            }
+
+            CloseOutcome outcome = _closer.Close(app, StillWanted);
+            if (outcome == CloseOutcome.Ended)
+            {
                 lock (_gate)
                 {
                     if (_disposed)
                     {
                         return;
                     }
-
-                    first = _closedNames.Add(app.Name);
                 }
 
-                if (outcome == CloseOutcome.Hidden)
-                {
-                    _log($"{app.Name} is blocked in this room: its windows left the screen and its program still runs, as one in the notification area does; the next pass closes them again if they return");
-                }
-
-                Closed?.Invoke(policy.Membership, app.Name, policy.RoomName, first);
+                Closed?.Invoke(policy.Membership, app.Name);
+                TellClosed(policy, app.Name);
             }
-            else if (outcome == CloseOutcome.Stayed)
+            else if (outcome is CloseOutcome.Stayed or CloseOutcome.Hidden)
             {
-                _log($"{app.Name} is blocked in this room and stayed on the screen (it refused, or runs with administrator rights, which Windows will not let the agent ask); it is reported as not closed");
+                // Still open: it refused (most likely to keep unsaved work), or hid in the notification area with its program running, which
+                // on the Mac, where an application that has not ended has refused, is the same answer (the builder's, for the owner to
+                // confirm). Never forced (ADR-0018), never asked again while it runs, never reported as closed; the student told, once, in
+                // words, why it was asked and what to do.
+                lock (_gate)
+                {
+                    if (_active?.Membership == policy.Membership)
+                    {
+                        _ = _stillOpen.Add(copy);
+                    }
+                }
+
+                _log(outcome == CloseOutcome.Hidden
+                    ? $"{app.Name} is blocked in this room: its windows left the screen and its program still runs, as one in the notification area does; it is still open: reported as not closed and not asked again while it runs"
+                    : $"{app.Name} is blocked in this room and stayed on the screen (it refused, or runs with administrator rights, which Windows will not let the agent ask); it is reported as not closed and not asked again while it runs");
+                TellNotAllowed(policy, app.Name);
             }
-            else if (!StillWanted())
+            else
+            {
+                // Not asked (the policy ended, the process is not the one matched or its windows were not found again just then): nothing was
+                // sent to it, so it has not had its one asking.
+                lock (_gate)
+                {
+                    if (_active?.Membership == policy.Membership)
+                    {
+                        _ = _asked.Remove(copy);
+                    }
+                }
+
+                if (!StillWanted())
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    // Tells the student an application was closed and why, once per application in a membership (W5-S2-AC3 on the Mac), while the
+    // membership stands. The name is taken before the notice is shown, so two passes never show it twice; a notice that could not be shown
+    // gives it back, is said in the log once and is owed: tried again at the next pass, though the application has gone.
+    private void TellClosed(RoomPolicy policy, string name)
+    {
+        lock (_gate)
+        {
+            _ = _closedOwed.Remove(name);
+            if (_disposed || _active?.Membership != policy.Membership || !_toldClosed.Add(name))
             {
                 return;
+            }
+        }
+
+        (string title, string text) = PolicyCopy.Closed(name, policy.RoomName);
+        if (_tell is null || _tell(title, text))
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_active?.Membership == policy.Membership)
+            {
+                _ = _toldClosed.Remove(name);
+                _ = _closedOwed.Add(name);
+            }
+        }
+
+        SayOnce(policy, $"the student could not be told that {name} was closed: the notification could not be shown, so it is tried again at the next pass");
+    }
+
+    // Tells the student an application asked to close and still open is not allowed here, and to save their work and close it, once per
+    // application in a membership (D155, W46-S2-AC2 on the Mac). A notice that could not be shown gives the name back, is said in the log
+    // once and is tried again at the next pass that finds it open; the application is never asked to close again for it.
+    private void TellNotAllowed(RoomPolicy policy, string name)
+    {
+        lock (_gate)
+        {
+            if (_disposed || _active?.Membership != policy.Membership || !_toldNotAllowed.Add(name))
+            {
+                return;
+            }
+        }
+
+        (string title, string text) = PolicyCopy.NotAllowed(name, policy.RoomName);
+        if (_tell is null || _tell(title, text))
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_active?.Membership == policy.Membership)
+            {
+                _ = _toldNotAllowed.Remove(name);
+            }
+        }
+
+        SayOnce(policy, $"the student could not be told that {name} is not allowed in this room: the notification could not be shown, so it is tried again at the next pass that finds it open");
+    }
+
+    // Says a line about this membership's notices once, rather than at every pass.
+    private void SayOnce(RoomPolicy policy, string line)
+    {
+        bool say;
+        lock (_gate)
+        {
+            say = _active?.Membership == policy.Membership && _saidOnce.Add(line);
+        }
+
+        if (say)
+        {
+            _log(line);
+        }
+    }
+
+    // Everything held about a membership's applications, forgotten when another membership starts and at the release. Called holding the gate.
+    private void Forget()
+    {
+        _asked.Clear();
+        _stillOpen.Clear();
+        _toldClosed.Clear();
+        _toldNotAllowed.Clear();
+        _closedOwed.Clear();
+        _saidOnce.Clear();
+    }
+
+    /// <summary>How many passes over the student's screen have ended, for the tests, which wait for one to end before reading what it did.</summary>
+    internal int Passes => Volatile.Read(ref _passes);
+
+    /// <summary>How many things the controller holds about this membership's applications (copies asked, notices told or owed), for the tests.</summary>
+    internal int Kept
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _asked.Count + _stillOpen.Count + _toldClosed.Count + _toldNotAllowed.Count + _closedOwed.Count + _saidOnce.Count;
             }
         }
     }

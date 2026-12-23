@@ -66,29 +66,52 @@ public sealed class WindowsStatusIcon : IDisposable
         });
     }
 
+    /// <summary>The most characters a notification's title holds; Windows Forms cuts a longer one without saying so.</summary>
+    internal const int MostInTitle = 63;
+
+    /// <summary>The most characters a notification's text holds.</summary>
+    internal const int MostInText = 255;
+
     /// <summary>
-    /// Says <paramref name="text"/> from the icon as a notification, which Narrator reads: for a message that waits because the student
-    /// closed the conversation, so a student who cannot see the notification area still hears of it.
+    /// Says <paramref name="text"/> from the icon as a notification under Toesig's name, which Narrator reads: for a message that waits
+    /// because the student closed the conversation, so a student who cannot see the notification area still hears of it.
     /// </summary>
-    public void Announce(string text)
+    public bool Announce(string text) => Announce(IndicatorContent.DefaultDisplayName, text);
+
+    /// <summary>
+    /// Says <paramref name="text"/> from the icon as a notification headed <paramref name="title"/>, which Narrator reads (the block list's
+    /// notices, under the Mac's titles, W50-S6), and says whether it was given to Windows to show: not when the interface is stuck or gone,
+    /// or the icon is not in the notification area, so a caller with something the student must be told can try again. A title or text
+    /// longer than a notification holds is cut to it and ends in an ellipsis. Windows may still keep a notification it was given from the
+    /// screen (Focus Assist, say), which nothing here can see.
+    /// </summary>
+    public bool Announce(string title, string text)
     {
+        string heading = Fitted(title, MostInTitle);
+        string body = Fitted(text, MostInText);
         try
         {
-            _ui.Run(() =>
+            return _ui.Run(() =>
             {
-                if (_icon is { Visible: true } icon)
+                if (_icon is not { Visible: true } icon)
                 {
-                    LastAnnouncement = text;
-                    if (!Quiet)
-                    {
-                        icon.ShowBalloonTip(5000, IndicatorContent.DefaultDisplayName, text, ToolTipIcon.Info);
-                    }
+                    return false;
                 }
+
+                LastAnnouncementTitle = heading;
+                LastAnnouncement = body;
+                if (!Quiet)
+                {
+                    icon.ShowBalloonTip(5000, heading, body, ToolTipIcon.Info);
+                }
+
+                return true;
             });
         }
-        catch (Exception problem) when (problem is TimeoutException or ObjectDisposedException or InvalidOperationException)
+        catch (Exception problem) when (problem is TimeoutException or ObjectDisposedException or InvalidOperationException or ArgumentException or ExternalException)
         {
-            // The interface is stuck or gone; the count on the icon still says it.
+            // The interface is stuck or gone, or Windows Forms refused the notification: not shown, which the caller is told.
+            return false;
         }
     }
 
@@ -97,6 +120,9 @@ public sealed class WindowsStatusIcon : IDisposable
 
     /// <summary>The last thing announced from the icon, for the tests.</summary>
     internal string? LastAnnouncement { get; private set; }
+
+    /// <summary>The title of the last thing announced from the icon, for the tests.</summary>
+    internal string? LastAnnouncementTitle { get; private set; }
 
     /// <summary>The tooltip, which is also what Narrator reads from the icon.</summary>
     internal string Tooltip => _ui.Run(() => _icon?.Text ?? "");
@@ -182,7 +208,7 @@ public sealed class WindowsStatusIcon : IDisposable
             return;
         }
 
-        _icon.Text = Fitted(StudentPanelCopy.Tooltip(now.StatusLabel, now.UnreadMessages));
+        _icon.Text = Fitted(StudentPanelCopy.Tooltip(now.StatusLabel, now.UnreadMessages), 127);
         if (_menu is { Visible: true } open)
         {
             Fill(open, onlyIfChanged: true);
@@ -309,8 +335,23 @@ public sealed class WindowsStatusIcon : IDisposable
         _menu.Show(Control.MousePosition);
     }
 
-    // A tooltip is at most 127 characters in Windows; the labels are shorter, and a longer one is cut rather than refused.
-    private static string Fitted(string text) => text.Length <= 127 ? text : string.Concat(text.AsSpan(0, 126), "\u2026");
+    // A tooltip is at most 127 characters in Windows, a notification's title 63 and its text 255; the labels are shorter, and a longer one is
+    // cut rather than refused, ending in an ellipsis, never between the two halves of a character outside the Basic Multilingual Plane.
+    private static string Fitted(string text, int most)
+    {
+        if (text.Length <= most)
+        {
+            return text;
+        }
+
+        int keep = most - 1;
+        if (char.IsHighSurrogate(text[keep - 1]))
+        {
+            keep--;
+        }
+
+        return string.Concat(text.AsSpan(0, keep), "\u2026");
+    }
 
     private static string Wrapped(string line, int width)
     {
