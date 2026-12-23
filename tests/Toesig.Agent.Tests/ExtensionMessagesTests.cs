@@ -198,10 +198,10 @@ internal static class ExtensionMessagesTests
         // The second round of the security review, T3 and T4: an id's letters are ASCII, never taken by case folding (the Kelvin sign folds to
         // k); a tab between a name's words is a space; and a name of characters that draw nothing is none, so the finding names the match by
         // its id, as the Mac's does.
-        string kelvin = "Kvpn" + "@" + "example.org";
+        string kelvin = (char)0x212A + "vpn" + "@" + "example.org";
         _ = channel.Accept(7, Frame($$"""{"localVersion":"1.1","type":"extFinding","matches":[{"id":"{{kelvin}}","name":"Kelvin VPN"},{"id":"{{TouchVpn}}","name":"Touch\tVPN"},{"id":"{d10d0bf8-f5b5-c8b4-a8b2-2b9879e08c5f}","name":"{{"\\u3164\\u2800\\u200b"}}"}]}"""));
         IReadOnlyList<(string Browser, string Id, string Name)> folded = [.. channel.Matches().Where(match => match.Browser == "Firefox")];
-        h.Expect(!folded.Any(match => match.Id.Contains('K', StringComparison.Ordinal)), "an id with a letter only case folding makes one of the pattern's (the Kelvin sign) is no id (the second round's T3)");
+        h.Expect(!folded.Any(match => match.Id.Contains((char)0x212A, StringComparison.Ordinal)), "an id with a letter only case folding makes one of the pattern's (the Kelvin sign) is no id (the second round's T3)");
         h.Expect(folded.Any(match => match.Id == TouchVpn && match.Name == "Touch VPN"), "a tab between a name's words is a space, as in the school's name (the second round's T4)");
         h.Expect(folded.Any(match => match.Id == "{d10d0bf8-f5b5-c8b4-a8b2-2b9879e08c5f}" && match.Name.Length == 0), "and a name of characters that draw nothing is none, so the finding names the match by its id, as the Mac's does");
     }
