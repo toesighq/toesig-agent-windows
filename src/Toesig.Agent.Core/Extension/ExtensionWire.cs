@@ -36,9 +36,11 @@ public static class ExtensionWire
     /// <summary>
     /// The extension's tabs as the server's tabList. Where the room collects titles, each tab's address, title, whether it is the active one
     /// and its browser, as the extension gave them and nothing else; where it does not, the agent reduces each to its domain itself, whatever the extension
-    /// sent, so a room's profile holds even against an extension that sent more than it should (no address or title is ever written).
+    /// sent, so a room's profile holds even against an extension that sent more than it should (no address or title is ever written). Each
+    /// tab's browser is <paramref name="browser"/> where the agent named the connection (W50-S2-AC3, as the Mac's since W48), never the
+    /// extension's label; only where it names none is the label kept.
     /// </summary>
-    public static byte[] Tabs(Guid tenant, Guid device, Guid membership, ExtensionTabs tabs, bool fullTitle)
+    public static byte[] Tabs(Guid tenant, Guid device, Guid membership, ExtensionTabs tabs, bool fullTitle, string? browser = null)
     {
         ArgumentNullException.ThrowIfNull(tabs);
         return Build("tabList", tenant, device, membership, writer =>
@@ -72,9 +74,13 @@ public static class ExtensionWire
                     writer.WriteBoolean("isActive", active.GetBoolean());
                 }
 
-                if (tab.TryGetProperty("browser", out JsonElement browser) && browser.ValueKind == JsonValueKind.String)
+                if (browser is not null)
                 {
-                    writer.WriteString("browser", browser.GetString());
+                    writer.WriteString("browser", browser);
+                }
+                else if (tab.TryGetProperty("browser", out JsonElement said) && said.ValueKind == JsonValueKind.String)
+                {
+                    writer.WriteString("browser", said.GetString());
                 }
 
                 writer.WriteEndObject();

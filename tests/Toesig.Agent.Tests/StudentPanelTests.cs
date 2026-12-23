@@ -29,6 +29,7 @@ internal static class StudentPanelTests
     public static void Run(Harness h)
     {
         Words(h);
+        BrowserLines(h);
         Admitted(h);
         Honesty(h);
         Icon(h);
@@ -92,6 +93,65 @@ internal static class StudentPanelTests
         h.Expect(System.Text.RegularExpressions.Regex.Count(program, @"session\.CameraMayBeOn") == 2, "and the agent gives the icon the exam's camera in a room and out of one (its wiring, checked as text; the camera test over the wire shows the session's answer)");
     }
 
+    // @ac(W50-S4-AC1) @ac(W50-S3-AC3) The family's two lines about browsers, the Mac's own (StudentPanelCopy.browsersWithoutToesig and
+    // privateWindowsNotAllowed, W48-S8-AC2 and W48-S11-AC2), word for word: a supported browser open a minute with no Toesig in it, and a
+    // browser whose private windows Toesig may not run in. During a room, connected, each also says the teacher can see it (the owner's
+    // D191); never while the computer cannot reach the school, nor after a release whose stop failed, when the teacher is shown nothing.
+    // Statements, with no word of an alert, and with no serial comma.
+    private static void BrowserLines(Harness h)
+    {
+        h.Section("the family's lines about browsers without Toesig and private windows, the Mac's words with the teacher's clause in a room (W50-S4-AC1, W50-S3-AC3, D191)");
+
+        (string[] Browsers, bool InRoom, string Expected)[] without =
+        [
+            (["Firefox"], false, "Toesig is not in Firefox, so your school's website rules do not apply in it. Your school adds Toesig to a browser in person: ask them to add it to Firefox."),
+            (["Firefox", "Opera"], false, "Toesig is not in Firefox or Opera, so your school's website rules do not apply in them. Your school adds Toesig to a browser in person: ask them to add it to Firefox and Opera."),
+            (["Firefox", "Opera", "Arc"], false, "Toesig is not in Firefox, Opera or Arc, so your school's website rules do not apply in them. Your school adds Toesig to a browser in person: ask them to add it to Firefox, Opera and Arc."),
+            (["Firefox"], true, "Toesig is not in Firefox, so your school's website rules do not apply in it, and your teacher can see that. Your school adds Toesig to a browser in person: ask them to add it to Firefox."),
+            (["Firefox", "Opera"], true, "Toesig is not in Firefox or Opera, so your school's website rules do not apply in them, and your teacher can see that. Your school adds Toesig to a browser in person: ask them to add it to Firefox and Opera."),
+            (["Firefox", "Opera", "Arc"], true, "Toesig is not in Firefox, Opera or Arc, so your school's website rules do not apply in them, and your teacher can see that. Your school adds Toesig to a browser in person: ask them to add it to Firefox, Opera and Arc."),
+        ];
+        foreach ((string[] browsers, bool inRoom, string expected) in without)
+        {
+            h.Equal(StudentPanelCopy.BrowsersWithoutToesig(browsers, inRoom), expected, $"{browsers.Length} without Toesig, {(inRoom ? "in a room" : "outside a room")}, as the Mac says it");
+        }
+
+        (string[] Browsers, bool InRoom, string Expected)[] privately =
+        [
+            (["Firefox"], false, "Toesig is not allowed in Firefox's private windows, so your school's website rules do not apply in them. Your school sets this in person: ask them to allow Toesig in Firefox's private windows."),
+            (["Chrome", "Firefox"], false, "Toesig is not allowed in Chrome's or Firefox's private windows, so your school's website rules do not apply in them. Your school sets this in person: ask them to allow Toesig in Chrome's and Firefox's private windows."),
+            (["Chrome", "Edge", "Firefox"], false, "Toesig is not allowed in Chrome's, Edge's or Firefox's private windows, so your school's website rules do not apply in them. Your school sets this in person: ask them to allow Toesig in Chrome's, Edge's and Firefox's private windows."),
+            (["Firefox"], true, "Toesig is not allowed in Firefox's private windows, so your school's website rules do not apply in them, and your teacher can see that. Your school sets this in person: ask them to allow Toesig in Firefox's private windows."),
+            (["Chrome", "Firefox"], true, "Toesig is not allowed in Chrome's or Firefox's private windows, so your school's website rules do not apply in them, and your teacher can see that. Your school sets this in person: ask them to allow Toesig in Chrome's and Firefox's private windows."),
+            (["Chrome", "Edge", "Firefox"], true, "Toesig is not allowed in Chrome's, Edge's or Firefox's private windows, so your school's website rules do not apply in them, and your teacher can see that. Your school sets this in person: ask them to allow Toesig in Chrome's, Edge's and Firefox's private windows."),
+        ];
+        foreach ((string[] browsers, bool inRoom, string expected) in privately)
+        {
+            h.Equal(StudentPanelCopy.PrivateWindowsNotAllowed(browsers, inRoom), expected, $"{browsers.Length} with private windows not allowed, {(inRoom ? "in a room" : "outside a room")}, as the Mac says it");
+        }
+
+        string[] every = [.. without.Select(w => w.Expected), .. privately.Select(p => p.Expected)];
+        h.Expect(!every.Any(line => Regex.IsMatch(line, "alert|notif|warn|told|tell|flag|report|sen[dt]|messag", RegexOptions.IgnoreCase)) && every.All(line => line.Contains("in person", StringComparison.Ordinal)), "no line has a word of an alert or a report, and each says the school does it in person");
+        h.Expect(every.All(line => !line.Contains(", or ", StringComparison.Ordinal) && !line.Replace(", and your teacher can see that", "", StringComparison.Ordinal).Contains(", and ", StringComparison.Ordinal)), "and none has a serial comma: the one comma before \"and\" joins the teacher's clause, not a list");
+
+        // In the menu: after the branding notice and before the menu's own footer, each a statement, with the clause only where the
+        // teacher is shown it (connected, in a room the server admitted).
+        var room = new Admission(Guid.NewGuid(), CaptureScope.FullDesktop, "Grade 9 Mathematics", null);
+        PanelContent roomContent = StudentPanel.Build(_school, new PanelSituation(true, room, WithoutToesig: ["Firefox"], PrivateWindowsOff: ["Chrome"]));
+        h.Expect(roomContent.BrowserLine == without[3].Expected && roomContent.PrivateWindowsLine == StudentPanelCopy.PrivateWindowsNotAllowed(["Chrome"], inRoom: true), "in a room, connected: both lines, each with the teacher's clause");
+        IReadOnlyList<string> lines = roomContent.Lines;
+        int browserAt = lines.ToList().IndexOf(roomContent.BrowserLine!);
+        h.Expect(browserAt > 0 && lines[browserAt + 1] == roomContent.PrivateWindowsLine && lines[^1] == StudentPanelCopy.Attribution && lines[browserAt + 2] == StudentPanelCopy.Attribution, "in the menu, the browsers' line, then the private windows' line, then the menu's footer");
+        PanelContent reconnecting = StudentPanel.Build(_school, new PanelSituation(false, room, WithoutToesig: ["Firefox"]));
+        h.Expect(reconnecting.BrowserLine == without[0].Expected, "in a room while the computer cannot reach the school: the line without the teacher's clause, since nothing it reports reaches the teacher");
+        PanelContent stopFailed = StudentPanel.Build(_school, new PanelSituation(true, null, Capturing: true, WithoutToesig: ["Firefox"]));
+        h.Expect(stopFailed.BrowserLine == without[0].Expected, "after a release whose stop failed, with no room: without it too");
+        PanelContent idle = StudentPanel.Build(_school, new PanelSituation(true, WithoutToesig: ["Firefox", "Opera"], PrivateWindowsOff: []));
+        h.Expect(idle.BrowserLine == without[1].Expected && idle.PrivateWindowsLine is null, "outside a room: the line as it is outside one, and no private windows' line for an empty list");
+        PanelContent none = StudentPanel.Build(_school, new PanelSituation(true, room));
+        h.Expect(none.BrowserLine is null && none.PrivateWindowsLine is null && !none.Lines.Any(line => line.StartsWith("Toesig is not", StringComparison.Ordinal)), "and with no browser to name, neither line is in the menu");
+    }
+
     private static void Admitted(Harness h)
     {
         h.Section("the room the icon names is the one the indicator names, set and cleared with it (W35-S6-AC4)");
@@ -132,6 +192,10 @@ internal static class StudentPanelTests
         words.AddRange([StudentPanelCopy.AssessmentBody("Your teacher"), StudentPanelCopy.StudyBody("Your teacher"), StudentPanelCopy.Tooltip("x", 1), StudentPanelCopy.Tooltip("x", 3), StudentPanelCopy.UnreadLine(1)!, StudentPanelCopy.UnreadLine(3)!, StudentPanelCopy.AlsoWatching("x")]);
         words.AddRange([StudentPanelCopy.StatusLabel(PanelState.InRoom, study: true), StudentPanelCopy.StatusLabel(PanelState.InRoom, connected: false)]);
         words.AddRange([StudentPanelCopy.ExamBody("Your teacher"), StudentPanelCopy.StudyExamBody("Your teacher"), StudentPanelCopy.StatusLabel(PanelState.InRoom, camera: true), StudentPanelCopy.StatusLabel(PanelState.InRoom, study: true, camera: true)]);
+        foreach (bool inRoom in new[] { false, true })
+        {
+            words.AddRange([StudentPanelCopy.BrowsersWithoutToesig(["Firefox", "Opera"], inRoom), StudentPanelCopy.PrivateWindowsNotAllowed(["Chrome", "Firefox"], inRoom)]);
+        }
         var room = new Admission(Guid.NewGuid(), CaptureScope.StudyWindows, "Grade 9", "Ms Dube");
         foreach (PanelSituation situation in new[] { new PanelSituation(false), new PanelSituation(true), new PanelSituation(true, room, "no_study_window"), new PanelSituation(false, room), new PanelSituation(true, room, Teacher: "Ms Dube", Away: true), new PanelSituation(true, room, CameraOn: true), new PanelSituation(true, room with { Scope = CaptureScope.FullDesktop }, CameraOn: true) })
         {

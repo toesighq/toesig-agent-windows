@@ -4,30 +4,39 @@ using System.Runtime.Versioning;
 namespace Toesig.Agent.Core.Extension;
 
 /// <summary>
-/// Which browser started a client of the extension's channel, as Windows says, never as the extension says (the extension's hello names
-/// every Chromium browser "chrome", Brave's and Opera's included). A browser starts its native-messaging host through the command
-/// interpreter, so the bridge's parent is cmd.exe and the browser is the one above it: the first ancestor that is not cmd.exe, at
-/// most four steps up, each parent required to have started before its child so that a process id Windows has given to
-/// another process since is never taken for the browser. Null when Windows will not say, or when no browser started it.
+/// Which browser started a client of the extension's channel, as Windows says, never as the extension says (W50-S2-AC1; the extension's
+/// hello names every Chromium browser "chrome", Brave's and Opera's included). Chromium's browsers start a native-messaging host through
+/// the command interpreter by default (Chromium's launch_context_win.cc: cmd.exe /d /s /c), Edge and Chrome directly where a policy or a
+/// rollout says so, and Firefox directly (its subprocess module's CreateProcessW): so the bridge's parent is cmd.exe or the browser, and the
+/// browser is the first ancestor that is not cmd.exe, at most four steps up, each parent required to have started before its child so that
+/// a process id Windows has given to another process since is never taken for the browser. That program is named by its full path
+/// (<see cref="BrowserIdentity"/>): three outcomes, as on a Mac. A browser Toesig can cover: that browser, by its program. Anything else
+/// still running, another edition of a browser, Tor Browser, a console or a script included: nobody's. And where no parent is left, also
+/// nobody's: no browser on Windows starts the bridge so that it has none, and the Windows bridge sends no first frame, so where the Mac falls
+/// back to the frames and the extension's word for Safari's handler (which launchd starts), the Windows agent has nothing to fall back to
+/// and believes neither.
 /// </summary>
 public static partial class BrowserLauncher
 {
-    /// <summary>The browsers the extension's channel can meet, by their program's file name, and the name each is shown by.</summary>
-    public static readonly IReadOnlyList<(string Program, string Shown)> Known =
-    [
-        ("chrome.exe", "Google Chrome"), ("msedge.exe", "Microsoft Edge"), ("brave.exe", "Brave"),
-        ("opera.exe", "Opera"), ("vivaldi.exe", "Vivaldi"), ("firefox.exe", "Firefox"),
-    ];
-
     private static readonly string[] _between = ["cmd.exe"];
 
-    /// <summary>The program file name (lower case) of the browser that started process <paramref name="pid"/>, or null.</summary>
+    /// <summary>The browser that started process <paramref name="pid"/>, a browser Toesig can cover, or null for anything else.</summary>
     [SupportedOSPlatform("windows")]
-    public static string? Of(int pid) => Of(pid, [.. Known.Select(browser => browser.Program)]);
+    public static BrowserOrigin? Of(int pid) => OriginOf(StarterOf(pid));
 
-    /// <summary>As <see cref="Of(int)"/>, with the programs counted as browsers given: for the tests, which start no browser.</summary>
+    /// <summary>
+    /// The connection's origin, from the full path of the program that started its bridge: a browser Toesig can cover, or null for anything
+    /// else (another edition, Tor Browser, a program that is not a browser, or none at all).
+    /// </summary>
+    public static BrowserOrigin? OriginOf(string? starter, Func<string, string?>? productName = null) =>
+        starter is not null && BrowserIdentity.Of(starter, productName) is { CanBeCovered: true } browser ? new BrowserOrigin(browser.Browser.Token, browser.Identity, browser.Name) : null;
+
+    /// <summary>
+    /// The full path of the program that started process <paramref name="pid"/>, looking past the command interpreter, or null when Windows
+    /// will not say or its starter has gone.
+    /// </summary>
     [SupportedOSPlatform("windows")]
-    internal static string? Of(int pid, IReadOnlyCollection<string> browsers)
+    public static string? StarterOf(int pid)
     {
         if (Program(pid) is not (_, long childStarted))
         {
@@ -37,14 +46,14 @@ public static partial class BrowserLauncher
         int child = pid;
         for (int step = 0; step < 4; step++)
         {
-            if (Parent(child) is not { } parent || Program(parent) is not ({ } program, long started) || started > childStarted)
+            if (Parent(child) is not { } parent || Program(parent) is not ({ } path, long started) || started > childStarted)
             {
                 return null;
             }
 
-            if (!_between.Contains(program))
+            if (!_between.Contains(Path.GetFileName(path).ToLowerInvariant()))
             {
-                return browsers.Contains(program) ? program : null;
+                return path;
             }
 
             (child, childStarted) = (parent, started);
@@ -75,9 +84,6 @@ public static partial class BrowserLauncher
         }
     }
 
-    /// <summary>The name a browser's program is shown by, or the program's own name when it is not one the agent knows.</summary>
-    public static string ShownFor(string program) => Known.FirstOrDefault(browser => browser.Program == program).Shown ?? program;
-
     [SupportedOSPlatform("windows")]
     internal static int? Parent(int pid)
     {
@@ -99,8 +105,9 @@ public static partial class BrowserLauncher
         }
     }
 
+    // A process's program, by its full path, and when it started; null when it has gone or Windows will not say.
     [SupportedOSPlatform("windows")]
-    private static (string Program, long Started)? Program(int pid)
+    private static (string Path, long Started)? Program(int pid)
     {
         IntPtr handle = OpenProcess(0x1000, false, (uint)pid);
         if (handle == IntPtr.Zero)
@@ -113,7 +120,7 @@ public static partial class BrowserLauncher
             char[] path = new char[1024];
             uint size = (uint)path.Length;
             return GetProcessTimes(handle, out long started, out _, out _, out _) && QueryFullProcessImageNameW(handle, 0, path, ref size)
-                ? (Path.GetFileName(new string(path, 0, (int)size)).ToLowerInvariant(), started)
+                ? (new string(path, 0, (int)size), started)
                 : null;
         }
         finally

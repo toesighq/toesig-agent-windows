@@ -629,11 +629,11 @@ public sealed class AgentSession : IFrameSink, IDisposable
             TaskScheduler.Default);
     }
 
-    // Layer 3 (W35-S14-AC3, AC4): each browser that is running, which on Windows means it has a window the taskbar shows (so Edge's
-    // processes that outlive its windows do not count), found by its program's file name and with no window's title read, before a
-    // membership as well as during one; with whether the extension covers it, as Windows names the browser that started the bridge; a
-    // running browser it does not cover is a finding, worded as the macOS agent words it; and the VPN extensions the covering browsers
-    // matched, as the Mac reports them, held to the room the report has left (a hundred findings in all).
+    // Layer 3 (W35-S14-AC3, AC4; W50-S2): each browser that is running, which on Windows means it has a window the taskbar shows (so Edge's
+    // processes that outlive its windows do not count), known by its program's full path and with no window's title read, before a
+    // membership as well as during one; covered only by a connection that very program started, as Windows names the browser that started
+    // the bridge (BrowserCheck); a running browser it does not cover is a finding, worded as the macOS agent words it, and so is one whose
+    // private windows Toesig may not run in; and the VPN extensions the covering browsers matched, as one finding; a hundred findings in all.
     private (IReadOnlyList<EvasionFinding> Findings, IReadOnlyList<(string Name, bool Covered)> Browsers) WithBrowsers(IReadOnlyList<EvasionFinding> scanned)
     {
         if (_extension is null || _inventory is null)
@@ -641,40 +641,29 @@ public sealed class AgentSession : IFrameSink, IDisposable
             return (scanned, []);
         }
 
-        IReadOnlyList<string> covering = _extension.Covering();
-        IReadOnlyList<string> running = _inventory.Programs();
+        RunningBrowser[] running = [.. _inventory.ProgramPaths().Select(path => BrowserIdentity.Of(path)).OfType<RunningBrowser>()];
+        (IReadOnlyList<EvasionFinding> browserFindings, IReadOnlyList<(string Name, bool Covered)> browsers) = BrowserCheck.Report(running, _extension.Attached());
         var findings = new List<EvasionFinding>(scanned);
-        var browsers = new List<(string Name, bool Covered)>();
-        foreach ((string program, string shown) in BrowserLauncher.Known)
-        {
-            if (!running.Contains(program))
-            {
-                continue;
-            }
+        findings.AddRange(browserFindings);
 
-            bool covered = covering.Contains(program);
-            browsers.Add((shown, covered));
-            if (!covered)
-            {
-                findings.Add(new EvasionFinding(3, "UNMONITORED_BROWSER", $"{shown} is running without the Toesig extension, so its tabs are not visible and sites are not restricted in it."));
-            }
+        // Layer 3's VPN extensions as one finding naming each (W50-S5-AC1): the server keeps one open finding per layer and kind for a kind
+        // an allow hangs on, so a finding for each match lost all but one's words.
+        if (LayerThree.Detail(_extension.Matches().Select(match => (match.Browser, match.Name.Length > 0 ? match.Name : match.Id))) is { } detail)
+        {
+            findings.Add(new EvasionFinding(3, "VPN_DETECTED", detail));
         }
 
-        foreach ((string browser, string id, string name) in _extension.Matches().Take(Math.Max(0, FindingsWire.MaximumFindings - findings.Count)))
-        {
-            findings.Add(new EvasionFinding(3, "VPN_DETECTED", $"{(name.Length > 0 ? name : id)} is installed and enabled in {browser}."));
-        }
-
-        return (findings, browsers);
+        return ([.. findings.Take(FindingsWire.MaximumFindings)], browsers);
     }
 
     /// <summary>
     /// What a browser's extension said, carried to the server during a membership only (W35-S14-AC3, as the macOS agent's
     /// forwardFromExtension): its activity, the address only in a room that collects titles; its tabs as the server's tabList. Each
     /// checked against the schema before it goes. Nothing is sent outside a membership, though the relay would refuse it anyway: a
-    /// family's computer never sends a child's browsing when nobody admitted it.
+    /// family's computer never sends a child's browsing when nobody admitted it. A tab's browser is <paramref name="browser"/>, the one the
+    /// agent named the connection by (W50-S2-AC3), never the extension's own label, which says "chrome" in Brave, Opera, Vivaldi and Arc.
     /// </summary>
-    public void FromExtension(ExtensionInbound inbound)
+    public void FromExtension(ExtensionInbound inbound, string? browser = null)
     {
         if (_effects.Admitted is not { } admitted || _connection.Device is not { } device || device == Guid.Empty || !_connection.Connected)
         {
@@ -684,7 +673,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
         (string schema, byte[] message)? outgoing = inbound switch
         {
             ExtensionActivity activity => (admitted.FullTitle ? "ActivityEventFull" : "ActivityEventReduced", ExtensionWire.Activity(_tenant, device, admitted.Membership, activity, admitted.FullTitle)),
-            ExtensionTabs tabs => (admitted.FullTitle ? "TabListFull" : "TabListReduced", ExtensionWire.Tabs(_tenant, device, admitted.Membership, tabs, admitted.FullTitle)),
+            ExtensionTabs tabs => (admitted.FullTitle ? "TabListFull" : "TabListReduced", ExtensionWire.Tabs(_tenant, device, admitted.Membership, tabs, admitted.FullTitle, browser)),
             _ => null,
         };
         if (outgoing is not { } send)

@@ -34,6 +34,7 @@ internal static class FindingsTests
     {
         Scanner(h);
         Report(h);
+        LayerThreeAsOne(h);
         Signature(h);
         ThisComputer(h);
 #if TOESIG_DEVELOPMENT
@@ -110,6 +111,37 @@ internal static class FindingsTests
         var finding = new EvasionFinding(1, "VPN_DETECTED", new string('d', 600));
         byte[] report = FindingsWire.Report(_tenant, Guid.NewGuid(), "request-0123456789", [.. Enumerable.Repeat(finding, 150)]);
         h.Expect(FindingsWire.Problem(report, "EvasionReport") is null, "a hundred findings at most, each one's words at most 500 characters");
+    }
+
+    // @ac(W50-S5-AC1) Layer 3's VPN extensions as ONE finding naming each, as the macOS agent sends them since the senior review of W48
+    // (F6; ADR-0017's amendment of 2026-12-23): the server keeps one open finding per layer and kind for a kind an allow hangs on, so two
+    // findings of it in one report lost one's words. Sorted so the words stay the same while the matches do; each name cut to 100
+    // characters and the whole held to the server's 500, the rest counted.
+    private static void LayerThreeAsOne(Harness h)
+    {
+        h.Section("layer 3's VPN extensions are one finding naming each, inside the server's 500 characters (W50-S5-AC1)");
+
+        h.Expect(LayerThree.Detail([]) is null, "nothing matched, no finding");
+        h.Equal(LayerThree.Detail([("Google Chrome", "Free VPN")]), "Free VPN is installed and enabled in Google Chrome.", "one match: one sentence");
+        h.Equal(LayerThree.Detail([("Google Chrome", "Zed VPN"), ("Firefox", "Proxy Fox"), ("Google Chrome", "Free VPN")]), "Proxy Fox is installed and enabled in Firefox; Free VPN is installed and enabled in Google Chrome; Zed VPN is installed and enabled in Google Chrome.", "several: one sentence each, sorted by browser then name, joined, one full stop");
+        h.Equal(LayerThree.Detail([("Google Chrome", "Free VPN"), ("Google Chrome", "Zed VPN"), ("Firefox", "Proxy Fox")]), LayerThree.Detail([("Google Chrome", "Zed VPN"), ("Firefox", "Proxy Fox"), ("Google Chrome", "Free VPN")]), "the same matches in another order give the same words, so the server's row is refreshed rather than replaced");
+
+        string longName = new('V', 150);
+        string? cut = LayerThree.Detail([("Firefox", longName)]);
+        h.Equal(cut, new string('V', LayerThree.NameLimit) + " is installed and enabled in Firefox.", "a name is cut to 100 characters, so one long name cannot crowd out the rest");
+        string emoji = string.Concat(Enumerable.Repeat("\U0001F600", 60));
+        h.Expect(LayerThree.Fitted(emoji, LayerThree.NameLimit) is { Length: 100 } kept && !char.IsHighSurrogate(kept[^1]), "and cut between characters, never inside one");
+
+        (string Browser, string Name)[] many = [.. Enumerable.Range(0, 30).Select(i => ("Google Chrome", $"VPN number {i:00}"))];
+        string? held = LayerThree.Detail(many);
+        h.Expect(held is not null && held.Length <= LayerThree.DetailLimit && held.EndsWith(" more were found.", StringComparison.Ordinal) && held.StartsWith("VPN number 00 is installed", StringComparison.Ordinal), $"thirty matches: as many as fit are named and the rest counted, inside 500 ({held?.Length} characters)");
+        int namedCount = held is null ? 0 : held.Split("; ").Count(part => part.Contains("is installed and enabled", StringComparison.Ordinal));
+        h.Expect(held is not null && held.EndsWith($"; and {30 - namedCount} more were found.", StringComparison.Ordinal), "the count is of those not named");
+        // Five sentences of 116 characters: four and "; and 1 more was found." make 493, all five 589.
+        (string Browser, string Name)[] almost = [.. Enumerable.Range(0, 5).Select(i => ("Firefox", new string((char)('a' + i), 80)))];
+        h.Expect(LayerThree.Detail(almost) is { } one && one.EndsWith("; and 1 more was found.", StringComparison.Ordinal), "one left over is said in the singular");
+        (string Browser, string Name)[] huge = [("Google Chrome " + new string('x', 400), new string('y', 100))];
+        h.Equal(LayerThree.Detail([.. huge, .. huge]), "2 matching extensions are installed and enabled.", "and where not one fits, the number alone");
     }
 
     private static void Signature(Harness h)

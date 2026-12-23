@@ -188,6 +188,8 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
 
     private WindowsWithdrawalNotice? _withdrawalNotice;
     private PolicyController? _policy;
+    private BrowserGaps? _browserGaps;
+    private System.Threading.Timer? _browserLook;
 
     // Windows' hardware H.264 encoder at the size and limits live video asks for (ADR-0089 decision 3), named in the agent's log.
     private static LiveVideoEncoders OpenEncoder(Action<string> log) => (width, height, fps, ceiling, pictures, failed) =>
@@ -220,12 +222,27 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         var chat = new ChatController(_chatPanel) { SchoolName = () => theme.Read()?.DisplayName ?? "Toesig" };
         _source = new DesktopDuplicationSource(new StudyBrowsers(log: log));
         var extensions = new ExtensionChannel();
+        var inventory = new WindowsAppInventory();
 
         // The extension's pipe, made now so the room's policy can be given through it; it starts listening once the session is ready.
         _extensionPipe = new ExtensionPipe(ExtensionPipe.NameFor(PeerIdentity.Self), log);
         ExtensionPipe pipe = _extensionPipe;
-        // The policy goes only to a connection a browser started whose extension has said hello, never to another program of the student's.
-        _policy = new PolicyController(frame => pipe.SendAsync(frame, extensions.Speaks), new WindowsAppCloser(), TimeProvider.System, log, theme.Read);
+        // The policy goes only to a connection a browser started whose extension has said hello, never to another program of the student's;
+        // each one sent starts or continues a room's run of policies, which the channel's lease counts from (W50-S2-AC1).
+        _policy = new PolicyController(
+            frame =>
+            {
+                if (ExtensionChannel.IsPolicy(frame))
+                {
+                    extensions.PolicySent();
+                }
+
+                return pipe.SendAsync(frame, extensions.Speaks);
+            },
+            new WindowsAppCloser(),
+            TimeProvider.System,
+            log,
+            theme.Read);
         PolicyController policy = _policy;
         DesktopDuplicationSource source = _source;
 
@@ -248,7 +265,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             theme,
             chat,
             new EvasionScanner(new WindowsEvasionEnvironment()),
-            new WindowsAppInventory(),
+            inventory,
             TimeProvider.System,
             extensions,
             policy,
@@ -257,6 +274,37 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         OpenExtensionChannel(extensions, _session, policy);
         StartUpdates(connection, _session);
 
+        // The family's lines about browsers (W50-S4-AC1, W50-S3-AC3): every fifteen seconds, in a room and out of one, on this computer
+        // only (D190); the log names browsers only in a room. Stopped with supervision: a consent withdrawal empties both lines at once.
+        AgentSession looking = _session;
+        _browserGaps = new BrowserGaps(
+            () => [.. inventory.ProgramPaths().Select(path => BrowserIdentity.Of(path)).OfType<RunningBrowser>()],
+            extensions.Attached,
+            TimeProvider.System,
+            log,
+            () => looking.InMembership);
+        BrowserGaps gaps = _browserGaps;
+        _browserLook = new System.Threading.Timer(
+            _ =>
+            {
+                try
+                {
+                    if (!gaps.Look())
+                    {
+                        _browserLook?.Change(Timeout.Infinite, Timeout.Infinite);
+                    }
+                }
+#pragma warning disable CA1031 // A look that met anything is said and tried again at the next; it never ends the agent.
+                catch (Exception error)
+#pragma warning restore CA1031
+                {
+                    log($"browsers: a look at the browsers could not be made ({error.GetType().Name})");
+                }
+            },
+            null,
+            BrowserGaps.Interval,
+            BrowserGaps.Interval);
+
         // A consent withdrawal (W35-S22-AC1): the agent self-disables first, as ADR-0022 says, removing this copy's startup entry so it does
         // not start again at the next sign-in; then the household is told, in a notice that stays until they close it, which says so when
         // the entry could not be removed; and the agent stops, never started again by its supervisor (the program's wait, above).
@@ -264,7 +312,12 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         WindowsWithdrawalNotice notice = _withdrawalNotice;
         // The steps always end with the agent let stop, whatever removing the entry or showing the notice throws (WithdrawalSteps).
         _session.Withdrawn += (headline, body) => WithdrawalSteps.Run(
-            () => DisableThisCopy(log),
+            () =>
+            {
+                // Supervision stops: the browser check first, so the menu names no browser to a computer that is no longer supervised.
+                gaps.Stop();
+                return DisableThisCopy(log);
+            },
             disabled => notice.ShowAsync(headline, WithdrawalCopy.ForHousehold(body, disabled)),
             shown => WithdrawalRead = shown,
             () => Withdrawn.Set(),
@@ -294,8 +347,8 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         _status = new WindowsStatusIcon(
             _ui,
             () => session.Admitted is var admitted && admitted is not null
-                ? new PanelSituation(connection.Connected, admitted, session.Capture.Gap, session.Capture.IsRunning, chat.Teacher, chat.Away, session.CameraMayBeOn)
-                : new PanelSituation(connection.Connected, null, null, session.Capture.IsRunning, CameraOn: session.CameraMayBeOn),
+                ? new PanelSituation(connection.Connected, admitted, session.Capture.Gap, session.Capture.IsRunning, chat.Teacher, chat.Away, session.CameraMayBeOn, gaps.Missing, gaps.PrivateWindowsOff)
+                : new PanelSituation(connection.Connected, null, null, session.Capture.IsRunning, CameraOn: session.CameraMayBeOn, WithoutToesig: gaps.Missing, PrivateWindowsOff: gaps.PrivateWindowsOff),
             theme.Read,
             () => chat.UnreadCount,
             () =>
@@ -388,7 +441,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
                     policy.Hello();
                 }
 
-                session.FromExtension(inbound);
+                session.FromExtension(inbound, extensions.TokenOf(connection));
             }
         };
         pipe.Disconnected += extensions.Ended;
@@ -490,6 +543,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         }
 
         _updatesStop.Dispose();
+        _browserLook?.Dispose();
         _policy?.Dispose();
         _extensionPipe?.Dispose();
         _themeStop.Cancel();

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Toesig.Agent.Core.Findings;
 using Toesig.Agent.Core.Protocol;
 
 namespace Toesig.Agent.Core.Extension;
@@ -11,8 +12,12 @@ public abstract record ExtensionInbound
     }
 }
 
-/// <summary>A browser's extension said hello: which browser it is in.</summary>
-public sealed record ExtensionHello(string Browser, string Version) : ExtensionInbound;
+/// <summary>
+/// A browser's extension said hello: which browser it thinks it is in, a label for a person reading the record and never what the agent
+/// counts (W50-S2-AC1), and, since local protocol 1.1, whether the browser lets it run in private windows: true only when the hello says
+/// JSON true, so a hello from an extension before 1.1, which does not say, reads as not allowed (W50-S3-AC1).
+/// </summary>
+public sealed record ExtensionHello(string Browser, string Version, bool PrivateWindows = false) : ExtensionInbound;
 
 /// <summary>Layer 3: the VPN extensions the browser holds that are on the server's list, matched inside the browser (ADR-0036).</summary>
 public sealed record ExtensionMatches(IReadOnlyList<(string Id, string Name)> Matches) : ExtensionInbound;
@@ -30,20 +35,39 @@ public sealed record ExtensionEgress(string Nonce, bool Ok) : ExtensionInbound;
 public sealed record ExtensionRefused(string Reason) : ExtensionInbound;
 
 /// <summary>
-/// The agent's half of the extension's channel (W35-S14-AC3, as the macOS agent's ExtensionChannel, ADR-0037). The extension is a
-/// peripheral on hardware the student owns: everything it says is an assertion, checked against the protocol's schema copy before the
-/// agent acts on any of it, refused rather than repaired, and an unknown type ignored, as the two update on their own schedules. Which
-/// browser a connection is from is Windows' answer (the program that started the bridge, <see cref="BrowserLauncher"/>), never the
-/// extension's hello, which names every Chromium browser "chrome"; and only a client that is the installed bridge counts. This tells an
-/// honest computer's browsers apart; it is not proof against a student who controls their own computer (a program renamed, or an extension
-/// of their own registered to the same bridge, could still claim coverage), as ADR-0037 says of everything on student-owned hardware. A browser counts as covered while a connection it started is open and
-/// its extension has said hello (half of the coverage answer; the other half is which browsers are running); the layer-3 matches are kept
-/// per connection, so two profiles of one browser never overwrite each other's.
+/// The browser that started a connection's bridge, as Windows says (W50-S2-AC1): a browser Toesig can cover, by its program.
 /// </summary>
-public sealed partial class ExtensionChannel
+/// <param name="Token">Which browser: chrome, edge, brave, chromium, opera, vivaldi, arc or firefox.</param>
+/// <param name="Identity">The full path of the program that started the bridge, which a running browser's must be for it to be covered.</param>
+/// <param name="Name">The name that program is said by ("Google Chrome", "Firefox Nightly").</param>
+public sealed record BrowserOrigin(string Token, string Identity, string Name);
+
+/// <summary>A connection that counts: a browser started it, its extension has said hello, and in a room it has spoken inside the lease.</summary>
+/// <param name="Origin">The browser that started it.</param>
+/// <param name="PrivateWindows">Whether its last hello said the browser lets it run in private windows.</param>
+public sealed record Attachment(BrowserOrigin Origin, bool PrivateWindows);
+
+/// <summary>
+/// The agent's half of the extension's channel (W35-S14-AC3, as the macOS agent's ExtensionChannel and ExtensionServer, ADR-0037). The
+/// extension is a peripheral on hardware the student owns: everything it says is an assertion, checked against the protocol's schema copy
+/// before the agent acts on any of it, refused rather than repaired, and an unknown type ignored, as the two update on their own schedules.
+/// Which browser a connection is from is Windows' answer, never the extension's hello, which names every Chromium browser "chrome": the
+/// program that started the bridge, by its program's path (<see cref="BrowserLauncher"/>, <see cref="BrowserIdentity"/>), and only a
+/// client that is the installed bridge counts (W50-S2-AC1). A connection anything else started, another edition of a browser or Tor Browser
+/// included, or one whose starter has gone, is nobody's: it covers nothing, is given no room's policy and what it says is not carried. A
+/// connection counts while it is open and its extension has said hello; in a room, once the room's policy has been sent for thirty seconds,
+/// only while its extension has spoken in the last thirty (the Mac's lease: the extension answers every policy, renewed every ten seconds,
+/// so one that stops answering is no longer counted). Whether private windows are allowed is each connection's last hello's (W50-S3-AC1);
+/// the layer-3 matches are kept per connection, so two profiles of one browser never overwrite each other's. This tells an honest
+/// computer's browsers apart; it is not proof against a student who controls their own computer (CLAUDE.md section 11).
+/// </summary>
+public sealed partial class ExtensionChannel(TimeProvider? time = null)
 {
     /// <summary>The most matches one connection's finding is kept with: the report has room for a hundred findings in all.</summary>
     public const int MaximumMatches = 20;
+
+    /// <summary>How long, in a room, a connection counts after its extension last spoke, as the Mac's lease.</summary>
+    public static readonly TimeSpan Lease = TimeSpan.FromSeconds(30);
 
     private static readonly Dictionary<string, string[]> _schemas = new(StringComparer.Ordinal)
     {
@@ -54,34 +78,42 @@ public sealed partial class ExtensionChannel
         ["extTabs"] = ["ExtensionTabsFull", "ExtensionTabsReduced"],
     };
 
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly Lock _gate = new();
     private readonly Dictionary<int, Peer> _peers = [];
     private int _refused;
+    private DateTimeOffset? _servingSince;
+    private DateTimeOffset? _lastServed;
 
     /// <summary>Frames refused, for the tests and the log.</summary>
     public int Refused => Volatile.Read(ref _refused);
 
-    /// <summary>A connection opened, started by browser program <paramref name="launcher"/> (null when no browser started it).</summary>
-    public void Opened(int connection, string? launcher)
+    /// <summary>A connection opened, started by <paramref name="origin"/>: null when no browser Toesig can cover started it.</summary>
+    public void Opened(int connection, BrowserOrigin? origin)
     {
         lock (_gate)
         {
-            _peers[connection] = new Peer(launcher);
+            _peers[connection] = new Peer(origin, _time.GetUtcNow());
         }
     }
 
-    /// <summary>Reads one frame from connection <paramref name="connection"/>: checked against the schema copy, then remembered where it is a hello or a finding.</summary>
+    /// <summary>
+    /// Reads one frame from connection <paramref name="connection"/>: checked against the schema copy, then remembered where it is a hello
+    /// or a finding; every frame that meets the protocol is the extension speaking, for the lease.
+    /// </summary>
     public ExtensionInbound Accept(int connection, byte[] frame)
     {
         ArgumentNullException.ThrowIfNull(frame);
         ExtensionInbound inbound = Decode(frame);
         lock (_gate)
         {
-            if (_peers.TryGetValue(connection, out Peer? peer))
+            if (_peers.TryGetValue(connection, out Peer? peer) && inbound is not ExtensionRefused)
             {
-                if (inbound is ExtensionHello)
+                peer.Heard = _time.GetUtcNow();
+                if (inbound is ExtensionHello hello)
                 {
                     peer.Greeted = true;
+                    peer.PrivateWindows = hello.PrivateWindows;
                 }
                 else if (inbound is ExtensionMatches matches && peer.Greeted)
                 {
@@ -103,7 +135,16 @@ public sealed partial class ExtensionChannel
     {
         lock (_gate)
         {
-            return _peers.TryGetValue(connection, out Peer? peer) && peer.Greeted && peer.Launcher is not null;
+            return _peers.TryGetValue(connection, out Peer? peer) && peer.Greeted && peer.Origin is not null;
+        }
+    }
+
+    /// <summary>The browser that started connection <paramref name="connection"/>, by its token, or null when it is nobody's (W50-S2-AC3).</summary>
+    public string? TokenOf(int connection)
+    {
+        lock (_gate)
+        {
+            return _peers.TryGetValue(connection, out Peer? peer) ? peer.Origin?.Token : null;
         }
     }
 
@@ -116,31 +157,74 @@ public sealed partial class ExtensionChannel
         }
     }
 
-    /// <summary>The browser programs covered now: each with an open connection it started whose extension has said hello.</summary>
-    public IReadOnlyList<string> Covering()
+    /// <summary>
+    /// The room's policy was sent to the browsers: a run of policies with no gap of more than the lease is a room, and once it has run for
+    /// the lease, a connection counts only while its extension has spoken inside it.
+    /// </summary>
+    public void PolicySent()
     {
         lock (_gate)
         {
-            return [.. _peers.Values.Where(peer => peer.Greeted && peer.Launcher is not null).Select(peer => peer.Launcher!).Distinct().Order(StringComparer.Ordinal)];
+            DateTimeOffset now = _time.GetUtcNow();
+            if (_lastServed is not { } last || now - last > Lease)
+            {
+                _servingSince = now;
+            }
+
+            _lastServed = now;
         }
     }
 
-    /// <summary>The layer-3 matches each covering connection last sent, by the browser it is in, each extension once per browser.</summary>
+    /// <summary>Whether <paramref name="frame"/>, a frame for the extension, is a room's policy (its type "policy").</summary>
+    public static bool IsPolicy(byte[] frame)
+    {
+        ArgumentNullException.ThrowIfNull(frame);
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(frame);
+            return document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty("type", out JsonElement type) && type.ValueKind == JsonValueKind.String && type.GetString() == "policy";
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The connections that count now (W50-S2-AC1, AC3): open, started by a browser, greeted, and in a room inside the lease.</summary>
+    public IReadOnlyList<Attachment> Attached()
+    {
+        lock (_gate)
+        {
+            DateTimeOffset now = _time.GetUtcNow();
+            bool leased = _lastServed is { } last && now - last <= Lease && _servingSince is { } since && now - since >= Lease;
+            return [.. _peers.Values
+                .Where(peer => peer.Greeted && peer.Origin is not null && (!leased || now - peer.Heard <= Lease))
+                .Select(peer => new Attachment(peer.Origin!, peer.PrivateWindows))];
+        }
+    }
+
+    /// <summary>The layer-3 matches each counting connection last sent, by the name of the browser it is in, each extension once per browser.</summary>
     public IReadOnlyList<(string Browser, string Id, string Name)> Matches()
     {
         lock (_gate)
         {
-            return [.. _peers.Values.Where(peer => peer.Greeted && peer.Launcher is not null)
-                .SelectMany(peer => peer.Matches.Select(match => (Browser: BrowserLauncher.ShownFor(peer.Launcher!), match.Id, match.Name)))
+            DateTimeOffset now = _time.GetUtcNow();
+            bool leased = _lastServed is { } last && now - last <= Lease && _servingSince is { } since && now - since >= Lease;
+            return [.. _peers.Values.Where(peer => peer.Greeted && peer.Origin is not null && (!leased || now - peer.Heard <= Lease))
+                .SelectMany(peer => peer.Matches.Select(match => (Browser: peer.Origin!.Name, match.Id, match.Name)))
                 .DistinctBy(match => (match.Browser, match.Id))];
         }
     }
 
-    private sealed class Peer(string? launcher)
+    private sealed class Peer(BrowserOrigin? origin, DateTimeOffset opened)
     {
-        public string? Launcher { get; } = launcher;
+        public BrowserOrigin? Origin { get; } = origin;
 
         public bool Greeted { get; set; }
+
+        public bool PrivateWindows { get; set; }
+
+        public DateTimeOffset Heard { get; set; } = opened;
 
         public IReadOnlyList<(string Id, string Name)> Matches { get; set; } = [];
     }
@@ -175,7 +259,8 @@ public sealed partial class ExtensionChannel
 
             return type switch
             {
-                "extHello" => new ExtensionHello(root.GetProperty("browser").GetString()!, root.GetProperty("extensionVersion").GetString()!),
+                // Private windows allowed only where the hello says JSON true: absent (before local protocol 1.1) or anything else is not.
+                "extHello" => new ExtensionHello(root.GetProperty("browser").GetString()!, root.GetProperty("extensionVersion").GetString()!, root.TryGetProperty("privateWindows", out JsonElement allowed) && allowed.ValueKind == JsonValueKind.True),
                 "extFinding" => new ExtensionMatches(Matched(root.GetProperty("matches"))),
                 "extActivity" => new ExtensionActivity(root.GetProperty("kind").GetString()!, root.GetProperty("domain").GetString()!, Text(root, "url"), root.GetProperty("at").GetString()!),
                 "extEgressResult" => new ExtensionEgress(root.GetProperty("nonce").GetString()!, root.GetProperty("ok").GetBoolean()),
@@ -188,18 +273,25 @@ public sealed partial class ExtensionChannel
         }
     }
 
-    // A finding's matches, each an extension id as the browsers' stores make them (thirty-two letters a to p) and a name a proctor reads,
-    // its control characters dropped and its length held; anything else left out, each id once, at most twenty kept.
+    // A finding's matches, each an extension id as the browsers make them (a Chromium store's thirty-two letters a to p; a Firefox add-on's
+    // {uuid} or name@domain, as the extension's own check matches them, W50-S5-AC1) and a name a proctor reads, its control characters
+    // dropped and its length held to layer 3's own (100, as the Mac's); anything else left out, each id once, at most twenty kept.
     private static List<(string Id, string Name)> Matched(JsonElement matches) =>
         [.. matches.EnumerateArray()
             .Select(m => (Id: Text(m, "id") ?? "", Name: new string([.. (Text(m, "name") ?? "").Where(c => !char.IsControl(c) && !char.IsSurrogate(c))]).Trim()))
-            .Where(m => StoreId().IsMatch(m.Id))
-            .Select(m => (m.Id, m.Name.Length > 80 ? m.Name[..80] : m.Name))
+            .Where(m => m.Id.Length <= 128 && (ChromiumId().IsMatch(m.Id) || FirefoxUuid().IsMatch(m.Id) || FirefoxNamed().IsMatch(m.Id)))
+            .Select(m => (m.Id, LayerThree.Fitted(m.Name, LayerThree.NameLimit)))
             .DistinctBy(m => m.Id)
             .Take(MaximumMatches)];
 
     [System.Text.RegularExpressions.GeneratedRegex("^[a-p]{32}$")]
-    private static partial System.Text.RegularExpressions.Regex StoreId();
+    private static partial System.Text.RegularExpressions.Regex ChromiumId();
+
+    [System.Text.RegularExpressions.GeneratedRegex("^\\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\}$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
+    private static partial System.Text.RegularExpressions.Regex FirefoxUuid();
+
+    [System.Text.RegularExpressions.GeneratedRegex("^[a-z0-9-._]*@[a-z0-9-._]+$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
+    private static partial System.Text.RegularExpressions.Regex FirefoxNamed();
 
     private static string? Text(JsonElement element, string name) =>
         element.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;

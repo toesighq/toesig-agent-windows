@@ -220,11 +220,13 @@ public sealed class WindowsStatusIcon : IDisposable
         IReadOnlyList<string> lines;
         string? heading;
         string? chatRow = null;
+        string? firstBrowserLine = null;
         try
         {
             PanelContent content = StudentPanel.Build(_theme(), _situation(), _unread());
             lines = content.Lines;
             heading = content.Heading;
+            firstBrowserLine = content.BrowserLine ?? content.PrivateWindowsLine;
 
             // The conversation, reachable at any time in a room, not only after a teacher writes (as W15-S11-AC3); absent outside one.
             if (_openChat is not null && content.State == PanelState.InRoom)
@@ -266,7 +268,8 @@ public sealed class WindowsStatusIcon : IDisposable
         bool first = true;
         foreach (string line in lines)
         {
-            if (line == StudentPanelCopy.Attribution)
+            // The browsers' lines under a line of their own, as the Mac sets them apart (W50-S4-AC1), and the footer under another.
+            if (line == StudentPanelCopy.Attribution || line == firstBrowserLine)
             {
                 menu.Items.Add(new ToolStripSeparator());
             }

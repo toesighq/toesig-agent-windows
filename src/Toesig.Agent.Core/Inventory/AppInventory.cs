@@ -25,6 +25,12 @@ public interface IAppInventory
     /// scan's browser list needs, before a membership as well as during one. None where an inventory cannot say.
     /// </summary>
     IReadOnlyList<string> Programs() => [];
+
+    /// <summary>
+    /// The full paths of the programs of those same applications, read without any window's title: what the browser check knows a browser
+    /// by (W50-S2-AC2), since a file name alone never tells an edition from its browser. None where an inventory cannot say.
+    /// </summary>
+    IReadOnlyList<string> ProgramPaths() => [];
 }
 
 /// <summary>

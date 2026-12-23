@@ -34,7 +34,9 @@ public enum PanelState
 /// The exam's camera is on, or the exam's notice says it is: the menu never says less than the notice does (the independent review before
 /// the first release to a family, W35-S18-AC6, R7-1).
 /// </param>
-public sealed record PanelSituation(bool Connected, Admission? Membership = null, string? CaptureGap = null, bool Capturing = false, string? Teacher = null, bool Away = false, bool CameraOn = false);
+/// <param name="WithoutToesig">The supported browsers open for a minute with no Toesig extension in them, by the names a family knows.</param>
+/// <param name="PrivateWindowsOff">The browsers with Toesig whose private windows it may not run in, by the names a family knows.</param>
+public sealed record PanelSituation(bool Connected, Admission? Membership = null, string? CaptureGap = null, bool Capturing = false, string? Teacher = null, bool Away = false, bool CameraOn = false, IReadOnlyList<string>? WithoutToesig = null, IReadOnlyList<string>? PrivateWindowsOff = null);
 
 /// <summary>The icon's menu as words, built from the situation: one layout, three states.</summary>
 public sealed record PanelContent(
@@ -52,13 +54,19 @@ public sealed record PanelContent(
     string StatusLabel,
     int UnreadMessages)
 {
+    /// <summary>The line about the browsers open without Toesig, or null (W50-S4-AC1).</summary>
+    public string? BrowserLine { get; init; }
+
+    /// <summary>The line about the browsers whose private windows Toesig may not run in, or null (W50-S3-AC3).</summary>
+    public string? PrivateWindowsLine { get; init; }
+
     /// <summary>The whole menu as lines, in reading order: what it draws and what Narrator reads, item by item.</summary>
     public IReadOnlyList<string> Lines
     {
         get
         {
             List<string> lines = [SchoolName, RoomLine, Heading, Body];
-            lines.AddRange(new[] { ConnectionLine, AwayLine, GapLine, AlsoWatching, StudentPanelCopy.UnreadLine(UnreadMessages), ChatNotice, Notice }.OfType<string>());
+            lines.AddRange(new[] { ConnectionLine, AwayLine, GapLine, AlsoWatching, StudentPanelCopy.UnreadLine(UnreadMessages), ChatNotice, Notice, BrowserLine, PrivateWindowsLine }.OfType<string>());
             lines.Add(StudentPanelCopy.Attribution);
             return lines;
         }
@@ -109,7 +117,17 @@ public static class StudentPanel
         string? connection = state == PanelState.InRoom && !situation.Connected ? StudentPanelCopy.Reconnecting : null;
         string? away = state == PanelState.InRoom && situation.Away ? StudentPanelCopy.AwayLine(teacher) : null;
         string? chat = state == PanelState.InRoom ? null : StudentPanelCopy.NoChat;
-        return new PanelContent(state, Capped(school), notice, Capped(roomLine), heading, body, gap, connection, away is null ? null : Capped(away), watching is null ? null : Capped(watching), chat, StudentPanelCopy.StatusLabel(state, study, situation.Connected, camera), Math.Max(0, unreadMessages));
+
+        // The browsers' lines, in a room and out of one (W50-S4-AC1, W50-S3-AC3); the teacher's clause only where the teacher is shown it:
+        // connected and in a room the server admitted, never on a lost connection or after a stop that failed with no room (D191).
+        bool teacherSees = situation.Connected && membership is not null;
+        string? browsers = situation.WithoutToesig is { Count: > 0 } missing ? StudentPanelCopy.BrowsersWithoutToesig(missing, teacherSees) : null;
+        string? privately = situation.PrivateWindowsOff is { Count: > 0 } off ? StudentPanelCopy.PrivateWindowsNotAllowed(off, teacherSees) : null;
+        return new PanelContent(state, Capped(school), notice, Capped(roomLine), heading, body, gap, connection, away is null ? null : Capped(away), watching is null ? null : Capped(watching), chat, StudentPanelCopy.StatusLabel(state, study, situation.Connected, camera), Math.Max(0, unreadMessages))
+        {
+            BrowserLine = browsers,
+            PrivateWindowsLine = privately,
+        };
     }
 
     // A name from the server at most 120 characters, as the indicator draws it, so no menu item runs off the screen.
@@ -233,6 +251,38 @@ public static class StudentPanelCopy
     /// a break as a privacy pause would walk away from a screen they believe is no longer watched.
     /// </summary>
     public static string AwayLine(string teacher) => $"You told {teacher} you are stepping away. Your screen is still being watched while you are gone.";
+
+    /// <summary>
+    /// A supported browser open for a minute with no Toesig extension in it (W50-S4-AC1): the Mac's own words (browsersWithoutToesig,
+    /// W48-S8-AC2), a statement and never a button, with the one step that adds it. During a room it also says the teacher can see it
+    /// (the owner's D191), which is true: the proctor's card lists that browser as running without the extension.
+    /// </summary>
+    public static string BrowsersWithoutToesig(IReadOnlyList<string> browsers, bool inRoom)
+    {
+        ArgumentNullException.ThrowIfNull(browsers);
+        string them = browsers.Count == 1 ? "it" : "them";
+        return $"Toesig is not in {Listed(browsers, "or")}, so your school's website rules do not apply in {them}{TeacherCanSee(inRoom)}. "
+            + $"Your school adds Toesig to a browser in person: ask them to add it to {Listed(browsers, "and")}.";
+    }
+
+    /// <summary>
+    /// A browser with Toesig in it whose private windows Toesig may not run in (W50-S3-AC3): the Mac's own words
+    /// (privateWindowsNotAllowed, W48-S11-AC2), with the teacher's clause during a room (D191).
+    /// </summary>
+    public static string PrivateWindowsNotAllowed(IReadOnlyList<string> browsers, bool inRoom)
+    {
+        ArgumentNullException.ThrowIfNull(browsers);
+        string[] whose = [.. browsers.Select(browser => $"{browser}'s")];
+        return $"Toesig is not allowed in {Listed(whose, "or")} private windows, so your school's website rules do not apply in them{TeacherCanSee(inRoom)}. "
+            + $"Your school sets this in person: ask them to allow Toesig in {Listed(whose, "and")} private windows.";
+    }
+
+    // Only while the teacher is shown it: connected, in a room the server admitted (D191).
+    private static string TeacherCanSee(bool inRoom) => inRoom ? ", and your teacher can see that" : "";
+
+    // "A", "A or B", "A, B or C": no serial comma (CLAUDE.md section 5.1).
+    private static string Listed(IReadOnlyList<string> names, string conjunction) =>
+        names.Count <= 1 ? string.Concat(names) : $"{string.Join(", ", names.Take(names.Count - 1))} {conjunction} {names[^1]}";
 
     /// <summary>Everyone else who can see it, named by the server rather than counted.</summary>
     public static string AlsoWatching(string watchers) => $"Also watching: {watchers}";

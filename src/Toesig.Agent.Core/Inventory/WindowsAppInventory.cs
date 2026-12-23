@@ -171,7 +171,9 @@ public sealed partial class WindowsAppInventory : IAppInventory
         return found;
     }
 
-    public IReadOnlyList<string> Programs()
+    public IReadOnlyList<string> Programs() => [.. ProgramPaths().Select(path => Path.GetFileName(path).ToLowerInvariant()).Distinct(StringComparer.Ordinal)];
+
+    public IReadOnlyList<string> ProgramPaths()
     {
         int self = Environment.ProcessId;
         using Process current = Process.GetCurrentProcess();
@@ -189,10 +191,10 @@ public sealed partial class WindowsAppInventory : IAppInventory
                 return true;
             },
             IntPtr.Zero);
-        return [.. owners.Select(pid => ProgramOf(pid, session)).OfType<string>().Distinct(StringComparer.Ordinal)];
+        return [.. owners.Select(pid => ProgramOf(pid, session)).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase)];
     }
 
-    // A process's program file name, lower case, in the student's session only; null when it has gone or is another session's.
+    // A process's program, by its full path, in the student's session only; null when it has gone or is another session's.
     private static string? ProgramOf(int pid, int session)
     {
         if (!ProcessIdToSessionId((uint)pid, out uint processSession) || processSession != (uint)session)
@@ -210,7 +212,7 @@ public sealed partial class WindowsAppInventory : IAppInventory
         {
             char[] path = new char[1024];
             uint size = (uint)path.Length;
-            return QueryFullProcessImageNameW(handle, 0, path, ref size) ? Path.GetFileName(new string(path, 0, (int)size)).ToLowerInvariant() : null;
+            return QueryFullProcessImageNameW(handle, 0, path, ref size) ? new string(path, 0, (int)size) : null;
         }
         finally
         {
