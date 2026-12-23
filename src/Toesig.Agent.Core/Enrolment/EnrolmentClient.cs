@@ -60,17 +60,28 @@ public enum EnrolmentOutcome
 
     /// <summary>The server was reached and did not answer within the enrolment's wait (W35-S22-AC10).</summary>
     TimedOut,
+
+    /// <summary>
+    /// The server enrolled the computer and named no school it belongs to that the agent takes, and setup was given none (W50-S8, D149):
+    /// nothing was kept, since the agent would have no school to run for. The code is used.
+    /// </summary>
+    NoSchool,
 }
 
-/// <summary>An enrolment's outcome, the reason when the server told it apart, and whether the server enrolled the computer again.</summary>
-public sealed record EnrolmentResult(EnrolmentOutcome Outcome, string? Reason = null, bool ReEnrolled = false);
+/// <summary>
+/// An enrolment's outcome, the reason when the server told it apart, whether the server enrolled the computer again, and the school this
+/// computer joined, once enrolled (W50-S8).
+/// </summary>
+public sealed record EnrolmentResult(EnrolmentOutcome Outcome, string? Reason = null, bool ReEnrolled = false, Guid? School = null);
 
 /// <summary>
 /// Redeems an enrolment code with the school's server (W35-S3-AC2, ADR-0079 decision 6). The code comes from setup's window, never a
 /// command line or a file; it is held only for the request and never logged. It is normalised as the server does and refused before
 /// anything is sent unless it is eight characters of the server's alphabet. The request carries the serial (ADR-0078 decision 6),
 /// the platform, the computer's name and the agent's version, and never a credential. A 201 must carry a UUID and the canonical
-/// base64url of 32 bytes, which are kept together before anything relies on them; a redirect is never followed.
+/// base64url of 32 bytes, which are kept together before anything relies on them; a redirect is never followed. The code decides the
+/// school (W50-S8, D149): the one the 201 names wins over any setup was given, and the agent's configuration naming it is kept
+/// (<see cref="KeepJoined"/>) before the credential is; with no school from either, nothing is kept.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore store, HttpMessageInvoker http, string agentVersion, Action<string>? log = null, HandshakeVerdicts? verdicts = null)
@@ -89,6 +100,12 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
 
     // The most of an answer that is read.
     private const int LargestAnswer = 64 * 1024;
+
+    /// <summary>
+    /// Keeps the agent's configuration, naming the school this computer joins, before the credential is kept (W50-S8): setup's writes the
+    /// agent's launch configuration with it, so the agent never has a credential without its school. One that throws keeps nothing.
+    /// </summary>
+    public Action<LaunchConfiguration>? KeepJoined { get; init; }
 
     /// <summary>How long an enrolment may take in all: thirty seconds, shorter in the tests.</summary>
     public TimeSpan Wait { get; init; } = TimeSpan.FromSeconds(30);
@@ -128,11 +145,21 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
     }
 
     /// <summary>A 201's answer: the device id, the credential and whether the computer was enrolled again; false when malformed.</summary>
-    public static bool TryReadAnswer(ReadOnlyMemory<byte> json, out Guid deviceId, out byte[]? secret, out bool reEnrolled)
+    public static bool TryReadAnswer(ReadOnlyMemory<byte> json, out Guid deviceId, out byte[]? secret, out bool reEnrolled) =>
+        TryReadAnswer(json, out deviceId, out secret, out reEnrolled, out _, out _);
+
+    /// <summary>
+    /// As the answer above, with the school it names (W50-S8, D149): a UUID written with hyphens, or null when it names none (a server before
+    /// W43, or null) or one the agent does not take (another form, the nil UUID, not a string), which <paramref name="schoolUnread"/> tells
+    /// apart for the log. A school that cannot be read never refuses the answer: setup decides what having none means.
+    /// </summary>
+    public static bool TryReadAnswer(ReadOnlyMemory<byte> json, out Guid deviceId, out byte[]? secret, out bool reEnrolled, out Guid? school, out bool schoolUnread)
     {
         deviceId = Guid.Empty;
         secret = null;
         reEnrolled = false;
+        school = null;
+        schoolUnread = false;
         try
         {
             // Parse, not ParseValue: anything after the one object refuses the answer.
@@ -150,12 +177,45 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
 
             deviceId = id;
             reEnrolled = again.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty("tenantId", out JsonElement tenant) && tenant.ValueKind != JsonValueKind.Null)
+            {
+                bool taken = tenant.ValueKind == JsonValueKind.String && Guid.TryParseExact(tenant.GetString(), "D", out Guid named) && named != Guid.Empty;
+                school = taken ? Guid.ParseExact(tenant.GetString()!, "D") : null;
+                schoolUnread = !taken;
+            }
+
             return true;
         }
         catch (JsonException)
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// The school this computer joins (W50-S8, D149, as the Mac's SetupAssembly.school): the code's, as the server named it, whatever setup
+    /// was given, a difference said in the log and never resolved in silence; the one setup was given only when the server named none it
+    /// takes (a server before W43), which the log says too; and none with neither.
+    /// </summary>
+    public static Guid? School(Guid? answered, Guid? given, Action<string>? log)
+    {
+        if (answered is { } code)
+        {
+            if (given is { } named && named != code)
+            {
+                log?.Invoke($"setup: this setup named school {named:D} and the code belongs to school {code:D}: it joins the code's school");
+            }
+
+            return code;
+        }
+
+        if (given is { } installer)
+        {
+            log?.Invoke($"the school's server did not say which school the code is for, so this computer joins the school setup was given ({installer:D})");
+            return installer;
+        }
+
+        return null;
     }
 
     /// <summary>Redeems the code the parent typed. Never throws for anything the network or the server does; the caller's own cancellation ends it as cancellation does.</summary>
@@ -166,7 +226,7 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
             return new EnrolmentResult(EnrolmentOutcome.CodeNotValid);
         }
 
-        if (DeviceIdentity.Serial(where.Tenant) is not { } serial)
+        if (DeviceIdentity.Serial(where) is not { } serial)
         {
             log?.Invoke("the computer's serial could not be read, so the code was not sent");
             return new EnrolmentResult(EnrolmentOutcome.NoIdentity);
@@ -245,7 +305,7 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
     {
         if (status == 201)
         {
-            if (answer is null || !TryReadAnswer(answer, out Guid deviceId, out byte[]? secret, out bool reEnrolled))
+            if (answer is null || !TryReadAnswer(answer, out Guid deviceId, out byte[]? secret, out bool reEnrolled, out Guid? answered, out bool unread))
             {
                 log?.Invoke("the school's server answered the enrolment in a form the agent does not take, so nothing was kept");
                 return new EnrolmentResult(EnrolmentOutcome.Malformed);
@@ -253,13 +313,7 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
 
             try
             {
-                store.Save(where, deviceId, secret);
-                return new EnrolmentResult(EnrolmentOutcome.Enrolled, ReEnrolled: reEnrolled);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException)
-            {
-                log?.Invoke($"the school's server enrolled this computer, but its credential could not be kept ({error.GetType().Name}), so the school must enrol it again");
-                return new EnrolmentResult(EnrolmentOutcome.NotKept);
+                return Joined(deviceId, secret, reEnrolled, answered, unread);
             }
             finally
             {
@@ -285,6 +339,44 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
 
         log?.Invoke($"the school's server gave the enrolment an unexpected answer ({status}): the agent's own mistake, or something between it and the server");
         return new EnrolmentResult(EnrolmentOutcome.ProtocolError);
+    }
+
+    // The school decided before anything is kept (W50-S8): none, and nothing is; otherwise the agent's configuration naming it, then the
+    // credential, so the agent never has a credential without its school, and a configuration that cannot be written keeps no credential.
+    private EnrolmentResult Joined(Guid deviceId, byte[]? secret, bool reEnrolled, Guid? answered, bool unread)
+    {
+        if (unread)
+        {
+            log?.Invoke("the school's server named the code's school in a form the agent does not take");
+        }
+
+        if (School(answered, where.NamedTenant, log) is not { } school)
+        {
+            log?.Invoke("the school's server did not say which school this computer belongs to, and setup was given none, so nothing was kept: the code is used, and the school must give a new one");
+            return new EnrolmentResult(EnrolmentOutcome.NoSchool);
+        }
+
+        LaunchConfiguration joined = where.WithTenant(school);
+        try
+        {
+            KeepJoined?.Invoke(joined);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            log?.Invoke($"the school's server enrolled this computer, but the agent's configuration could not be written ({error.GetType().Name}), so nothing was kept and the school must enrol it again");
+            return new EnrolmentResult(EnrolmentOutcome.NotKept);
+        }
+
+        try
+        {
+            store.Save(joined, deviceId, secret);
+            return new EnrolmentResult(EnrolmentOutcome.Enrolled, ReEnrolled: reEnrolled, School: school);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            log?.Invoke($"the school's server enrolled this computer, but its credential could not be kept ({error.GetType().Name}), so the school must enrol it again");
+            return new EnrolmentResult(EnrolmentOutcome.NotKept);
+        }
     }
 
     private byte[] Body(string code, string serial)

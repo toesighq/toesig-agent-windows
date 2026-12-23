@@ -36,6 +36,16 @@ internal static class DevelopmentEnrolmentTests
             (code, said) = Start(agent, ["dev-enrol", "--server", "http" + "://" + TestAuthority.Host + ":1", "--relay", "wss" + "://" + TestAuthority.Host + "/ws"], folder, paths: true);
             h.Expect(code == 2 && said.Contains("no configuration it can use", StringComparison.Ordinal) && !File.Exists(configuration), $"with them, a configuration it cannot use is refused and nothing is written (code {code})");
             h.Expect(!File.Exists(Path.Combine(folder, "credential")), "and no credential is made either");
+
+            // @ac(W50-S8-AC1) @ac(W50-S8-AC2) As setup's: the school optional, the agent's configuration written only naming one. No code is
+            // given (standard input is closed), so each run stops at the code, before anything is sent.
+            h.Section("a development build's dev-enrol takes the school as optional, and writes the agent's configuration only naming one (W50-S8-AC1, AC2)");
+            string[] schoolless = ["dev-enrol", "--server", "https" + "://" + TestAuthority.Host, "--relay", "wss" + "://" + TestAuthority.Host + "/ws", "--pin", Convert.ToBase64String(new byte[32])];
+            (code, said) = Start(agent, schoolless, folder, paths: true);
+            h.Expect(code == 5 && said.Contains("not enrolled: setup stopped at Code", StringComparison.Ordinal), $"with no school named it is taken, and goes on to the code (code {code})");
+            h.Expect(!File.Exists(configuration) && !File.Exists(Path.Combine(folder, "credential")), "writing no configuration for the agent, since no school is known until a code is redeemed, and no credential");
+            (code, said) = Start(agent, usable, folder, paths: true);
+            h.Expect(code == 5 && Toesig.Agent.Core.Configuration.LaunchConfigurationFile.Read(configuration).Configuration?.NamedTenant == Guid.Parse(usable[6]), $"with a school named, as the live suite names it, the agent's configuration names it from the start, as before (code {code})");
         }
         finally
         {

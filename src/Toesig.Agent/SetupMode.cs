@@ -12,9 +12,11 @@ using Toesig.Agent.Surfaces;
 
 /// <summary>
 /// The agent's setup mode (W35-S8, ADR-0012, ADR-0072, ADR-0076): <c>Toesig.Agent.exe setup</c>, opened by the installer with the school's
-/// server, relay, tenant and pins (never the enrolment code, which the parent types in the window), or by the parent again with nothing,
-/// when the configuration already written is used. One setup at a time in a session, by its own lock. It writes the configuration first,
-/// then opens setup's window, which asks the school where setup is; it starts no relay connection and captures nothing.
+/// server, relay and pins, and the school if the installer names it (never the enrolment code, which the parent types in the window), or by
+/// the parent again with nothing, when the configuration already kept is used. The enrolment code decides the school (W50-S8, D149): the
+/// agent's configuration names the one the server says the code belongs to, written before the agent first runs. One setup at a time in a
+/// session, by its own lock. It keeps the installer's configuration first, then opens setup's window, which asks the school where setup is;
+/// it starts no relay connection and captures nothing.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static class SetupMode
@@ -65,10 +67,10 @@ internal static class SetupMode
         // on what they read would come after it (the independent review, W35-S18-AC6, R1-1). Each client bounds its own time.
         using var http = new HttpMessageInvoker(AgentConnections.Handler(where, log.Write, verdicts));
 
-        // One cache for the school's branding: setup's steps write it once the code is redeemed (and on a resume), and the window and the
-        // indicator's preview read it, as the running agent's indicator will (ADR-0086 decision 6).
-        var branding = new ThemeCache(ThemeCache.DefaultFolder, where.Tenant);
-        var steps = new WindowsSetupSteps(where, new CredentialStore(CredentialStore.DefaultPath, log.Write), http, version, AppContext.BaseDirectory, branding, log.Write, verdicts);
+        // The school's branding: setup's steps write it once the code is redeemed (and on a resume), for the school the code decided, and the
+        // window and the indicator's preview read it, as the running agent's indicator will (ADR-0086 decision 6, W50-S8).
+        var branding = new SetupBranding(ThemeCache.DefaultFolder);
+        var steps = new WindowsSetupSteps(where, new CredentialStore(CredentialStore.DefaultPath, log.Write), http, version, AppContext.BaseDirectory, LaunchConfigurationFile.DefaultPath, branding, log.Write, verdicts);
         var flow = new SetupFlow(steps);
         using var ui = new InterfaceThread();
         using var indicator = new WindowsIndicator(ui);

@@ -161,6 +161,13 @@ public static class SetupCopy
     /// <summary>After an enrolment that was not answered in time: the server may have taken the code before its answer was lost.</summary>
     public const string CodeMayBeUsed = "If the code is refused when you try again, it may have been used before the answer was lost: please ask the school for a new one.";
 
+    /// <summary>
+    /// The school's server took the code and named no school it belongs to, and setup was given none (W50-S8, D149): nothing was kept. It
+    /// opens with the Mac's words for a setup that could not finish once its code was accepted (launchAgentFailed), and then, since the code
+    /// is used and only the school can put this right, sends the parent to the school with the message, never to try the code again.
+    /// </summary>
+    public const string NoSchool = "Your code was accepted, but Toesig could not finish installing itself on this computer, so it is not running yet. The school's server did not say which school the code is for. This is not something you can fix. Please tell the school and show them this message. The code has been used, so the school will need to give you a new one.";
+
     /// <summary>The sentence for a call to the server that did not go as it should.</summary>
     public static string ForAnswer(DeviceAnswer answer) => answer switch
     {
@@ -206,6 +213,7 @@ public static class SetupCopy
             EnrolmentOutcome.Unreachable => ForAnswer(DeviceAnswer.Unreachable),
             EnrolmentOutcome.NoIdentity => "Toesig could not read this computer's identity, so the code was not sent. Please ask the school.",
             EnrolmentOutcome.NotKept => "The school enrolled this computer, but Toesig could not keep its enrolment. Please ask the school for a new code.",
+            EnrolmentOutcome.NoSchool => NoSchool,
             _ => ForAnswer(DeviceAnswer.Failed),
         };
     }

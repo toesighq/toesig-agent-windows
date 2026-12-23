@@ -14,48 +14,66 @@ namespace Toesig.Agent.Core.Setup;
 /// What setup does on a real Windows computer (W35-S8): the credential read from its store, the code redeemed and the school asked through
 /// the pinned connection, the extension's bridge registered for this user's browsers (Chrome, Edge and Brave, from the folder the agent was
 /// installed to), the school's branding kept where the window and the indicator read it and the startup entry naming the supervisor installed
-/// beside the agent, in this user's own hive. Nothing elevated, nothing system-wide, nothing captured.
+/// beside the agent, in this user's own hive. Nothing elevated, nothing system-wide, nothing captured. The enrolment code decides the school
+/// (W50-S8, D149): the agent's own configuration is written naming the school the server says the code belongs to before the credential is
+/// kept, reopened setup takes the server's word on the device's status, and the branding follows the school.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class WindowsSetupSteps : ISetupSteps
 {
     private readonly LaunchConfiguration _where;
     private readonly CredentialStore _store;
+    private readonly HttpMessageInvoker _http;
     private readonly EnrolmentClient _enrolment;
     private readonly DeviceClient _device;
-    private readonly ThemeClient _branding;
+    private readonly string _launchPath;
+    private readonly SetupBranding _branding;
     private readonly string _programFolder;
     private readonly string _nativeFolder;
     private readonly RegistryKey _user;
     private readonly Action<string> _log;
+    private readonly Lock _decided = new();
+    private Guid? _school;
 
     /// <summary>
-    /// Setup for this Windows user, the agent installed in <paramref name="programFolder"/>, the school's branding kept in
-    /// <paramref name="branding"/>, the cache the window and the indicator read.
+    /// Setup for this Windows user with what the installer gave it (<paramref name="where"/>, which may name no school), the agent installed
+    /// in <paramref name="programFolder"/> and its own configuration at <paramref name="launchPath"/>, the school's branding kept as
+    /// <paramref name="branding"/> has it, which the window and the indicator read.
     /// </summary>
-    public WindowsSetupSteps(LaunchConfiguration where, CredentialStore store, HttpMessageInvoker http, string agentVersion, string programFolder, ThemeCache branding, Action<string> log, HandshakeVerdicts? verdicts = null)
-        : this(where, store, http, agentVersion, programFolder, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Toesig", "native-messaging"), Registry.CurrentUser, branding, log, verdicts)
+    public WindowsSetupSteps(LaunchConfiguration where, CredentialStore store, HttpMessageInvoker http, string agentVersion, string programFolder, string launchPath, SetupBranding branding, Action<string> log, HandshakeVerdicts? verdicts = null)
+        : this(where, store, http, agentVersion, programFolder, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Toesig", "native-messaging"), Registry.CurrentUser, launchPath, branding, log, verdicts)
     {
     }
 
     /// <summary>As the public one, with the folders and key the tests give, never the user's real ones.</summary>
-    internal WindowsSetupSteps(LaunchConfiguration where, CredentialStore store, HttpMessageInvoker http, string agentVersion, string programFolder, string nativeFolder, RegistryKey user, ThemeCache branding, Action<string> log, HandshakeVerdicts? verdicts = null)
+    internal WindowsSetupSteps(LaunchConfiguration where, CredentialStore store, HttpMessageInvoker http, string agentVersion, string programFolder, string nativeFolder, RegistryKey user, string launchPath, SetupBranding branding, Action<string> log, HandshakeVerdicts? verdicts = null)
     {
         ArgumentNullException.ThrowIfNull(where);
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(http);
+        ArgumentNullException.ThrowIfNull(launchPath);
         ArgumentNullException.ThrowIfNull(branding);
         ArgumentNullException.ThrowIfNull(log);
         _where = where;
         _store = store;
+        _http = http;
+        _launchPath = launchPath;
         // The same verdicts the handler's check writes, so a connection setup could not make secure is said as the Mac says it (W35-S22-AC11).
-        _enrolment = new EnrolmentClient(where, store, http, agentVersion, log, verdicts);
+        // The agent's configuration naming the code's school is written before the credential is kept (W50-S8).
+        _enrolment = new EnrolmentClient(where, store, http, agentVersion, log, verdicts) { KeepJoined = joined => LaunchConfigurationFile.Write(launchPath, joined) };
         _device = new DeviceClient(where, store, http, log, verdicts);
-        _branding = new ThemeClient(where, store, branding, http, log) { RequestTimeout = BrandingWait };
+        _branding = branding;
         _programFolder = programFolder;
         _nativeFolder = nativeFolder;
         _user = user;
         _log = log;
+
+        // Reopened, the branding is the school this computer was set up for, as its code decided; before any code, the school the installer
+        // named, if any. The window shows a school's colours only after the code, so this decides nothing before it.
+        if ((LaunchConfigurationFile.Read(launchPath).Configuration?.NamedTenant ?? where.NamedTenant) is { } school)
+        {
+            branding.For(school);
+        }
     }
 
     /// <summary>How long setup waits for the school's branding before it carries on without it (the macOS agent's three seconds).</summary>
@@ -72,9 +90,51 @@ public sealed class WindowsSetupSteps : ISetupSteps
         return state == CredentialState.Kept;
     }
 
-    public Task<EnrolmentResult> RedeemAsync(string code) => _enrolment.RedeemAsync(code);
+    /// <summary>The code redeemed; once enrolled, the school it decided is the one setup is for, and its branding the one shown.</summary>
+    public async Task<EnrolmentResult> RedeemAsync(string code)
+    {
+        EnrolmentResult result = await _enrolment.RedeemAsync(code).ConfigureAwait(false);
+        if (result is { Outcome: EnrolmentOutcome.Enrolled, School: { } school })
+        {
+            Decide(school);
+        }
 
-    public Task<DeviceAnswer> StatusAsync() => _device.StatusAsync();
+        return result;
+    }
+
+    /// <summary>
+    /// Whether the server still knows this computer; when it names the credential's school (W43-S1), that is the school this computer is
+    /// set up for, as the Mac's resume takes it, and the agent's configuration is made to name it if it named another or none.
+    /// </summary>
+    public async Task<DeviceAnswer> StatusAsync()
+    {
+        (DeviceAnswer answer, Guid? school) = await _device.StatusAndSchoolAsync().ConfigureAwait(false);
+        if (answer == DeviceAnswer.Ok && school is { } named)
+        {
+            Decide(named);
+            LaunchConfiguration agent = _where.WithTenant(named);
+            LaunchConfiguration? kept = LaunchConfigurationFile.Read(_launchPath).Configuration;
+            if (kept != agent)
+            {
+                if (kept is not null && kept.Tenant != named)
+                {
+                    _log($"this computer's configuration named school {kept.Tenant:D}, and the school's server says its credential belongs to school {named:D}: it is set up for the server's");
+                }
+
+                try
+                {
+                    LaunchConfigurationFile.Write(_launchPath, agent);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    // Said; the step before the startup entry writes it again, or sets nothing to start.
+                    _log($"the agent's configuration could not be written for the school the server named ({error.GetType().Name})");
+                }
+            }
+        }
+
+        return answer;
+    }
 
     public Task<(DeviceAnswer Answer, Disclosure? Disclosure)> DisclosureAsync() => _device.DisclosureAsync();
 
@@ -87,8 +147,16 @@ public sealed class WindowsSetupSteps : ISetupSteps
     /// </summary>
     public async Task RefreshBrandingAsync()
     {
+        // No school known yet: nothing to ask for, and nothing to stamp what came back with (W50-S8, as the Mac's refreshTheme).
+        if (_branding.Cache is not { } cache)
+        {
+            _log("setup does not know this computer's school yet, so the school's branding is not asked for");
+            return;
+        }
+
+        var client = new ThemeClient(_where, _store, cache, _http, _log) { RequestTimeout = BrandingWait };
         using var bound = new CancellationTokenSource(BrandingWait);
-        if (await _branding.RefreshAsync(bound.Token).ConfigureAwait(false) == ThemeRefresh.Kept)
+        if (await client.RefreshAsync(bound.Token).ConfigureAwait(false) == ThemeRefresh.Kept)
         {
             _log("setup carries on with the school's branding it already has, or the product's colours; the running agent asks again when it starts");
         }
@@ -123,6 +191,43 @@ public sealed class WindowsSetupSteps : ISetupSteps
     }
 
     public void ForgetCredential() => _store.Delete();
+
+    /// <summary>
+    /// The agent's configuration made to name this computer's school, with the server, relay and pins setup was given (W50-S8-AC2): the school
+    /// decided in this setup (the code's, or the server's on a resume), else the one already kept, else the one the installer named, as the
+    /// Mac's installLaunchAgent takes it. With none, it refuses, writing nothing, so nothing is set to start without a school.
+    /// </summary>
+    public void KeepConfiguration()
+    {
+        LaunchConfiguration? kept = LaunchConfigurationFile.Read(_launchPath).Configuration;
+        Guid? school;
+        lock (_decided)
+        {
+            school = _school;
+        }
+
+        if ((school ?? kept?.NamedTenant ?? _where.NamedTenant) is not { } known)
+        {
+            throw new IOException("no school is known for this computer, so the agent would have nothing to run for and nothing is set to start");
+        }
+
+        LaunchConfiguration agent = _where.WithTenant(known);
+        if (kept != agent)
+        {
+            LaunchConfigurationFile.Write(_launchPath, agent);
+        }
+    }
+
+    // The school setup is for from now on, and the branding it shows.
+    private void Decide(Guid school)
+    {
+        lock (_decided)
+        {
+            _school = school;
+        }
+
+        _branding.For(school);
+    }
 
     /// <summary>The startup entry naming the supervisor installed beside the agent; refused, and said, when it is not there.</summary>
     public void WriteStartupEntry()

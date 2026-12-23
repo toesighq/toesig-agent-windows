@@ -75,7 +75,40 @@ public sealed class DeviceClient(LaunchConfiguration where, CredentialStore stor
 
     /// <summary>Whether the server still knows this computer: Ok, or why not.</summary>
     public async Task<DeviceAnswer> StatusAsync(CancellationToken cancel = default) =>
-        (await SendAsync(HttpMethod.Get, "api/device/status", null, cancel).ConfigureAwait(false)).Answer;
+        (await StatusAndSchoolAsync(cancel).ConfigureAwait(false)).Answer;
+
+    /// <summary>
+    /// Whether the server still knows this computer, with the school it says the credential belongs to (W43-S1, D149): null from a server
+    /// before W43, or with a school the agent does not take.
+    /// </summary>
+    public async Task<(DeviceAnswer Answer, Guid? School)> StatusAndSchoolAsync(CancellationToken cancel = default)
+    {
+        (DeviceAnswer answer, byte[]? body) = await SendAsync(HttpMethod.Get, "api/device/status", null, cancel).ConfigureAwait(false);
+        return (answer, answer == DeviceAnswer.Ok ? ReadSchool(body) : null);
+    }
+
+    /// <summary>The school a status answer names: a UUID written with hyphens, never the nil one; null for anything else.</summary>
+    public static Guid? ReadSchool(byte[]? json)
+    {
+        if (json is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 4 });
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("tenantId", out JsonElement tenant) && tenant.ValueKind == JsonValueKind.String
+                && Guid.TryParseExact(tenant.GetString(), "D", out Guid school) && school != Guid.Empty
+                ? school
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>The disclosure as the server holds it now, with whether it is accepted; null with the reason when it could not be read.</summary>
     public async Task<(DeviceAnswer Answer, Disclosure? Disclosure)> DisclosureAsync(CancellationToken cancel = default)

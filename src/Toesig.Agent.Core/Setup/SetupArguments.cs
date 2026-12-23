@@ -3,9 +3,11 @@ using Toesig.Agent.Core.Configuration;
 namespace Toesig.Agent.Core.Setup;
 
 /// <summary>
-/// Setup's command line (ADR-0076 items 2 and 5): <c>setup --server ... --relay ... --tenant ... --pin ...</c> from the installer, never the
-/// enrolment code, which the parent types in the window. An argument setup does not know is refused by its position, never repeated, so
-/// a code given by mistake is never written to the log.
+/// Setup's command line (ADR-0076 items 2 and 5): <c>setup --server ... --relay ... [--tenant ...] --pin ...</c> from the installer, never
+/// the enrolment code, which the parent types in the window. The school is optional, as on the Mac's setup command (W50-S8, D149): the
+/// enrolment code decides it, and the server names it when the code is redeemed; one given is held to the rules it always was, and the
+/// server, the relay and the pins are still required. An argument setup does not know is refused by its position, never repeated, so a
+/// code given by mistake is never written to the log.
 /// </summary>
 public static class SetupArguments
 {
@@ -61,6 +63,6 @@ public static class SetupArguments
             i++;
         }
 
-        return server is null && relay is null && tenant is null && pins.Count == 0 ? null : LaunchConfiguration.Create(server, relay, tenant, pins, anchor);
+        return server is null && relay is null && tenant is null && pins.Count == 0 ? null : LaunchConfiguration.CreateForSetup(server, relay, tenant, pins, anchor);
     }
 }

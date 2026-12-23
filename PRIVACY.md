@@ -37,7 +37,10 @@ Two things can reach another address:
 
 - the code from the school;
 - the computer's name, and an identifier made from Windows' own identifier for this installation of Windows and the school's
-  id: the same every time for that school, unrelated for any other school and never Windows' identifier itself;
+  id: the same every time for that school, unrelated for any other school and never Windows' identifier itself. When setup is not
+  given the school's id, which it need not be since the code decides the school, the identifier is made from Windows' own identifier
+  and the address of the school's server instead: the same every time for that server and unrelated for any other server, but the
+  same for every school that server serves;
 - the program's version, and that it runs on Windows.
 
 **When the parent accepts the school's notice:** the name the parent types, their relationship to the student and the version of

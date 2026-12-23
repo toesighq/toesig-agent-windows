@@ -35,9 +35,11 @@ What it cannot do, said plainly:
 ## How it connects
 
 The agent talks to the school's Toesig server over an encrypted WebSocket and checks the server's certificate against
-pinned keys. The server's address, the school and the pins are given to setup by whoever installs it for the school (today in
-person, on setup's command line); how a family that installs alone will receive them is decided with signed releases. They are
-never written into this source code.
+pinned keys. The server's address and the pins are given to setup by whoever installs it for the school (today in person, on
+setup's command line); how a family that installs alone will receive them is decided with signed releases. They are never written
+into this source code. The school need not be given: the enrolment code decides it, and when the code is redeemed the school's server
+says which school it belongs to, which setup writes into the agent's configuration before the agent first runs. A school given on the
+command line is used only when the server names none, and the code's school replaces one that differs.
 
 Nothing a certificate names is fetched before its pin is checked, and no connection follows a redirect. When a pin names
 the server's own key, as the school's server is set up to keep it, that is the whole check; when it names a certificate
@@ -243,7 +245,10 @@ uninstalling removes, and never writes the secret itself to any file. It is kept
 and an agent whose configuration is changed afterwards to name another sends it nowhere. To tell the school's server which
 computer it is, the agent sends the computer's name and an identifier made from Windows' own for this installation of Windows
 and the school's id: the same every time for that school, unrelated for any other school and never Windows' identifier itself.
-Enrolment sends them, and the credential goes only to the relay and the server it was kept for.
+When setup is not given the school's id (the enrolment code decides the school, and the server names it only in its answer, after
+the identifier is sent), the identifier is made from Windows' own and the school's server's address instead: the same every time for
+that server and unrelated for any other server, but the same for every school that server serves. Enrolment sends them, and the
+credential goes only to the relay and the server it was kept for.
 
 ## Code signing policy
 

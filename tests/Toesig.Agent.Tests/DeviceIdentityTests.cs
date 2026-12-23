@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
+using Toesig.Agent.Core.Configuration;
 using Toesig.Agent.Core.Enrolment;
 
 namespace Toesig.Agent.Tests;
@@ -48,11 +49,30 @@ internal static class DeviceIdentityTests
         h.Expect(serial is not null && DeviceIdentity.Serial(Guid.NewGuid()) is { } elsewhere && elsewhere != serial, "another school gets an unrelated serial for the same computer");
         h.Expect(serial is not null && machine is not null && !serial.Contains(machine.Replace("-", "", StringComparison.Ordinal), StringComparison.OrdinalIgnoreCase), "and the MachineGuid itself is in none of it");
 
+        // @ac(W50-S8-AC1) Setup given no school (D149): the school is known only from the server's answer to the code, after the serial is
+        // sent, so the serial is a pseudonym for the school's server instead, the same at every enrolment of this computer with that server.
+        // With a school given, it is the school's, as before. The builder's decision, for the owner to confirm.
+        h.Section("the serial when setup names no school: a pseudonym of the MachineGuid for the school's server (W50-S8-AC1)");
+
+        string origin = "https" + "://" + "api.example.invalid:8443";
+        string? forServer = DeviceIdentity.SerialForServer(new Uri(origin + "/"));
+        h.Expect(forServer is { Length: 64 } && forServer.All(char.IsAsciiHexDigitLower), $"64 lowercase hex characters{(forServer is null ? " (there is none)" : "")}");
+        h.Equal(forServer, machine is null ? "no MachineGuid" : ServerPseudonym(origin, fromWindows?.ToLowerInvariant() ?? machine), "the SHA-256 of its own prefix, the server's origin and the MachineGuid, each on a line of its own, as computed here");
+        h.Equal(DeviceIdentity.SerialForServer(new Uri("HTTPS" + "://" + "API.EXAMPLE.INVALID:8443")), forServer, "the same server however its address is spelt, so the same on every enrolment");
+        h.Expect(forServer is not null && DeviceIdentity.SerialForServer(new Uri("https" + "://" + "api.example.invalid:9443")) != forServer && forServer != serial, "another server's, and a school's, are unrelated");
+        h.Expect(forServer is not null && machine is not null && !forServer.Contains(machine.Replace("-", "", StringComparison.Ordinal), StringComparison.OrdinalIgnoreCase), "and the MachineGuid itself is in none of it");
+        LaunchConfiguration? given = LaunchConfiguration.Create(origin, "wss" + "://" + "api.example.invalid:8443/ws", school.ToString("D"), [Convert.ToBase64String(new byte[32])], null).Configuration;
+        LaunchConfiguration? none = LaunchConfiguration.CreateForSetup(origin, "wss" + "://" + "api.example.invalid:8443/ws", null, [Convert.ToBase64String(new byte[32])], null).Configuration;
+        h.Expect(given is not null && none is not null && DeviceIdentity.Serial(given) == serial && DeviceIdentity.Serial(none) == forServer, "setup sends the school's serial when it was given the school, as before, and the server's when it was given none");
+
         h.Equal(DeviceIdentity.Hostname, Environment.MachineName, "the hostname is the computer's name");
     }
 
     private static string Pseudonym(Guid tenant, string machine) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("toesig-windows-serial-v1" + "\n" + tenant.ToString("D") + "\n" + machine)));
+
+    private static string ServerPseudonym(string origin, string machine) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("toesig-windows-serial-server-v1" + "\n" + origin + "\n" + machine)));
 
     // reg.exe, Windows' own tool, asked for the same value in the 64-bit view: an independent reading, given ten seconds.
     private static string? ReadWithRegTool()

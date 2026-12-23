@@ -1,7 +1,6 @@
 #if TOESIG_DEVELOPMENT
 using System.Net.Http;
 using System.Runtime.Versioning;
-using Toesig.Agent.Core.Configuration;
 using Toesig.Agent.Core.Diagnostics;
 using Toesig.Agent.Core.Enrolment;
 using Toesig.Agent.Core.RunModel;
@@ -11,12 +10,14 @@ using Toesig.Agent.Core.Transport;
 
 /// <summary>
 /// Setup's steps without its window, in a development build only, for the live runs against the dev stack (W35-S2-AC5):
-/// <c>Toesig.Agent.exe dev-enrol --server ... --relay ... --tenant ... --pin ... [--trust-anchor ...]</c>, the enrolment code on standard
-/// input and never on the command line (W35-S3-AC2). It writes the configuration and the credential only to the test paths a live run
-/// names (TOESIG_TEST_CONFIGURATION and TOESIG_TEST_CREDENTIAL) and refuses to run without both, so it never writes the agent's own
-/// configuration or credential; it registers no browser and writes no startup entry, so nothing of Windows' own changes. The server's
-/// notice is accepted in a test parent's name as read to its end, so the server records consent as setup's window would have it record.
-/// It says where it stopped and never the code or the credential. A release build has no such mode.
+/// <c>Toesig.Agent.exe dev-enrol --server ... --relay ... [--tenant ...] --pin ... [--trust-anchor ...]</c>, the enrolment code on standard
+/// input and never on the command line (W35-S3-AC2). The school is optional, as setup's (W50-S8, D149): the code's is written into the
+/// configuration once the code is redeemed, a school given is written at the start as before, and a configuration naming none is never
+/// written. It writes the configuration and the credential only to the test paths a live run names (TOESIG_TEST_CONFIGURATION and
+/// TOESIG_TEST_CREDENTIAL) and refuses to run without both, so it never writes the agent's own configuration or credential; it registers no
+/// browser and writes no startup entry, so nothing of Windows' own changes. The server's notice is accepted in a test parent's name as read
+/// to its end, so the server records consent as setup's window would have it record. It says where it stopped and never the code or the
+/// credential. A release build has no such mode.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static class DevelopmentEnrolment
@@ -47,7 +48,9 @@ internal static class DevelopmentEnrolment
             return ConfigurationRefused;
         }
 
-        LaunchConfigurationFile.Write(configuration, where);
+        // As setup's start: a school given is written as before, one already kept stays, and with neither nothing is written until the code
+        // decides it (W50-S8).
+        SetupStart.FollowInstaller(configuration, where, log.Write);
         string code = Console.In.ReadLine()?.Trim() ?? "";
         // Wired as setup's program wires it, the check's verdicts given to its steps, so what a live run reads is what a parent would
         // (W35-S22-AC11).
@@ -55,7 +58,7 @@ internal static class DevelopmentEnrolment
         // A plain invoker, as setup's (the independent review, W35-S18-AC6, R1-1).
         using var http = new HttpMessageInvoker(AgentConnections.Handler(where, log.Write, verdicts));
         var steps = new NothingOfWindows(
-            new WindowsSetupSteps(where, new CredentialStore(credential, log.Write), http, version, AppContext.BaseDirectory, new ThemeCache(DevelopmentHooks.DataFolder ?? ThemeCache.DefaultFolder, where.Tenant), log.Write, verdicts),
+            new WindowsSetupSteps(where, new CredentialStore(credential, log.Write), http, version, AppContext.BaseDirectory, configuration, new SetupBranding(DevelopmentHooks.DataFolder ?? ThemeCache.DefaultFolder), log.Write, verdicts),
             log.Write);
         var flow = new SetupFlow(steps);
         string? stopped = DriveAsync(flow, code).GetAwaiter().GetResult();
@@ -136,6 +139,8 @@ internal static class DevelopmentEnrolment
             log("a development enrolment registers no browser");
             return [];
         }
+
+        public void KeepConfiguration() => steps.KeepConfiguration();
 
         public void WriteStartupEntry() => log("a development enrolment writes no startup entry");
 

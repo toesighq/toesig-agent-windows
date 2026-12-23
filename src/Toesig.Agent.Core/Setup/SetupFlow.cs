@@ -33,6 +33,12 @@ public interface ISetupSteps
     /// <summary>Registers the extension's bridge for this user's browsers, and says which browsers it covers.</summary>
     IReadOnlyList<BrowserCoverage> AddToBrowsers();
 
+    /// <summary>
+    /// Makes the configuration the agent reads at its start name the school this computer is set up for, with the server setup was given
+    /// (W50-S8-AC2, D149); throws, as the startup entry does, when it cannot, which it cannot when no school is known.
+    /// </summary>
+    void KeepConfiguration();
+
     /// <summary>Writes the startup entry (ADR-0072 item 2).</summary>
     void WriteStartupEntry();
 
@@ -309,6 +315,9 @@ public sealed class SetupFlow(ISetupSteps steps)
 
         try
         {
+            // The startup entry is what starts the agent, which reads its configuration then: kept naming its school first, or nothing is
+            // set to start (W50-S8-AC2).
+            _steps.KeepConfiguration();
             _steps.WriteStartupEntry();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)

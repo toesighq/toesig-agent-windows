@@ -6,7 +6,9 @@ namespace Toesig.Agent.Core.Configuration;
 /// <summary>
 /// The launch configuration kept per user (ADR-0076): the configuration's values and a version, and nothing else, so it holds no
 /// credential, no device id, no consent and no progress. Read back through the same validation that built it, so a file naming
-/// what this build refuses is refused too, and never trusted further than that: whoever controls the computer can edit it.
+/// what this build refuses is refused too, and never trusted further than that: whoever controls the computer can edit it. The agent's
+/// file always names its school; setup keeps what the installer gave it, which may name none (W50-S8, D149), in a record of its own
+/// beside it, in the same form, so the file the agent reads at its start is never one without a school.
 /// </summary>
 public static class LaunchConfigurationFile
 {
@@ -24,18 +26,44 @@ public static class LaunchConfigurationFile
     public static string DefaultPath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Toesig", "launch.json");
 
+    /// <summary>Where setup keeps what the installer gave it: setup.json, beside the agent's configuration at <paramref name="launchPath"/>.</summary>
+    public static string SetupPathBeside(string launchPath) =>
+        Path.Combine(Path.GetDirectoryName(Path.GetFullPath(launchPath))!, "setup.json");
+
     /// <summary>
     /// Writes the file atomically: a uniquely named temporary file beside it, flushed to disk, then moved over it, and removed if
     /// anything fails. A temporary file an earlier write left behind (the computer lost power between the two steps) is swept away
     /// first, once it is old enough that no write can still be using it.
     /// </summary>
+    /// <remarks>
+    /// The agent's file: a configuration that names no school is refused, before anything is written, since the agent reads this file at
+    /// its start and runs only for a school (W50-S8-AC2). Setup keeps one naming none with <see cref="WriteForSetup"/>.
+    /// </remarks>
     public static void Write(string path, LaunchConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        if (configuration.NamedTenant is null)
+        {
+            throw new ArgumentException("the agent's launch configuration always names its school: setup keeps one naming none in its own record", nameof(configuration));
+        }
+
+        Keep(path, configuration);
+    }
+
+    /// <summary>Writes setup's record of what the installer gave it, as <see cref="Write"/> writes the agent's, naming a school or none.</summary>
+    public static void WriteForSetup(string path, LaunchConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        Keep(path, configuration);
+    }
+
+    private static void Keep(string path, LaunchConfiguration configuration)
     {
         var record = new LaunchFile(
             CurrentVersion,
             configuration.Server.AbsoluteUri,
             configuration.Relay.AbsoluteUri,
-            configuration.Tenant.ToString("D"),
+            configuration.NamedTenant?.ToString("D"),
             [.. configuration.Pins],
             configuration.TrustAnchor);
         string directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
@@ -61,8 +89,16 @@ public static class LaunchConfigurationFile
         }
     }
 
-    /// <summary>Reads and validates the file, or says why it cannot be used. Never throws: a hostile file is a refusal, not a crash.</summary>
-    public static LaunchConfigurationResult Read(string path)
+    /// <summary>
+    /// Reads and validates the agent's file, or says why it cannot be used: one that names no school is refused. Never throws: a hostile
+    /// file is a refusal, not a crash.
+    /// </summary>
+    public static LaunchConfigurationResult Read(string path) => Read(path, LaunchConfiguration.Create);
+
+    /// <summary>Reads setup's record as <see cref="Read"/> reads the agent's file, a record naming no school included.</summary>
+    public static LaunchConfigurationResult ReadForSetup(string path) => Read(path, LaunchConfiguration.CreateForSetup);
+
+    private static LaunchConfigurationResult Read(string path, Func<string?, string?, string?, IReadOnlyList<string?>?, string?, LaunchConfigurationResult> validate)
     {
         LaunchFile? record;
         try
@@ -101,7 +137,7 @@ public static class LaunchConfigurationFile
             return new LaunchConfigurationResult(null, [$"the launch configuration is not version {CurrentVersion}"]);
         }
 
-        return LaunchConfiguration.Create(record.Server, record.Relay, record.Tenant, record.Pins, record.TrustAnchor);
+        return validate(record.Server, record.Relay, record.Tenant, record.Pins, record.TrustAnchor);
     }
 
     private static void SweepStale(string directory)
@@ -132,7 +168,7 @@ internal sealed record LaunchFile(
     [property: JsonPropertyName("version")] int Version,
     [property: JsonPropertyName("server")] string? Server,
     [property: JsonPropertyName("relay")] string? Relay,
-    [property: JsonPropertyName("tenant")] string? Tenant,
+    [property: JsonPropertyName("tenant"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Tenant,
     [property: JsonPropertyName("pins")] string?[]? Pins,
     [property: JsonPropertyName("trustAnchor"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TrustAnchor);
 

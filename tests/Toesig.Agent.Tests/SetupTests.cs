@@ -389,7 +389,7 @@ internal static class SetupTests
                 ?? throw new InvalidOperationException("the test's configuration is refused");
             using var http = new HttpClient();
             var store = new CredentialStore(Path.Combine(folder, "credential"));
-            var steps = new WindowsSetupSteps(where, store, http, "0.1.0", folder, Path.Combine(folder, "native"), root, new Toesig.Agent.Core.Theme.ThemeCache(Path.Combine(folder, "theme"), where.Tenant), _ => { });
+            var steps = new WindowsSetupSteps(where, store, http, "0.1.0", folder, Path.Combine(folder, "native"), root, Path.Combine(folder, "launch.json"), new SetupBranding(Path.Combine(folder, "theme")), _ => { });
             h.Expect(!steps.CredentialKept(), "no credential is kept before the code");
             store.Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
             h.Expect(steps.CredentialKept(), "one saved is read as kept");
@@ -1815,8 +1815,9 @@ internal static class SetupTests
         try
         {
             using RegistryKey root = Registry.CurrentUser.CreateSubKey(keyName);
-            var branding = new Toesig.Agent.Core.Theme.ThemeCache(Path.Combine(folder, "branding"), where.Tenant);
-            var steps = new WindowsSetupSteps(where, store, http, "0.1.0", folder, Path.Combine(folder, "native"), root, branding, _ => { });
+            var branding = new SetupBranding(Path.Combine(folder, "branding"));
+            // The school setup was given, as an installer names it: the branding is that school's from the start (W50-S8).
+            var steps = new WindowsSetupSteps(where, store, http, "0.1.0", folder, Path.Combine(folder, "native"), root, Path.Combine(folder, "launch.json"), branding, _ => { });
             answer = "status";
             steps.RefreshBrandingAsync().GetAwaiter().GetResult();
             h.Expect(branding.Read() is { DisplayName: "Riverside Primary", AccentColour: "#2f6f4e", ForegroundColour: "#ffffff" } && server.Requests[^1].Path == "/api/agent/theme", "the school's branding is fetched with the credential and kept in the cache the window reads after the code");
@@ -1919,6 +1920,10 @@ internal static class SetupTests
         {
             Forgotten++;
             Kept = false;
+        }
+
+        public void KeepConfiguration()
+        {
         }
 
         public void WriteStartupEntry()

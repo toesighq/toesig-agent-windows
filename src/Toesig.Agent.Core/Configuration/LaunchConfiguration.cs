@@ -3,15 +3,19 @@ namespace Toesig.Agent.Core.Configuration;
 /// <summary>
 /// What the agent connects to, given to setup and kept per user (ADR-0076): the server's HTTPS origin, the relay's WSS URL, the
 /// tenant and the SPKI pins, and in a development build only the absolute path of a trust anchor for the dev stack's throwaway CA.
-/// No default exists anywhere in this source: a school's real values never belong in a public repository.
+/// No default exists anywhere in this source: a school's real values never belong in a public repository. The configuration the agent
+/// runs with always names its school; only setup's own, made from what the installer gave it, may name none, since the enrolment code
+/// decides the school and the server names it when the code is redeemed (W50-S8, D149).
 /// </summary>
 public sealed record LaunchConfiguration
 {
-    private LaunchConfiguration(Uri server, Uri relay, Guid tenant, IReadOnlyList<string> pins, string? trustAnchor)
+    private readonly Guid? _tenant;
+
+    private LaunchConfiguration(Uri server, Uri relay, Guid? tenant, IReadOnlyList<string> pins, string? trustAnchor)
     {
         Server = server;
         Relay = relay;
-        Tenant = tenant;
+        _tenant = tenant;
         Pins = pins;
         TrustAnchor = trustAnchor;
     }
@@ -22,7 +26,14 @@ public sealed record LaunchConfiguration
     /// <summary>The relay's WebSocket URL, normalised.</summary>
     public Uri Relay { get; }
 
-    public Guid Tenant { get; }
+    /// <summary>
+    /// The school the agent runs for. Every configuration the agent reads names one; asking it of setup's own before the enrolment code
+    /// has decided the school is a mistake in the agent, said by the exception rather than answered with a school made up.
+    /// </summary>
+    public Guid Tenant => _tenant ?? throw new InvalidOperationException("this configuration names no school: it is setup's own, made before the enrolment code decided the school (D149)");
+
+    /// <summary>The school this configuration names, or none: only setup's own names none, when the installer named no school (W50-S8, D149).</summary>
+    public Guid? NamedTenant => _tenant;
 
     /// <summary>The pins, each in canonical base64, without duplicates. Empty only for a development build's plain addresses.</summary>
     public IReadOnlyList<string> Pins { get; }
@@ -32,8 +43,28 @@ public sealed record LaunchConfiguration
     /// <summary>Whether the connection is encrypted, and so pinned: always, in a release build.</summary>
     public bool UsesTls => Server.Scheme == "https" && Relay.Scheme == "wss";
 
-    /// <summary>Validates the values and builds a configuration, or says every reason it cannot. Never throws on bad input.</summary>
-    public static LaunchConfigurationResult Create(string? server, string? relay, string? tenant, IReadOnlyList<string?>? pins, string? trustAnchor)
+    /// <summary>
+    /// Validates the values and builds the agent's configuration, which names its school, or says every reason it cannot. Never throws on
+    /// bad input.
+    /// </summary>
+    public static LaunchConfigurationResult Create(string? server, string? relay, string? tenant, IReadOnlyList<string?>? pins, string? trustAnchor) =>
+        Build(server, relay, tenant, pins, trustAnchor, tenantRequired: true);
+
+    /// <summary>
+    /// As <see cref="Create"/>, for setup's own configuration (W50-S8, D149): the school may be left out, as the Mac's setup command leaves
+    /// it, since the enrolment code decides it and the server names it when the code is redeemed. One that is given is held to the same
+    /// rules, and so is everything else: the server, the relay and the pins are still required.
+    /// </summary>
+    public static LaunchConfigurationResult CreateForSetup(string? server, string? relay, string? tenant, IReadOnlyList<string?>? pins, string? trustAnchor) =>
+        Build(server, relay, tenant, pins, trustAnchor, tenantRequired: false);
+
+    /// <summary>This configuration naming <paramref name="tenant"/>, with everything else as it is: the agent's, once its school is known.</summary>
+    public LaunchConfiguration WithTenant(Guid tenant) =>
+        tenant == Guid.Empty
+            ? throw new ArgumentException("the nil UUID names no school", nameof(tenant))
+            : new LaunchConfiguration(Server, Relay, tenant, Pins, TrustAnchor);
+
+    private static LaunchConfigurationResult Build(string? server, string? relay, string? tenant, IReadOnlyList<string?>? pins, string? trustAnchor, bool tenantRequired)
     {
         var problems = new List<string>();
         Uri? serverUri = Address(server, "server", BuildKind.IsDevelopment ? ["https", "http"] : ["https"], problems);
@@ -44,9 +75,21 @@ public sealed record LaunchConfiguration
             problems.Add("the server must be an origin (scheme, host and port), with no path");
         }
 
-        if (!Guid.TryParseExact(tenant, "D", out Guid tenantId) || tenantId == Guid.Empty)
+        Guid? tenantId = null;
+        if (tenant is null)
+        {
+            if (tenantRequired)
+            {
+                problems.Add("there is no tenant: the agent runs only for a school, which setup writes once the enrolment code is redeemed");
+            }
+        }
+        else if (!Guid.TryParseExact(tenant, "D", out Guid parsed) || parsed == Guid.Empty)
         {
             problems.Add("the tenant is not a UUID, written with hyphens and not all zeros");
+        }
+        else
+        {
+            tenantId = parsed;
         }
 
         var cleanPins = new List<string>();
@@ -90,11 +133,11 @@ public sealed record LaunchConfiguration
         other is not null
         && Server == other.Server
         && Relay == other.Relay
-        && Tenant == other.Tenant
+        && _tenant == other._tenant
         && Pins.SequenceEqual(other.Pins)
         && TrustAnchor == other.TrustAnchor;
 
-    public override int GetHashCode() => HashCode.Combine(Server, Relay, Tenant, Pins.Count, TrustAnchor);
+    public override int GetHashCode() => HashCode.Combine(Server, Relay, _tenant, Pins.Count, TrustAnchor);
 
     private static Uri? Address(string? value, string name, string[] schemes, List<string> problems)
     {
