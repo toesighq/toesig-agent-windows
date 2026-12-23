@@ -18,7 +18,10 @@ public enum MessageRole
     /// <summary>A payload the agent reads from the server over HTTPS, not over the relay.</summary>
     ServerFeed,
 
-    /// <summary>It passes between the dashboard and the server, or is no longer sent at all; never the agent's.</summary>
+    /// <summary>
+    /// It passes between the dashboard and the server, is no longer sent at all, or belongs to a capability this agent does not declare
+    /// (the live exam camera, which only the macOS agent offers): never this agent's, and ignored as unknown if it ever arrived.
+    /// </summary>
     NotTheAgents,
 }
 
@@ -107,5 +110,15 @@ public static class ProtocolMessages
         ["LiveVideoState"] = MessageRole.NotTheAgents,
         ["EvasionFinding"] = MessageRole.NotTheAgents,
         ["ThumbnailFrame"] = MessageRole.NotTheAgents,
+
+        // Protocol 1.18 (ADR-0107, 2026-12-21): the live exam camera. Offered only by an agent whose hello declares the liveCamera
+        // capability, which this agent never does (it has no live camera), so the relay never sends it the directives and it never sends
+        // LiveCameraFailed; the request and the state pass between the dashboard and the server.
+        ["LiveCameraStartDirective"] = MessageRole.NotTheAgents,
+        ["LiveCameraStopDirective"] = MessageRole.NotTheAgents,
+        ["LiveCameraKeyframeDirective"] = MessageRole.NotTheAgents,
+        ["LiveCameraFailed"] = MessageRole.NotTheAgents,
+        ["LiveCameraRequest"] = MessageRole.NotTheAgents,
+        ["LiveCameraState"] = MessageRole.NotTheAgents,
     };
 }

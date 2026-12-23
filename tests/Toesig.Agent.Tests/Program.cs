@@ -18,9 +18,28 @@ h.Expect(broken.Count == 0, broken.Count == 0
     ? "every class named for tests can be run"
     : "named for tests but with no public static void Run(Harness): " + string.Join(", ", broken));
 
+// A builder's own iterations may name the suites to run in TOESIG_TEST_ONLY (class names, separated by commas). Every other suite is
+// then recorded as a skip, never left out quietly, and a skip fails the run wherever CI is set, so a filtered run cannot pass as CI's.
+string? only = Environment.GetEnvironmentVariable("TOESIG_TEST_ONLY");
+HashSet<string>? chosen = string.IsNullOrWhiteSpace(only) ? null : [.. only.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)];
+if (chosen is not null)
+{
+    h.Section("suites named in TOESIG_TEST_ONLY");
+    string[] unknown = [.. chosen.Where(name => !suites.Any(run => run.DeclaringType!.Name == name))];
+    h.Expect(unknown.Length == 0, unknown.Length == 0 ? "every suite it names exists" : "it names suites that do not exist: " + string.Join(", ", unknown));
+}
+
 foreach (MethodInfo run in suites)
 {
-    h.RunSuite(run.DeclaringType!.Name, harness => run.Invoke(null, [harness]));
+    string name = run.DeclaringType!.Name;
+    if (chosen is not null && !chosen.Contains(name))
+    {
+        h.Section(name);
+        h.Skip($"{name} was not run: TOESIG_TEST_ONLY names other suites");
+        continue;
+    }
+
+    h.RunSuite(name, harness => run.Invoke(null, [harness]));
 }
 
 int code = h.Finish();

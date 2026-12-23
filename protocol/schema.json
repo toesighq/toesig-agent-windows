@@ -2982,6 +2982,284 @@
     ],
     "additionalProperties": false
   },
+  "LiveCameraStartDirective": {
+    "title": "LiveCameraStartDirective",
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "type": {
+        "type": "string",
+        "const": "liveCameraStart"
+      },
+      "membershipId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "examSessionId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "spanId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "maxWidth": {
+        "type": "integer",
+        "minimum": 320,
+        "maximum": 1280
+      },
+      "maxFps": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 15
+      },
+      "maxBitsPerSecond": {
+        "type": "integer",
+        "minimum": 100000,
+        "maximum": 1000000
+      }
+    },
+    "required": [
+      "type",
+      "membershipId",
+      "examSessionId",
+      "spanId",
+      "maxWidth",
+      "maxFps",
+      "maxBitsPerSecond"
+    ],
+    "additionalProperties": false
+  },
+  "LiveCameraStopDirective": {
+    "title": "LiveCameraStopDirective",
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "type": {
+        "type": "string",
+        "const": "liveCameraStop"
+      },
+      "membershipId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "examSessionId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "spanId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "reason": {
+        "type": "string",
+        "enum": [
+          "CLOSED_BY_PROCTOR",
+          "SOCKET_CLOSED",
+          "AUTHORITY_ENDED",
+          "TIME_LIMIT",
+          "EXAM_ENDED",
+          "RELEASED",
+          "AGENT_DISCONNECTED",
+          "AGENT_FAILED",
+          "CAMERA_STOPPED"
+        ]
+      }
+    },
+    "required": [
+      "type",
+      "membershipId",
+      "examSessionId",
+      "spanId",
+      "reason"
+    ],
+    "additionalProperties": false
+  },
+  "LiveCameraKeyframeDirective": {
+    "title": "LiveCameraKeyframeDirective",
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "type": {
+        "type": "string",
+        "const": "liveCameraKeyframe"
+      },
+      "membershipId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "examSessionId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "spanId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      }
+    },
+    "required": [
+      "type",
+      "membershipId",
+      "examSessionId",
+      "spanId"
+    ],
+    "additionalProperties": false
+  },
+  "LiveCameraFailed": {
+    "title": "LiveCameraFailed",
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "type": {
+        "type": "string",
+        "const": "liveCameraFailed"
+      },
+      "tenantId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "deviceId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "protocolVersion": {
+        "type": "string",
+        "minLength": 1
+      },
+      "spanId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "detail": {
+        "type": "string",
+        "maxLength": 200,
+        "pattern": "^[^\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F-\\u009F\\u061C\\u200B\\u200E\\u200F\\u2028\\u2029\\u202A-\\u202E\\u2066-\\u2069]*$"
+      }
+    },
+    "required": [
+      "type",
+      "tenantId",
+      "deviceId",
+      "protocolVersion",
+      "spanId",
+      "detail"
+    ],
+    "additionalProperties": false
+  },
+  "LiveCameraRequest": {
+    "title": "LiveCameraRequest",
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "type": {
+        "type": "string",
+        "const": "liveCamera"
+      },
+      "roomId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "membershipId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "examSessionId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "on": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "type",
+      "roomId",
+      "membershipId",
+      "examSessionId",
+      "on"
+    ],
+    "additionalProperties": false
+  },
+  "LiveCameraState": {
+    "title": "LiveCameraState",
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "type": {
+        "type": "string",
+        "const": "liveCameraState"
+      },
+      "membershipId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "examSessionId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "state": {
+        "type": "string",
+        "enum": [
+          "starting",
+          "on",
+          "off",
+          "refused"
+        ]
+      },
+      "spanId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "reason": {
+        "type": "string",
+        "enum": [
+          "not_watching",
+          "not_permitted",
+          "too_often",
+          "not_active",
+          "no_exam",
+          "camera_not_granted",
+          "consent_not_current",
+          "agent_cannot",
+          "someone_else_is_watching",
+          "CLOSED_BY_PROCTOR",
+          "SOCKET_CLOSED",
+          "AUTHORITY_ENDED",
+          "TIME_LIMIT",
+          "EXAM_ENDED",
+          "RELEASED",
+          "AGENT_DISCONNECTED",
+          "AGENT_FAILED",
+          "CAMERA_STOPPED"
+        ]
+      }
+    },
+    "required": [
+      "type",
+      "membershipId",
+      "examSessionId",
+      "state"
+    ],
+    "additionalProperties": false
+  },
   "ExtensionHello": {
     "title": "ExtensionHello",
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -3001,13 +3279,17 @@
           "chrome",
           "edge",
           "chromium",
-          "safari"
+          "safari",
+          "firefox"
         ]
       },
       "extensionVersion": {
         "type": "string",
         "minLength": 1,
         "maxLength": 40
+      },
+      "privateWindows": {
+        "type": "boolean"
       }
     },
     "required": [
@@ -3553,7 +3835,8 @@
                 "chrome",
                 "edge",
                 "chromium",
-                "safari"
+                "safari",
+                "firefox"
               ]
             }
           },
@@ -3608,7 +3891,8 @@
                 "chrome",
                 "edge",
                 "chromium",
-                "safari"
+                "safari",
+                "firefox"
               ]
             }
           },
@@ -3670,14 +3954,15 @@
     ]
   },
   "$frame": {
-    "protocolVersion": "1.17",
+    "protocolVersion": "1.18",
     "headerBytes": 76,
     "maxPayloadBytes": 262144,
     "streamKinds": {
       "screen": 0,
       "camera": 1,
       "audio": 2,
-      "video": 3
+      "video": 3,
+      "cameraVideo": 4
     },
     "maxVideoPayloadBytes": 1048576,
     "video": {

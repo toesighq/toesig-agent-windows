@@ -33,6 +33,7 @@ internal static class ExtensionMessagesTests
     public static void Run(Harness h)
     {
         Decoding(h);
+        LocalOneOne(h);
         Coverage(h);
         Launcher(h);
         Wire(h);
@@ -84,6 +85,29 @@ internal static class ExtensionMessagesTests
         h.Expect(channel.Accept(1, Frame($$"""{"localVersion":"1","type":"extTabs","tabs":[{"url":"{{"chrome" + ":" + "//settings"}}","title":"Settings","isActive":false,"browser":"chrome"}]}""")) is ExtensionRefused, "tabs that hold a page not of the web are refused");
         h.Expect(channel.Refused == 8, "each refusal counted, and the connection goes on");
         h.Expect(channel.Accept(1, Frame("""{"localVersion":"1","type":"extFinding","matches":[{"id":"bihmplhobchoageeokmgbdihknkjbknd","name":"Touch VPN"}]}""")) is ExtensionMatches { Matches.Count: 1 }, "and a finding with matches alone is read after it");
+    }
+
+    // @ac(W50-S0-AC1) The hello the extension has sent since W48 (local protocol 1.1, W48-S11-AC1), as its own builder writes it
+    // (helloFor in the extension's browser.ts): a field the agent had never seen, privateWindows, in every hello, and "firefox" from the
+    // Firefox build. Sent before anything relies on it: Chrome's, Edge's and Brave's hellos must still be read, or no browser on a Windows
+    // computer would be covered once a family's extension is the W48 one.
+    private static void LocalOneOne(Harness h)
+    {
+        h.Section("the extension's hello since W48, local protocol 1.1: privateWindows in every hello, and \"firefox\" from Firefox (W50-S0-AC1)");
+
+        var channel = new ExtensionChannel();
+        foreach (string browser in new[] { "chrome", "edge" })
+        {
+            foreach (bool allowed in new[] { false, true })
+            {
+                string hello = $$"""{"type":"extHello","localVersion":"1.1","browser":"{{browser}}","extensionVersion":"0.1.0","privateWindows":{{(allowed ? "true" : "false")}}}""";
+                h.Expect(channel.Accept(1, Frame(hello)) is ExtensionHello { Browser: var said } && said == browser, $"{browser}'s 1.1 hello with privateWindows {allowed.ToString().ToLowerInvariant()} is read as a hello, so the browser is still covered");
+            }
+        }
+
+        h.Expect(channel.Refused == 0, "and none of them was refused");
+        string firefox = """{"type":"extHello","localVersion":"1.1","browser":"firefox","extensionVersion":"0.1.0","privateWindows":false}""";
+        h.Expect(channel.Accept(2, Frame(firefox)) is ExtensionHello { Browser: "firefox" }, "Firefox's hello is read as a hello naming firefox, a browser the protocol lists since local protocol 1.1");
     }
 
     private static string Finding(params string[] ids) =>
