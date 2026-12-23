@@ -50,6 +50,45 @@ public static class LaunchConfigurationFile
         Keep(path, configuration);
     }
 
+    /// <summary>
+    /// Writes the agent's file as <see cref="Write"/> does, and returns what undoes it: the file that was there before written back in the
+    /// same way, or the new one taken away where there was none. For an enrolment whose credential then cannot be kept, so a computer set up
+    /// for one school is never left with its old credential and a configuration naming another (the security review of W50, S3).
+    /// </summary>
+    public static Action WriteUndoably(string path, LaunchConfiguration configuration)
+    {
+        byte[]? before = File.Exists(path) ? File.ReadAllBytes(path) : null;
+        Write(path, configuration);
+        return () =>
+        {
+            if (before is null)
+            {
+                File.Delete(path);
+                return;
+            }
+
+            string directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
+            string temporary = Path.Combine(directory, $"{TemporaryPrefix}{Guid.NewGuid():N}.tmp");
+            try
+            {
+                using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    stream.Write(before);
+                    stream.Flush(flushToDisk: true);
+                }
+
+                File.Move(temporary, path, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(temporary))
+                {
+                    File.Delete(temporary);
+                }
+            }
+        };
+    }
+
     /// <summary>Writes setup's record of what the installer gave it, as <see cref="Write"/> writes the agent's, naming a school or none.</summary>
     public static void WriteForSetup(string path, LaunchConfiguration configuration)
     {

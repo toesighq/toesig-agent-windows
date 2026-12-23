@@ -108,7 +108,8 @@ public sealed class PolicyController : IDisposable
 
     /// <param name="toExtensions">Sends a frame to every extension that may hear it.</param>
     /// <param name="closer">Closes blocked applications; none when not given.</param>
-    /// <param name="tell">Shows the student a notice, its title and its text, and says whether it was shown; none when not given.</param>
+    /// <param name="tell">Shows the student a notice, its title and its text, and says whether it was shown. With none, no notice is ever
+    /// shown, and each is said in the log as not shown, so a composition that drops it is seen (the senior review of W50, R1).</param>
     public PolicyController(Func<byte[], Task<bool>> toExtensions, IAppCloser? closer, TimeProvider time, Action<string> log, Func<ThemeTokens?>? theme = null, Func<string, string, bool>? tell = null)
     {
         ArgumentNullException.ThrowIfNull(toExtensions);
@@ -627,7 +628,7 @@ public sealed class PolicyController : IDisposable
         }
 
         (string title, string text) = PolicyCopy.Closed(name, policy.RoomName);
-        if (_tell is null || _tell(title, text))
+        if (_tell?.Invoke(title, text) == true)
         {
             return;
         }
@@ -658,7 +659,7 @@ public sealed class PolicyController : IDisposable
         }
 
         (string title, string text) = PolicyCopy.NotAllowed(name, policy.RoomName);
-        if (_tell is null || _tell(title, text))
+        if (_tell?.Invoke(title, text) == true)
         {
             return;
         }

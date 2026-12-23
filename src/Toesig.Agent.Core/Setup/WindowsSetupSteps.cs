@@ -64,7 +64,7 @@ public sealed class WindowsSetupSteps : ISetupSteps
         _launchPath = launchPath;
         // The same verdicts the handler's check writes, so a connection setup could not make secure is said as the Mac says it (W35-S22-AC11).
         // The agent's configuration naming the code's school is written before the credential is kept (W50-S8).
-        _enrolment = new EnrolmentClient(where, store, http, agentVersion, log, verdicts) { KeepJoined = joined => LaunchConfigurationFile.Write(launchPath, joined) };
+        _enrolment = new EnrolmentClient(where, store, http, agentVersion, log, verdicts) { KeepJoined = joined => LaunchConfigurationFile.WriteUndoably(launchPath, joined) };
         _device = new DeviceClient(where, store, http, log, verdicts);
         _branding = branding;
         _programFolder = programFolder;

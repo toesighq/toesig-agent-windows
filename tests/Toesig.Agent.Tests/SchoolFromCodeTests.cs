@@ -258,7 +258,7 @@ internal static class SchoolFromCodeTests
         string? school = null;
         using var stub = new TestHttpsServer(authority.Server, _ => new ServedAnswer(201, $"{{\"deviceId\":\"{device}\",{school}\"credential\":\"{credential}\",\"reEnrolled\":false}}"));
 
-        Redeemed Redeem(string? given, string? answered, string name, bool blockConfiguration = false)
+        Redeemed Redeem(string? given, string? answered, string name, bool blockConfiguration = false, bool blockCredential = false, LaunchConfiguration? before = null)
         {
             school = answered is null ? "" : $"\"tenantId\":{answered},";
             string place = Path.Combine(folder, "redeem-" + name);
@@ -270,13 +270,25 @@ internal static class SchoolFromCodeTests
                 Directory.CreateDirectory(launch);
             }
 
+            if (before is not null)
+            {
+                // A computer already set up, for another school, before this code (the security review of W50, S3).
+                LaunchConfigurationFile.Write(launch, before);
+            }
+
+            if (blockCredential)
+            {
+                // A folder where the credential should be, so keeping it fails after the configuration was written.
+                Directory.CreateDirectory(Path.Combine(place, "credential"));
+            }
+
             var store = new CredentialStore(Path.Combine(place, "credential"));
             LaunchConfiguration where = LaunchConfiguration.CreateForSetup(server, relay, given, [pin], anchor).Configuration ?? throw new InvalidOperationException("the test's configuration is refused");
             var said = new List<string>();
             var kept = new List<LaunchConfiguration>();
             bool keptFirst = true;
             var verdicts = new HandshakeVerdicts();
-            int before = stub.Requests.Count;
+            int requestsBefore = stub.Requests.Count;
             using var http = new HttpClient(AgentConnections.Handler(where, said.Add, stub.Connect, verdicts));
             var client = new EnrolmentClient(where, store, http, "0.1.0", said.Add, verdicts)
             {
@@ -284,12 +296,12 @@ internal static class SchoolFromCodeTests
                 {
                     keptFirst &= store.Load(joined, out _, out _) == CredentialState.None;
                     kept.Add(joined);
-                    LaunchConfigurationFile.Write(launch, joined);
+                    return LaunchConfigurationFile.WriteUndoably(launch, joined);
                 },
             };
             EnrolmentResult result = client.RedeemAsync("ABCD-EFGH").GetAwaiter().GetResult();
             string? serial = null;
-            if (stub.Requests.Count > before)
+            if (stub.Requests.Count > requestsBefore)
             {
                 using JsonDocument body = JsonDocument.Parse(stub.Requests[^1].Body);
                 serial = body.RootElement.TryGetProperty("serial", out JsonElement sent) ? sent.GetString() : null;
@@ -323,6 +335,16 @@ internal static class SchoolFromCodeTests
             h.Expect(neither.Result is { Outcome: EnrolmentOutcome.NoSchool, School: null }, $"a server that {what}, with setup given none: refused ({neither.Result.Outcome})");
             h.Expect(neither.Kept.Count == 0 && !File.Exists(neither.Launch) && neither.Store.Load(neither.Where, out _, out _) == CredentialState.None, "and nothing is half-written: no configuration for the agent, no credential");
         }
+
+        // @ac(W50-S8-AC1) The credential cannot be kept after the configuration was written: the configuration from before is put back, or the
+        // new one taken away where there was none, so the agent never starts with an old credential and the school just named (the security
+        // review of W50, S3).
+        LaunchConfiguration earlier = LaunchConfiguration.CreateForSetup(server, relay, _installers.ToString("D"), [pin], anchor).Configuration ?? throw new InvalidOperationException("the test's configuration is refused");
+        Redeemed unkept = Redeem(null, $"\"{_codes:D}\"", "credential-blocked", blockCredential: true, before: earlier);
+        h.Expect(unkept.Result is { Outcome: EnrolmentOutcome.NotKept } && unkept.Kept.Count == 1, $"the credential that cannot be kept is said as not kept ({unkept.Result.Outcome})");
+        h.Expect(LaunchConfigurationFile.Read(unkept.Launch).Configuration == earlier, "and the agent's configuration from before, naming its own school, is put back");
+        Redeemed fresh = Redeem(null, $"\"{_codes:D}\"", "credential-blocked-fresh", blockCredential: true);
+        h.Expect(fresh.Result is { Outcome: EnrolmentOutcome.NotKept } && !File.Exists(fresh.Launch), "and where there was none, the one written for this enrolment is taken away");
 
         Redeemed refused = Redeem(null, null, "neither-said");
         h.Expect(refused.Said.Any(line => line.Contains("the school's server did not say which school this computer belongs to", StringComparison.Ordinal)), "the log gives the reason in the Mac's words");
@@ -389,6 +411,17 @@ internal static class SchoolFromCodeTests
             h.Expect(reopenedBranding.Cache?.Tenant == _moved && said.Any(line => line.Contains(_codes.ToString("D"), StringComparison.Ordinal) && line.Contains(_moved.ToString("D"), StringComparison.Ordinal)), "and so does the branding, the log saying what changed");
             reopened.KeepConfiguration();
             h.Expect(LaunchConfigurationFile.Read(launch).Configuration == where.WithTenant(_moved), "kept so before the startup entry");
+
+            // @ac(W50-S8-AC1) Through setup's own wiring, not the test's: a credential that cannot be kept after the agent's configuration
+            // was written puts the configuration from before back, naming its own school (the security review of W50, S3).
+            string blockedPlace = Path.Combine(place, "blocked");
+            Directory.CreateDirectory(Path.Combine(blockedPlace, "credential"));
+            string blockedLaunch = Path.Combine(blockedPlace, "launch.json");
+            LaunchConfiguration earlier = where.WithTenant(_installers);
+            LaunchConfigurationFile.Write(blockedLaunch, earlier);
+            var blockedSteps = new WindowsSetupSteps(where, new CredentialStore(Path.Combine(blockedPlace, "credential")), http, "0.1.0", place, Path.Combine(place, "native"), root, blockedLaunch, new SetupBranding(Path.Combine(blockedPlace, "branding")), said.Add);
+            EnrolmentResult unkept = blockedSteps.RedeemAsync("ABCD-EFGH").GetAwaiter().GetResult();
+            h.Expect(unkept.Outcome == EnrolmentOutcome.NotKept && LaunchConfigurationFile.Read(blockedLaunch).Configuration == earlier, $"through setup's own steps, a credential that cannot be kept puts the agent's configuration from before back ({unkept.Outcome})");
 
             string empty = Path.Combine(place, "empty", "launch.json");
             var unknown = new WindowsSetupSteps(where, new CredentialStore(Path.Combine(place, "empty", "credential")), http, "0.1.0", place, Path.Combine(place, "native"), root, empty, new SetupBranding(Path.Combine(place, "branding")), said.Add);

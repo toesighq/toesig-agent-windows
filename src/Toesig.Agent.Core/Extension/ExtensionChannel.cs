@@ -59,7 +59,8 @@ public sealed record Attachment(BrowserOrigin Origin, bool PrivateWindows);
 /// only while its extension has spoken in the last thirty (the Mac's lease: the extension answers every policy, renewed every ten seconds,
 /// so one that stops answering is no longer counted). Whether private windows are allowed is each connection's last hello's (W50-S3-AC1);
 /// the layer-3 matches are kept per connection, so two profiles of one browser never overwrite each other's. This tells an honest
-/// computer's browsers apart; it is not proof against a student who controls their own computer (CLAUDE.md section 11).
+/// computer's browsers apart; it is not proof against a student who controls their own computer (CLAUDE.md section 11), who can start the
+/// bridge from a program of their own shown as a browser's child (BrowserLauncher; the security review of W50, S1).
 /// </summary>
 public sealed partial class ExtensionChannel(TimeProvider? time = null)
 {
@@ -274,23 +275,26 @@ public sealed partial class ExtensionChannel(TimeProvider? time = null)
     }
 
     // A finding's matches, each an extension id as the browsers make them (a Chromium store's thirty-two letters a to p; a Firefox add-on's
-    // {uuid} or name@domain, as the extension's own check matches them, W50-S5-AC1) and a name a proctor reads, its control characters
-    // dropped and its length held to layer 3's own (100, as the Mac's); anything else left out, each id once, at most twenty kept.
+    // {uuid} or name@domain, as the extension's own check matches them, W50-S5-AC1), matched to the very end of the id (\z, since $ lets a
+    // final line break through), and a name a proctor reads, cleaned as every name the agent shows is (IndicatorContent.Clean: control and
+    // format characters dropped, so a character that reverses the text's direction cannot reorder the proctor's sentence; the security
+    // review of W50, S2), surrogates dropped and its length held to layer 3's own (100, as the Mac's); anything else left out, each id once,
+    // at most twenty kept.
     private static List<(string Id, string Name)> Matched(JsonElement matches) =>
         [.. matches.EnumerateArray()
-            .Select(m => (Id: Text(m, "id") ?? "", Name: new string([.. (Text(m, "name") ?? "").Where(c => !char.IsControl(c) && !char.IsSurrogate(c))]).Trim()))
+            .Select(m => (Id: Text(m, "id") ?? "", Name: new string([.. (Surfaces.IndicatorContent.Clean(Text(m, "name")) ?? "").Where(c => !char.IsSurrogate(c))]).Trim()))
             .Where(m => m.Id.Length <= 128 && (ChromiumId().IsMatch(m.Id) || FirefoxUuid().IsMatch(m.Id) || FirefoxNamed().IsMatch(m.Id)))
             .Select(m => (m.Id, LayerThree.Fitted(m.Name, LayerThree.NameLimit)))
             .DistinctBy(m => m.Id)
             .Take(MaximumMatches)];
 
-    [System.Text.RegularExpressions.GeneratedRegex("^[a-p]{32}$")]
+    [System.Text.RegularExpressions.GeneratedRegex("^[a-p]{32}\\z")]
     private static partial System.Text.RegularExpressions.Regex ChromiumId();
 
-    [System.Text.RegularExpressions.GeneratedRegex("^\\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\}$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
+    [System.Text.RegularExpressions.GeneratedRegex("^\\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\}\\z", System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
     private static partial System.Text.RegularExpressions.Regex FirefoxUuid();
 
-    [System.Text.RegularExpressions.GeneratedRegex("^[a-z0-9-._]*@[a-z0-9-._]+$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
+    [System.Text.RegularExpressions.GeneratedRegex("^[a-z0-9-._]*@[a-z0-9-._]+\\z", System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
     private static partial System.Text.RegularExpressions.Regex FirefoxNamed();
 
     private static string? Text(JsonElement element, string name) =>

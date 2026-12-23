@@ -187,6 +187,13 @@ internal static class ExtensionMessagesTests
         string named = "vpn-addon" + "@" + "example.org";
         _ = channel.Accept(7, Frame($$"""{"localVersion":"1.1","type":"extFinding","matches":[{"id":"{d10d0bf8-f5b5-c8b4-a8b2-2b9879e08c5d}","name":"Proxy Fox"},{"id":"{{named}}","name":"Fox VPN"},{"id":"no shape at all","name":"x"}]}"""));
         h.Expect(channel.Matches().Where(match => match.Browser == "Firefox").Select(match => match.Id).Order(StringComparer.Ordinal).SequenceEqual([named, "{d10d0bf8-f5b5-c8b4-a8b2-2b9879e08c5d}"]), "Firefox's add-on ids are kept, both forms, and one of no id's shape is still left out");
+
+        // The security review of W50, S2: a name's format characters (one that reverses the text's direction, a zero-width one) would reorder or
+        // hide part of the proctor's sentence, and an id ending in a line break passed a pattern ending in $.
+        _ = channel.Accept(7, Frame($$"""{"localVersion":"1.1","type":"extFinding","matches":[{"id":"{{TouchVpn}}","name":"Touch{{"\\u202e"}} VPN{{"\\u200b"}}"},{"id":"{{TouchVpn[..31]}}p\n","name":"Line VPN"},{"id":"{{named}}\n","name":"Line Fox"},{"id":"{d10d0bf8-f5b5-c8b4-a8b2-2b9879e08c5e}\n","name":"Line Uuid"}]}"""));
+        IReadOnlyList<(string Browser, string Id, string Name)> cleaned = [.. channel.Matches().Where(match => match.Browser == "Firefox")];
+        h.Expect(cleaned.Count == 1 && cleaned[0].Name == "Touch VPN" && !cleaned[0].Name.Any(c => char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format), "a match's name loses its format characters, as every name the agent shows does (the security review of W50, S2)");
+        h.Expect(!cleaned.Any(match => match.Id.Contains('\n', StringComparison.Ordinal)), "and an id ending in a line break is no id at all, in any of the three forms");
     }
 
     // @ac(W50-S3-AC1) Whether the browser lets the extension run in its private windows, from each hello since local protocol 1.1: true only for

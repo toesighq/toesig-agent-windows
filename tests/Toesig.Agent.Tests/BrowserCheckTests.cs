@@ -82,7 +82,7 @@ internal static class BrowserCheckTests
         h.Expect(BrowserCheck.Report(many, []).Rows.Count == 1, "forty copies of one browser are one row");
         RunningBrowser[] named = [_chrome, _canary, _brave, _firefox, _nightly, _opera, _operaGx, _tor, .. Enumerable.Range(0, 3).Select(i => Running($@"{Programs}\Firefox Developer Edition\firefox.exe"))];
         h.Expect(BrowserCheck.Report(named, []).Rows.Count <= BrowserCheck.MaximumRows, "and no report has more than thirty rows, the server's limit");
-        string[] every = [.. BrowserIdentity.Table.Select(b => b.Shown), "Google Chrome Beta", "Google Chrome Dev", "Google Chrome Canary", "Microsoft Edge Beta", "Microsoft Edge Dev", "Microsoft Edge Canary", "Brave Beta", "Brave Dev", "Brave Nightly", "Opera GX", "Firefox Developer Edition", "Firefox Nightly"];
+        string[] every = [.. BrowserIdentity.Table.Select(b => b.Shown), "Google Chrome Beta", "Google Chrome Dev", "Google Chrome Canary", "Microsoft Edge Beta", "Microsoft Edge Dev", "Microsoft Edge Canary", "Brave Beta", "Brave Dev", "Brave Nightly", "Opera GX", "Opera beta", "Opera developer", "Firefox Developer Edition", "Firefox Nightly"];
         h.Expect(every.All(name => name.Length <= 60 && !name.Contains('\n', StringComparison.Ordinal)), "every name a row can carry is one line inside the server's sixty characters: the agent's own words, never a program's");
     }
 
@@ -120,8 +120,14 @@ internal static class BrowserCheckTests
         clock.Advance(TimeSpan.FromSeconds(45));
         h.Expect(gaps.Look() && gaps.Missing.Count == 0, "nor at forty-five seconds");
         clock.Advance(TimeSpan.FromSeconds(15));
-        h.Expect(gaps.Look() && gaps.Missing.SequenceEqual(["Firefox", "Opera"]), "at a minute, the supported browsers without Toesig, by the names a family knows, and never Tor Browser or Chrome Canary: " + string.Join(", ", gaps.Missing));
+        h.Expect(gaps.Look() && gaps.Missing.SequenceEqual(["Opera", "Firefox"]), "at a minute, the supported browsers without Toesig, by the names a family knows, in the table's order, and never Tor Browser or Chrome Canary: " + string.Join(", ", gaps.Missing));
         h.Expect(said.LastOrDefault() == "browsers open without the Toesig extension: 2; with Toesig not allowed in their private windows: 0 (named only in a room)", "outside a room the log counts them and names none");
+
+        // @ac(W50-S4-AC1) The windows in another order, as when the student raises one: the same line, nothing said again (the senior review
+        // of W50, R3).
+        int sayings = said.Count;
+        open.Reverse();
+        h.Expect(gaps.Look() && gaps.Missing.SequenceEqual(["Opera", "Firefox"]) && said.Count == sayings, "a window raised changes neither the line nor the log: " + string.Join(", ", gaps.Missing));
 
         attached.Add(From(_firefox, privateWindows: false));
         h.Expect(gaps.Look() && gaps.Missing.SequenceEqual(["Opera"]) && gaps.PrivateWindowsOff.SequenceEqual(["Firefox"]), "Firefox gains Toesig without its private windows: it moves to the second line at once, its minute counted from before");
@@ -144,6 +150,20 @@ internal static class BrowserCheckTests
         gaps.Stop();
         h.Expect(gaps.Missing.Count == 0 && gaps.PrivateWindowsOff.Count == 0 && said.LastOrDefault() == "browsers: the agent has stopped, so the browser check has stopped", "supervision stopped: both lines are empty at once, said once");
         h.Expect(!gaps.Look() && gaps.Missing.Count == 0, "and the next look ends the timer and names nothing");
+
+        // @ac(W50-S4-AC1) In a room, where the log names them: the windows in another order, as when the student raises one, change neither the
+        // names' order nor the log (the senior review of W50, R3).
+        var roomClock = new TestClock();
+        var roomSaid = new List<string>();
+        List<RunningBrowser> windows = [_firefox, _opera];
+        var inRoomGaps = new BrowserGaps(() => [.. windows], () => [], roomClock, roomSaid.Add, () => true);
+        _ = inRoomGaps.Look();
+        roomClock.Advance(BrowserGaps.Grace);
+        _ = inRoomGaps.Look();
+        int saidBefore = roomSaid.Count;
+        windows.Reverse();
+        h.Expect(inRoomGaps.Look() && inRoomGaps.Missing.SequenceEqual(["Opera", "Firefox"]) && roomSaid.Count == saidBefore && roomSaid.LastOrDefault() == "browsers open without the Toesig extension: Opera, Firefox; with Toesig not allowed in their private windows: none", "in a room, a window raised changes neither the names' order nor the log: " + string.Join(" / ", roomSaid));
+        inRoomGaps.Stop();
     }
 
     // @ac(W50-S2-AC2) Which browser a program is: by the folder each browser's own installer puts it in (Chromium's install modes, Brave's,
@@ -176,6 +196,8 @@ internal static class BrowserCheckTests
             (Local + @"\Programs\Opera\124.0.5705.42\opera.exe", "opera", "Opera", false),
             (Programs + @"\Opera\124.0.5705.42\opera.exe", "opera", "Opera", false),
             (Local + @"\Programs\Opera GX\124.0.5705.42\opera.exe", "opera", "Opera GX", true),
+            (Local + @"\Programs\Opera beta\125.0.5729.12\opera.exe", "opera", "Opera beta", true),
+            (Local + @"\Programs\Opera developer\126.0.5743.0\opera.exe", "opera", "Opera developer", true),
             (Local + @"\Vivaldi\Application\vivaldi.exe", "vivaldi", "Vivaldi", false),
             (@"D:\Portable\Vivaldi Standalone\Application\vivaldi.exe", "vivaldi", "Vivaldi", false),
             (Programs + @"\WindowsApps\TheBrowserCompany.Arc_1.99.0.265_x64__ttt1ap7aakyb4\Arc.exe", "arc", "Arc", false),

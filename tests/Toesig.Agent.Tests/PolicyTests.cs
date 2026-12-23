@@ -41,6 +41,7 @@ internal static class PolicyTests
         Effects(h);
         WindowsClosing(h);
         WindowsAskedOnce(h);
+        Wiring(h);
 #if TOESIG_DEVELOPMENT
         string folder = Path.Combine(Path.GetTempPath(), "toesig-policy-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -605,6 +606,28 @@ internal static class PolicyTests
         policy.Received(Policy(next, " Discord", "Calculator"));
         _ = policy.Apply(next);
         h.Expect(Eventually.Reaches(() => Count(said, "1 of the room's block-list entries are not acted on"), 1), "the next admission says its own once more");
+    }
+
+    // @ac(W50-S6-AC2) The agent's composition gives its controller the notification area's notice as its last argument, so the child is
+    // told; and a controller given none says each notice in the log as not shown rather than counting it as shown, so a composition that
+    // drops it is seen (the senior review of W50, R1).
+    private static void Wiring(Harness h)
+    {
+        h.Section("the block list's notices reach the child through the agent's own notification, and none wired is said (W50-S6-AC2, the senior review's R1)");
+
+        string program = string.Join('\n', File.ReadAllLines(Path.Combine(Repository.Root(), "src", "Toesig.Agent", "Program.cs")).Select(line => line.Contains("//", StringComparison.Ordinal) ? line[..line.IndexOf("//", StringComparison.Ordinal)] : line));
+        int start = program.IndexOf("_policy = new PolicyController(", StringComparison.Ordinal);
+        int end = program.IndexOf("PolicyController policy = _policy;", StringComparison.Ordinal);
+        string made = start >= 0 && end > start ? program[start..end] : "";
+        h.Expect(System.Text.RegularExpressions.Regex.IsMatch(made, @"\(title, text\) => _status\?\.Announce\(title, text\) == true\);\s*$"), "the agent's controller is given the notification area's notice, as its last argument");
+
+        var closer = new MadeUpScreen();
+        closer.Apps.Add(new ClosableApp(10, 1, "Steam"));
+        var said = new List<string>();
+        using var policy = new PolicyController(new Recorded().Send, closer, new TestClock(), line => Add(said, line));
+        policy.Received(Policy(null, "Steam"));
+        _ = policy.Apply(_membership);
+        h.Expect(Eventually.Reaches(() => Count(said, "the student could not be told that Steam was closed"), 1), "a controller given no notice says the child was not told, rather than counting the notice as shown");
     }
 
     private static void Effects(Harness h)

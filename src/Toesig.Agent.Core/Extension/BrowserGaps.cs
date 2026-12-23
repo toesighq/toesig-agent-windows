@@ -63,7 +63,10 @@ public sealed class BrowserGaps(Func<IReadOnlyList<RunningBrowser>> running, Fun
 
         DateTimeOffset now = time.GetUtcNow();
         IReadOnlyList<Attachment> connections = attached();
-        RunningBrowser[] open = [.. running().Where(browser => browser.CanBeCovered).DistinctBy(browser => browser.Identity, StringComparer.OrdinalIgnoreCase)];
+        // In the table's order, then by name, never the order the windows are in, which changes as the student raises one: the lines
+        // would reorder, the log say them again and the menu be drawn again for nothing (the senior review of W50, R3). The Mac's follow
+        // the order its programs were started in, which is as steady.
+        RunningBrowser[] open = [.. running().Where(browser => browser.CanBeCovered).DistinctBy(browser => browser.Identity, StringComparer.OrdinalIgnoreCase).OrderBy(BrowserCheck.Order).ThenBy(browser => browser.Name, StringComparer.Ordinal)];
         var missing = new List<string>();
         var privately = new List<string>();
         lock (_gate)

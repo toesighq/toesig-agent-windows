@@ -74,7 +74,8 @@ public static class BrowserCheck
         return attached.Where(attachment => attachment.Origin.Token == browser.Browser.Token && string.Equals(attachment.Origin.Identity, browser.Identity, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static int Order(RunningBrowser browser)
+    /// <summary>Where a browser stands in the table, so rows and the family's lines are in one order whatever order its windows are in.</summary>
+    internal static int Order(RunningBrowser browser)
     {
         int at = BrowserIdentity.Table.ToList().IndexOf(browser.Browser);
         return at < 0 ? int.MaxValue : at;

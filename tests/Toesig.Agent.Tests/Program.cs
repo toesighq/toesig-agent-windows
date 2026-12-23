@@ -44,6 +44,14 @@ foreach (MethodInfo run in suites)
 
 int code = h.Finish();
 
+// A filtered run is never the whole program: one that otherwise passed says so and ends with a code of its own, 3, so a filter left set in
+// a shell cannot pass as the whole run where CI is not set either (the security review of W50, S8).
+if (chosen is not null && code == 0 && h.FailureCount == 0)
+{
+    Console.WriteLine($"TOESIG_TEST_ONLY named {chosen.Count} suite(s): this was not the whole program, so it ends with code 3");
+    return 3;
+}
+
 // A recorded failure fails the run even if the harness's own verdict were broken, which the positive control can report but
 // not enforce.
 return h.FailureCount > 0 ? 1 : code;

@@ -13,7 +13,7 @@ public sealed record KnownBrowser(string Token, string Shown, string FamilyName,
 /// <summary>A program running on the computer that is a browser Toesig knows.</summary>
 /// <param name="Browser">Which browser.</param>
 /// <param name="Name">The name it is said by: the browser's own, or an edition's ("Google Chrome Canary", "Firefox Nightly").</param>
-/// <param name="IsOtherEdition">Another edition of a browser (Chrome Beta, Dev or Canary, Edge Beta, Dev or Canary, Brave Beta, Dev or Nightly, Opera GX): said by its own name and never covered.</param>
+/// <param name="IsOtherEdition">Another edition of a browser (Chrome Beta, Dev or Canary, Edge Beta, Dev or Canary, Brave Beta, Dev or Nightly, Opera GX, beta or developer): said by its own name and never covered.</param>
 /// <param name="Identity">Its program's full path, which is what a connection's starter must be for it to be covered.</param>
 public sealed record RunningBrowser(KnownBrowser Browser, string Name, bool IsOtherEdition, string Identity)
 {
@@ -136,9 +136,16 @@ public static class BrowserIdentity
                 return Release(_brave);
 
             case "opera.exe":
-                // Opera runs from a folder named after its version, inside Opera's own folder (Opera GX's for Opera GX).
+                // Opera runs from a folder named after its version, inside its own folder: Opera's for Opera, and each other edition's own
+                // for it (Opera GX, Opera beta and Opera developer, as Opera's installer names them; the senior review of W50, R9).
                 string? family = IsVersion(Folder(0)) ? Folder(1) : Folder(0);
-                return string.Equals(family, "Opera GX", StringComparison.OrdinalIgnoreCase) ? Edition(_opera, "Opera GX") : Release(_opera);
+                return family?.ToUpperInvariant() switch
+                {
+                    "OPERA GX" => Edition(_opera, "Opera GX"),
+                    "OPERA BETA" => Edition(_opera, "Opera beta"),
+                    "OPERA DEVELOPER" => Edition(_opera, "Opera developer"),
+                    _ => Release(_opera),
+                };
 
             case "vivaldi.exe":
                 // Vivaldi's installer, and its standalone install, put it in an Application folder; vivaldi.exe is Vivaldi's alone.

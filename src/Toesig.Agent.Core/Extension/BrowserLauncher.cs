@@ -14,7 +14,10 @@ namespace Toesig.Agent.Core.Extension;
 /// still running, another edition of a browser, Tor Browser, a console or a script included: nobody's. And where no parent is left, also
 /// nobody's: no browser on Windows starts the bridge so that it has none, and the Windows bridge sends no first frame, so where the Mac falls
 /// back to the frames and the extension's word for Safari's handler (which launchd starts), the Windows agent has nothing to fall back to
-/// and believes neither.
+/// and believes neither. What it does not stop, and accepts in writing (the security review of W50, S1): Windows lets a program choose the
+/// parent its child is shown with (PROC_THREAD_ATTRIBUTE_PARENT_PROCESS), so a program of the student's own can start the bridge as a
+/// running browser's child, and that browser reads as covered while the program speaks for it; nothing the bridge is given tells the two
+/// apart (a service worker's --parent-window is 0). Corroborating evidence, as everything an agent reports is.
 /// </summary>
 public static partial class BrowserLauncher
 {

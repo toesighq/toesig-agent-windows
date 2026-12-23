@@ -103,9 +103,10 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
 
     /// <summary>
     /// Keeps the agent's configuration, naming the school this computer joins, before the credential is kept (W50-S8): setup's writes the
-    /// agent's launch configuration with it, so the agent never has a credential without its school. One that throws keeps nothing.
+    /// agent's launch configuration with it, so the agent never has a credential without its school. One that throws keeps nothing. What
+    /// it returns undoes it, and is run when the credential then cannot be kept (the security review of W50, S3).
     /// </summary>
-    public Action<LaunchConfiguration>? KeepJoined { get; init; }
+    public Func<LaunchConfiguration, Action?>? KeepJoined { get; init; }
 
     /// <summary>How long an enrolment may take in all: thirty seconds, shorter in the tests.</summary>
     public TimeSpan Wait { get; init; } = TimeSpan.FromSeconds(30);
@@ -357,9 +358,10 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
         }
 
         LaunchConfiguration joined = where.WithTenant(school);
+        Action? undo;
         try
         {
-            KeepJoined?.Invoke(joined);
+            undo = KeepJoined?.Invoke(joined);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -375,6 +377,18 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException)
         {
             log?.Invoke($"the school's server enrolled this computer, but its credential could not be kept ({error.GetType().Name}), so the school must enrol it again");
+
+            // The configuration written for this enrolment taken back, so the agent never starts with a credential from before and the
+            // school just named (the security review of W50, S3).
+            try
+            {
+                undo?.Invoke();
+            }
+            catch (Exception undoing) when (undoing is IOException or UnauthorizedAccessException)
+            {
+                log?.Invoke($"the agent's configuration from before this enrolment could not be put back ({undoing.GetType().Name})");
+            }
+
             return new EnrolmentResult(EnrolmentOutcome.NotKept);
         }
     }
