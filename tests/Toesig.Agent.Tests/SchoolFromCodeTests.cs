@@ -346,6 +346,48 @@ internal static class SchoolFromCodeTests
         Redeemed fresh = Redeem(null, $"\"{_codes:D}\"", "credential-blocked-fresh", blockCredential: true);
         h.Expect(fresh.Result is { Outcome: EnrolmentOutcome.NotKept } && !File.Exists(fresh.Launch), "and where there was none, the one written for this enrolment is taken away");
 
+        // @ac(W50-S8-AC1) And where the configuration from before cannot be put back either (held by another program, as a scanner may hold
+        // it), the credential from before is taken away, so the agent never starts with the school just named and a credential from before,
+        // and reads as not enrolled until the school enrols it again (the second round of the security review, T1). The credential's folder
+        // refuses new files, so the new credential cannot be kept while the one from before can still be deleted.
+        string heldPlace = Path.Combine(folder, "redeem-undo-held");
+        string heldCredentials = Path.Combine(heldPlace, "credentials");
+        Directory.CreateDirectory(heldCredentials);
+        string heldLaunch = Path.Combine(heldPlace, "launch.json");
+        var heldStore = new CredentialStore(Path.Combine(heldCredentials, "credential"));
+        LaunchConfiguration before = LaunchConfiguration.CreateForSetup(server, relay, _installers.ToString("D"), [pin], anchor).Configuration ?? throw new InvalidOperationException("the test's configuration is refused");
+        LaunchConfigurationFile.Write(heldLaunch, before);
+        heldStore.Save(before, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
+        var heldFolder = new DirectoryInfo(heldCredentials);
+        System.Security.AccessControl.DirectorySecurity security = heldFolder.GetAccessControl();
+        var refuseNewFiles = new System.Security.AccessControl.FileSystemAccessRule(System.Security.Principal.WindowsIdentity.GetCurrent().User!, System.Security.AccessControl.FileSystemRights.CreateFiles, System.Security.AccessControl.AccessControlType.Deny);
+        security.AddAccessRule(refuseNewFiles);
+        heldFolder.SetAccessControl(security);
+        try
+        {
+            school = $"\"tenantId\":\"{_codes:D}\",";
+            LaunchConfiguration given = LaunchConfiguration.CreateForSetup(server, relay, null, [pin], anchor).Configuration ?? throw new InvalidOperationException("the test's configuration is refused");
+            var heldSaid = new List<string>();
+            var heldVerdicts = new HandshakeVerdicts();
+            using var heldHttp = new HttpClient(AgentConnections.Handler(given, heldSaid.Add, stub.Connect, heldVerdicts));
+            var held = new EnrolmentClient(given, heldStore, heldHttp, "0.1.0", heldSaid.Add, heldVerdicts)
+            {
+                KeepJoined = joined =>
+                {
+                    _ = LaunchConfigurationFile.WriteUndoably(heldLaunch, joined);
+                    return () => throw new IOException("held by another program");
+                },
+            };
+            EnrolmentResult heldResult = held.RedeemAsync("ABCD-EFGH").GetAwaiter().GetResult();
+            h.Expect(heldResult.Outcome == EnrolmentOutcome.NotKept && heldStore.Load(before, out _, out _) == CredentialState.None, $"the configuration from before that cannot be put back: the credential from before is taken away, so nothing pairs the school just named with it ({heldResult.Outcome})");
+            h.Expect(heldSaid.Any(line => line.Contains("could not be put back", StringComparison.Ordinal) && line.Contains("the credential from before is taken away", StringComparison.Ordinal)), "and the log says so");
+        }
+        finally
+        {
+            security.RemoveAccessRule(refuseNewFiles);
+            heldFolder.SetAccessControl(security);
+        }
+
         Redeemed refused = Redeem(null, null, "neither-said");
         h.Expect(refused.Said.Any(line => line.Contains("the school's server did not say which school this computer belongs to", StringComparison.Ordinal)), "the log gives the reason in the Mac's words");
         h.Equal(SetupCopy.ForEnrolment(refused.Result), SetupCopy.NoSchool, "and the parent is told in words of their own");

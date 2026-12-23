@@ -276,13 +276,14 @@ public sealed partial class ExtensionChannel(TimeProvider? time = null)
 
     // A finding's matches, each an extension id as the browsers make them (a Chromium store's thirty-two letters a to p; a Firefox add-on's
     // {uuid} or name@domain, as the extension's own check matches them, W50-S5-AC1), matched to the very end of the id (\z, since $ lets a
-    // final line break through), and a name a proctor reads, cleaned as every name the agent shows is (IndicatorContent.Clean: control and
-    // format characters dropped, so a character that reverses the text's direction cannot reorder the proctor's sentence; the security
-    // review of W50, S2), surrogates dropped and its length held to layer 3's own (100, as the Mac's); anything else left out, each id once,
-    // at most twenty kept.
+    // final line break through) and in ASCII letters alone, never by case folding, which takes the Kelvin sign for k (the second round, T3);
+    // and a name a proctor reads, its surrogates dropped and then cleaned as the school's name is (ThemeBranding.CleanedText: format characters
+    // dropped, so a character that reverses the text's direction cannot reorder the proctor's sentence, the security review of W50, S2; a
+    // name of characters that draw nothing is none, so the finding names the match by its id, as the Mac's does, the second round, T4) and
+    // its length held to layer 3's own (100, as the Mac's); anything else left out, each id once, at most twenty kept.
     private static List<(string Id, string Name)> Matched(JsonElement matches) =>
         [.. matches.EnumerateArray()
-            .Select(m => (Id: Text(m, "id") ?? "", Name: new string([.. (Surfaces.IndicatorContent.Clean(Text(m, "name")) ?? "").Where(c => !char.IsSurrogate(c))]).Trim()))
+            .Select(m => (Id: Text(m, "id") ?? "", Name: Theme.ThemeBranding.CleanedText(new string([.. (Text(m, "name") ?? "").Where(c => !char.IsSurrogate(c))])) ?? ""))
             .Where(m => m.Id.Length <= 128 && (ChromiumId().IsMatch(m.Id) || FirefoxUuid().IsMatch(m.Id) || FirefoxNamed().IsMatch(m.Id)))
             .Select(m => (m.Id, LayerThree.Fitted(m.Name, LayerThree.NameLimit)))
             .DistinctBy(m => m.Id)
@@ -291,10 +292,10 @@ public sealed partial class ExtensionChannel(TimeProvider? time = null)
     [System.Text.RegularExpressions.GeneratedRegex("^[a-p]{32}\\z")]
     private static partial System.Text.RegularExpressions.Regex ChromiumId();
 
-    [System.Text.RegularExpressions.GeneratedRegex("^\\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\}\\z", System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
+    [System.Text.RegularExpressions.GeneratedRegex("^\\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\}\\z")]
     private static partial System.Text.RegularExpressions.Regex FirefoxUuid();
 
-    [System.Text.RegularExpressions.GeneratedRegex("^[a-z0-9-._]*@[a-z0-9-._]+\\z", System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
+    [System.Text.RegularExpressions.GeneratedRegex("^[a-zA-Z0-9-._]*@[a-zA-Z0-9-._]+\\z")]
     private static partial System.Text.RegularExpressions.Regex FirefoxNamed();
 
     private static string? Text(JsonElement element, string name) =>

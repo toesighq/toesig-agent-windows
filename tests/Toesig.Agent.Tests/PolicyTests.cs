@@ -75,7 +75,7 @@ internal static class PolicyTests
         screen.Stubborn.Add(20);
         screen.ToTray.Add(30);
         var clock = new TestClock();
-        using var policy = new PolicyController(sent.Send, screen, clock, _ => { });
+        using var policy = new PolicyController(sent.Send, screen, clock, _ => { }, theme: null, tell: null);
         var inbox = new Inbox(relay);
         DisplayInfo[] displays = [new(0, "display", 1920, 1080, true)];
         using var session = new AgentSession(connection, where.Tenant, new ShownIndicator(), sink => new CaptureService(new NoSource(), () => displays, sink, where.Tenant, () => connection.Device ?? Guid.Empty, TimeProvider.System), _ => { }, null, null, null, null, clock, null, policy);
@@ -170,7 +170,7 @@ internal static class PolicyTests
         h.Section("the bundle held until the admission names its membership (W35-S14-AC1)");
 
         var sent = new Recorded();
-        using var policy = new PolicyController(sent.Send, null, new TestClock(), _ => { });
+        using var policy = new PolicyController(sent.Send, null, new TestClock(), _ => { }, theme: null, tell: null);
         h.Expect(policy.Apply(_membership) is { } none && none.Contains("no policy bundle", StringComparison.Ordinal) && sent.Count == 0, "an admission with no bundle: POLICY_APPLY fails with its reason, and the extension is given nothing");
         policy.Received(Policy(Guid.NewGuid()));
         h.Expect(policy.Apply(_membership) is { } other && other.Contains("another membership", StringComparison.Ordinal) && policy.Active is null, "a bundle for another membership is never applied to this one");
@@ -186,7 +186,7 @@ internal static class PolicyTests
 
         var sent = new Recorded();
         var clock = new TestClock();
-        using (var policy = new PolicyController(sent.Send, null, clock, _ => { }))
+        using (var policy = new PolicyController(sent.Send, null, clock, _ => { }, theme: null, tell: null))
         {
             policy.Received(Policy(null, "Steam"));
             _ = policy.Apply(_membership);
@@ -219,7 +219,7 @@ internal static class PolicyTests
         }
 
         var stopping = new Recorded();
-        var later = new PolicyController(stopping.Send, null, new TestClock(), _ => { });
+        var later = new PolicyController(stopping.Send, null, new TestClock(), _ => { }, theme: null, tell: null);
         later.Received(Policy());
         _ = later.Apply(_membership);
         later.Dispose();
@@ -227,7 +227,7 @@ internal static class PolicyTests
         h.Expect(stopping.InOrder, "and every frame reached the extension in the order it was decided");
 
         var big = new Recorded();
-        using var crowded = new PolicyController(big.Send, null, new TestClock(), _ => { });
+        using var crowded = new PolicyController(big.Send, null, new TestClock(), _ => { }, theme: null, tell: null);
         string[] many = [.. Enumerable.Range(0, 5000).Select(i => $"d{i}{new string('a', 90)}.example.org")];
         crowded.Received(Policy() with { BlockedDomains = many, AllowedDomains = many, NotifyDomains = many });
         h.Expect(crowded.Apply(_membership) is { } large && large.Contains("too large", StringComparison.Ordinal) && crowded.Active is null, "web rules too large for the extension's channel fail POLICY_APPLY with that reason, never a success with nothing delivered");
@@ -239,7 +239,7 @@ internal static class PolicyTests
 
         var sent = new Recorded();
         var said = new List<string>();
-        using var policy = new PolicyController(sent.Send, null, new TestClock(), said.Add);
+        using var policy = new PolicyController(sent.Send, null, new TestClock(), said.Add, theme: null, tell: null);
         string good = "https" + "://" + "relay.example.org/egress";
         policy.Egress("0123456789abcdef", good);
         Thread.Sleep(200);
@@ -280,7 +280,7 @@ internal static class PolicyTests
             {
                 said.Add(line);
             }
-        }, tell: told.Show);
+        }, theme: null, tell: told.Show);
         policy.Closed += (_, app) =>
         {
             lock (closed)
@@ -322,7 +322,7 @@ internal static class PolicyTests
             {
                 wideSaid.Add(line);
             }
-        });
+        }, theme: null, tell: null);
         vendor.Received(Policy(null, "Microsoft"));
         _ = vendor.Apply(_membership);
         h.Expect(Eventually.Reaches(() => Count(wideSaid, "names more than 10"), 1) && wide.Asked.Count == 0, "a list naming more than ten of the open applications (a vendor's name, say) closes none of them, and says so");
@@ -339,7 +339,7 @@ internal static class PolicyTests
         closer.Apps.AddRange([new ClosableApp(20, 5, "Chess"), new ClosableApp(30, 5, "Minecraft")]);
         closer.Stubborn.Add(20);
         var clock = new TestClock();
-        using var policy = new PolicyController(new Recorded().Send, closer, clock, _ => { }, tell: new ShownNotices().Show);
+        using var policy = new PolicyController(new Recorded().Send, closer, clock, _ => { }, theme: null, tell: new ShownNotices().Show);
         policy.Received(Policy(null, "Chess", "Minecraft"));
         h.Expect(Ended(policy, () => _ = policy.Apply(_membership)) && closer.Asked.Order().SequenceEqual([20, 30]), "applied: Chess, with unsaved work, and Minecraft are each asked to close");
         h.Expect(Passes(policy, clock, 3) && closer.Asked.Count(pid => pid == 20) == 1, "Chess, still open, is not asked again at the next three ten-second passes: its save prompt does not come back every ten seconds");
@@ -387,7 +387,7 @@ internal static class PolicyTests
         closer.Stubborn.Add(20);
         var told = new ShownNotices();
         var clock = new TestClock();
-        using var policy = new PolicyController(new Recorded().Send, closer, clock, _ => { }, tell: told.Show);
+        using var policy = new PolicyController(new Recorded().Send, closer, clock, _ => { }, theme: null, tell: told.Show);
         policy.Received(Policy(null, "Chess", "Minecraft"));
         h.Expect(Ended(policy, () => _ = policy.Apply(_membership)) && told.Shown.Length == 2, "applied: the child is told about each");
         h.Expect(told.Shown.Contains(("Chess is not allowed in Grade 9 Mathematics", "Your school does not allow Chess during Grade 9 Mathematics. Save your work, then close it.")), "Chess, still open after it was asked, is not allowed in this room: the child is told so, and to save their work and close it, in the Mac's words");
@@ -426,7 +426,7 @@ internal static class PolicyTests
         var told = new ShownNotices { Failures = 1 };
         var said = new List<string>();
         var clock = new TestClock();
-        using var policy = new PolicyController(new Recorded().Send, closer, clock, line => Add(said, line), tell: told.Show);
+        using var policy = new PolicyController(new Recorded().Send, closer, clock, line => Add(said, line), theme: null, tell: told.Show);
         policy.Received(Policy(null, "Chess"));
         h.Expect(Ended(policy, () => _ = policy.Apply(_membership)) && closer.Asked.SequenceEqual([20]) && told.Shown.Length == 0 && told.Tried == 1, "Chess is asked, stays, and the notice telling the child why could not be shown");
         h.Expect(Count(said, "the student could not be told that Chess is not allowed in this room") == 1, "the agent's log says so");
@@ -439,7 +439,7 @@ internal static class PolicyTests
         var toldGone = new ShownNotices { Failures = 1 };
         var saidGone = new List<string>();
         var goneClock = new TestClock();
-        using var closing = new PolicyController(new Recorded().Send, gone, goneClock, line => Add(saidGone, line), tell: toldGone.Show);
+        using var closing = new PolicyController(new Recorded().Send, gone, goneClock, line => Add(saidGone, line), theme: null, tell: toldGone.Show);
         closing.Received(Policy(null, "Minecraft"));
         h.Expect(Ended(closing, () => _ = closing.Apply(_membership)) && gone.Asked.SequenceEqual([30]) && toldGone.Shown.Length == 0 && Count(saidGone, "the student could not be told that Minecraft was closed") == 1, "Minecraft closes, the notice saying so could not be shown, and the log says so");
         h.Expect(Passes(closing, goneClock, 1) && toldGone.Shown.SequenceEqual([("Minecraft was closed", "Your school does not allow Minecraft during Grade 9 Mathematics.")]), "the next pass tells the child, though Minecraft has gone: they saw it vanish, and are owed the reason");
@@ -451,7 +451,7 @@ internal static class PolicyTests
         var never = new ShownNotices { Failures = int.MaxValue };
         var saidNever = new List<string>();
         var neverClock = new TestClock();
-        using var unseen = new PolicyController(new Recorded().Send, stuck, neverClock, line => Add(saidNever, line), tell: never.Show);
+        using var unseen = new PolicyController(new Recorded().Send, stuck, neverClock, line => Add(saidNever, line), theme: null, tell: never.Show);
         unseen.Received(Policy(null, "Chess"));
         h.Expect(Ended(unseen, () => _ = unseen.Apply(_membership)) && Passes(unseen, neverClock, 4) && never.Tried == 5 && Count(saidNever, "could not be told") == 1 && stuck.Asked.SequenceEqual([20]), "a notification area that can never show one is tried at every pass, said in the log once, and Chess asked once");
         Guid next = Guid.Parse("11112222-3333-4444-8555-666677778888");
@@ -463,7 +463,7 @@ internal static class PolicyTests
         owing.Apps.Add(new ClosableApp(30, 5, "Minecraft"));
         var owed = new ShownNotices { Failures = 1 };
         var owedClock = new TestClock();
-        using var released = new PolicyController(new Recorded().Send, owing, owedClock, _ => { }, tell: owed.Show);
+        using var released = new PolicyController(new Recorded().Send, owing, owedClock, _ => { }, theme: null, tell: owed.Show);
         released.Received(Policy(null, "Minecraft"));
         h.Expect(Ended(released, () => _ = released.Apply(_membership)) && owed.Tried == 1 && owed.Shown.Length == 0, "Minecraft closes, and the notice saying so could not be shown");
         released.Lift(_membership);
@@ -486,7 +486,7 @@ internal static class PolicyTests
         var closed = new List<string>();
         var said = new List<string>();
         var clock = new TestClock();
-        using var policy = new PolicyController(new Recorded().Send, closer, clock, line => Add(said, line), tell: told.Show);
+        using var policy = new PolicyController(new Recorded().Send, closer, clock, line => Add(said, line), theme: null, tell: told.Show);
         policy.Closed += (_, app) => Add(closed, app);
         policy.Received(Policy(null, "Steam", "Chess", "Discord"));
         h.Expect(Ended(policy, () => _ = policy.Apply(_membership)) && closer.Asked.Order().SequenceEqual([10, 20, 30]), "applied: each is asked to close");
@@ -592,7 +592,7 @@ internal static class PolicyTests
             {
                 said.Add(line);
             }
-        });
+        }, theme: null, tell: null);
         policy.Received(Policy(null, " Discord", "Discord\u00a0", "C++", "...", "a b", "Calculator"));
         _ = policy.Apply(_membership);
         h.Expect(Eventually.Reaches(() => closer.Asked.Count, 1), "applied, the one entry the rule allows is acted on");
@@ -624,7 +624,7 @@ internal static class PolicyTests
         var closer = new MadeUpScreen();
         closer.Apps.Add(new ClosableApp(10, 1, "Steam"));
         var said = new List<string>();
-        using var policy = new PolicyController(new Recorded().Send, closer, new TestClock(), line => Add(said, line));
+        using var policy = new PolicyController(new Recorded().Send, closer, new TestClock(), line => Add(said, line), theme: null, tell: null);
         policy.Received(Policy(null, "Steam"));
         _ = policy.Apply(_membership);
         h.Expect(Eventually.Reaches(() => Count(said, "the student could not be told that Steam was closed"), 1), "a controller given no notice says the child was not told, rather than counting the notice as shown");
@@ -635,7 +635,7 @@ internal static class PolicyTests
         h.Section("POLICY_APPLY and POLICY_LIFT as the admission and release apply them (W35-S14-AC1, ADR-0015)");
 
         var sent = new Recorded();
-        using var policy = new PolicyController(sent.Send, null, new TestClock(), _ => { });
+        using var policy = new PolicyController(sent.Send, null, new TestClock(), _ => { }, theme: null, tell: null);
         var effects = new MembershipEffects(new ShownIndicator(), new NoCapture(), null, null, policy);
         var admission = new Admission(_membership, CaptureScope.FullDesktop, "Grade 9 Mathematics", null);
         EffectOutcome missing = effects.ApplyAdmission(admission, [MembershipEffects.IndicatorShow, MembershipEffects.PolicyApply]);
@@ -650,7 +650,7 @@ internal static class PolicyTests
         // admission for another membership while one was captured, its indicator refused, still put its block list in force, closing
         // applications under a banner that named another room. A room's rules are put in force only while the indicator names that room.
         var heldSent = new Recorded();
-        using var heldPolicy = new PolicyController(heldSent.Send, null, new TestClock(), _ => { });
+        using var heldPolicy = new PolicyController(heldSent.Send, null, new TestClock(), _ => { }, theme: null, tell: null);
         var heldEffects = new MembershipEffects(new ShownIndicator(), new NoCapture(), null, null, heldPolicy);
         _ = heldEffects.ApplyAdmission(admission, [MembershipEffects.IndicatorShow, MembershipEffects.CaptureStart]);
         Guid other = Guid.NewGuid();
@@ -712,7 +712,7 @@ internal static class PolicyTests
             h.Expect(Eventually.Reaches(() => closer.Matching(["PowerShell"]).Count, 1, TimeSpan.FromSeconds(30)), "the test's window is on the screen, found by its program's description");
             var told = new ShownNotices();
             var clock = new TestClock();
-            using var policy = new PolicyController(new Recorded().Send, closer, clock, _ => { }, tell: told.Show);
+            using var policy = new PolicyController(new Recorded().Send, closer, clock, _ => { }, theme: null, tell: told.Show);
             policy.Received(Policy(null, "PowerShell"));
             TimeSpan patient = WindowsAppCloser.Patience * 4;
             h.Expect(Ended(policy, () => _ = policy.Apply(_membership), patient) && Eventually.Reaches(() => Lines(asked), 1) && !stubborn.HasExited, "applied: it is asked to close, by WM_CLOSE to its window as its close button would, refuses, and is still running after the patience: never forced");

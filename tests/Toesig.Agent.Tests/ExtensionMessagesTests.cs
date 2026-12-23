@@ -194,6 +194,16 @@ internal static class ExtensionMessagesTests
         IReadOnlyList<(string Browser, string Id, string Name)> cleaned = [.. channel.Matches().Where(match => match.Browser == "Firefox")];
         h.Expect(cleaned.Count == 1 && cleaned[0].Name == "Touch VPN" && !cleaned[0].Name.Any(c => char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format), "a match's name loses its format characters, as every name the agent shows does (the security review of W50, S2)");
         h.Expect(!cleaned.Any(match => match.Id.Contains('\n', StringComparison.Ordinal)), "and an id ending in a line break is no id at all, in any of the three forms");
+
+        // The second round of the security review, T3 and T4: an id's letters are ASCII, never taken by case folding (the Kelvin sign folds to
+        // k); a tab between a name's words is a space; and a name of characters that draw nothing is none, so the finding names the match by
+        // its id, as the Mac's does.
+        string kelvin = "Kvpn" + "@" + "example.org";
+        _ = channel.Accept(7, Frame($$"""{"localVersion":"1.1","type":"extFinding","matches":[{"id":"{{kelvin}}","name":"Kelvin VPN"},{"id":"{{TouchVpn}}","name":"Touch\tVPN"},{"id":"{d10d0bf8-f5b5-c8b4-a8b2-2b9879e08c5f}","name":"{{"\\u3164\\u2800\\u200b"}}"}]}"""));
+        IReadOnlyList<(string Browser, string Id, string Name)> folded = [.. channel.Matches().Where(match => match.Browser == "Firefox")];
+        h.Expect(!folded.Any(match => match.Id.Contains('K', StringComparison.Ordinal)), "an id with a letter only case folding makes one of the pattern's (the Kelvin sign) is no id (the second round's T3)");
+        h.Expect(folded.Any(match => match.Id == TouchVpn && match.Name == "Touch VPN"), "a tab between a name's words is a space, as in the school's name (the second round's T4)");
+        h.Expect(folded.Any(match => match.Id == "{d10d0bf8-f5b5-c8b4-a8b2-2b9879e08c5f}" && match.Name.Length == 0), "and a name of characters that draw nothing is none, so the finding names the match by its id, as the Mac's does");
     }
 
     // @ac(W50-S3-AC1) Whether the browser lets the extension run in its private windows, from each hello since local protocol 1.1: true only for

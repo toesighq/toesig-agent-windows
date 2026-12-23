@@ -24,7 +24,14 @@ public static class ThemeBranding
     /// The school's name as it may be shown, or null when nothing visible is left or it is too long: at most 120 UTF-16 units, as the
     /// server counts them.
     /// </summary>
-    public static string? CleanedName(string? raw)
+    public static string? CleanedName(string? raw) => CleanedText(raw) is { } cleaned && cleaned.Length <= MaximumNameCharacters ? cleaned : null;
+
+    /// <summary>
+    /// Text as a name may be shown, at any length: controls that space words become a space, every other control, format, separator,
+    /// surrogate, private-use and unassigned character is dropped, spaces collapsed, and null when nothing that draws is left. The school's
+    /// name and the names of a layer-3 match are cleaned so (the security review of W50's second round, T4).
+    /// </summary>
+    public static string? CleanedText(string? raw)
     {
         if (raw is null)
         {
@@ -51,7 +58,7 @@ public static class ThemeBranding
 
         string collapsed = string.Join(' ', kept.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries)).Trim();
         bool visible = collapsed.EnumerateRunes().Any(r => !Rune.IsWhiteSpace(r) && !DrawsNothing(r.Value));
-        return visible && collapsed.Length <= MaximumNameCharacters ? collapsed : null;
+        return visible ? collapsed : null;
     }
 
     // Letters and marks that Unicode leaves default-ignorable or blank: the Braille blank, the Hangul fillers, the combining grapheme

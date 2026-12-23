@@ -109,8 +109,9 @@ public sealed class PolicyController : IDisposable
     /// <param name="toExtensions">Sends a frame to every extension that may hear it.</param>
     /// <param name="closer">Closes blocked applications; none when not given.</param>
     /// <param name="tell">Shows the student a notice, its title and its text, and says whether it was shown. With none, no notice is ever
-    /// shown, and each is said in the log as not shown, so a composition that drops it is seen (the senior review of W50, R1).</param>
-    public PolicyController(Func<byte[], Task<bool>> toExtensions, IAppCloser? closer, TimeProvider time, Action<string> log, Func<ThemeTokens?>? theme = null, Func<string, string, bool>? tell = null)
+    /// shown, and each is said in the log as not shown, so a composition that drops it is seen (the senior review of W50, R1). Both it and
+    /// <paramref name="theme"/> have no default, so a caller that leaves either out does not build (the second round, Q2).</param>
+    public PolicyController(Func<byte[], Task<bool>> toExtensions, IAppCloser? closer, TimeProvider time, Action<string> log, Func<ThemeTokens?>? theme, Func<string, string, bool>? tell)
     {
         ArgumentNullException.ThrowIfNull(toExtensions);
         ArgumentNullException.ThrowIfNull(time);

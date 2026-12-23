@@ -377,19 +377,37 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or CryptographicException)
         {
             log?.Invoke($"the school's server enrolled this computer, but its credential could not be kept ({error.GetType().Name}), so the school must enrol it again");
+            PutBack(undo);
+            return new EnrolmentResult(EnrolmentOutcome.NotKept);
+        }
+        catch
+        {
+            // Whatever else the store throws, the configuration is taken back before it goes on (the senior review of W50's second round, Q4).
+            PutBack(undo);
+            throw;
+        }
+    }
 
-            // The configuration written for this enrolment taken back, so the agent never starts with a credential from before and the
-            // school just named (the security review of W50, S3).
+    // The configuration written for this enrolment taken back, so the agent never starts with a credential from before and the school just
+    // named (the security review of W50, S3). Where it cannot be put back, the credential from before is taken away instead, so the agent
+    // reads as not enrolled until the school enrols it again rather than starting with the one and the other (the second round's T1).
+    private void PutBack(Action? undo)
+    {
+        try
+        {
+            undo?.Invoke();
+        }
+        catch (Exception undoing) when (undoing is IOException or UnauthorizedAccessException)
+        {
+            log?.Invoke($"the agent's configuration from before this enrolment could not be put back ({undoing.GetType().Name}), so the credential from before is taken away");
             try
             {
-                undo?.Invoke();
+                store.Delete();
             }
-            catch (Exception undoing) when (undoing is IOException or UnauthorizedAccessException)
+            catch (Exception deleting) when (deleting is IOException or UnauthorizedAccessException)
             {
-                log?.Invoke($"the agent's configuration from before this enrolment could not be put back ({undoing.GetType().Name})");
+                log?.Invoke($"and the credential from before could not be taken away ({deleting.GetType().Name})");
             }
-
-            return new EnrolmentResult(EnrolmentOutcome.NotKept);
         }
     }
 
