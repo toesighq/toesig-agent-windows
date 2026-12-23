@@ -34,6 +34,7 @@ public sealed class WindowsSetupSteps : ISetupSteps
     private readonly Action<string> _log;
     private readonly Lock _decided = new();
     private Guid? _school;
+    private readonly SetupBrowserFolders? _browsers;
 
     /// <summary>
     /// Setup for this Windows user with what the installer gave it (<paramref name="where"/>, which may name no school), the agent installed
@@ -45,8 +46,11 @@ public sealed class WindowsSetupSteps : ISetupSteps
     {
     }
 
-    /// <summary>As the public one, with the folders and key the tests give, never the user's real ones.</summary>
-    internal WindowsSetupSteps(LaunchConfiguration where, CredentialStore store, HttpMessageInvoker http, string agentVersion, string programFolder, string nativeFolder, RegistryKey user, string launchPath, SetupBranding branding, Action<string> log, HandshakeVerdicts? verdicts = null)
+    /// <summary>
+    /// As the public one, with the folders and key the tests give, never the user's real ones; <paramref name="browsers"/> the folders the
+    /// computer's browsers are looked for in, this computer's own when none is given.
+    /// </summary>
+    internal WindowsSetupSteps(LaunchConfiguration where, CredentialStore store, HttpMessageInvoker http, string agentVersion, string programFolder, string nativeFolder, RegistryKey user, string launchPath, SetupBranding branding, Action<string> log, HandshakeVerdicts? verdicts = null, SetupBrowserFolders? browsers = null)
     {
         ArgumentNullException.ThrowIfNull(where);
         ArgumentNullException.ThrowIfNull(store);
@@ -67,6 +71,7 @@ public sealed class WindowsSetupSteps : ISetupSteps
         _nativeFolder = nativeFolder;
         _user = user;
         _log = log;
+        _browsers = browsers;
 
         // Reopened, the branding is the school this computer was set up for, as its code decided; before any code, the school the installer
         // named, if any. The window shows a school's colours only after the code, so this decides nothing before it.
@@ -163,20 +168,21 @@ public sealed class WindowsSetupSteps : ISetupSteps
     }
 
     /// <summary>
-    /// The bridge registered under every supported browser's key (NativeMessagingRegistration, W50-S1) when it is installed beside the agent; a
-    /// registration that fails is said and the browsers reported as not reached. The browsers setup names are as they were: Edge, Chrome and
-    /// Brave, and Firefox always as one Toesig cannot be added to yet.
+    /// The bridge registered under every supported browser's key (NativeMessagingRegistration, W50-S1) when it is installed beside the agent;
+    /// then the browsers Toesig can be added to that are installed on this computer (SetupBrowsers, W50-S9-AC1), each said to be ready for
+    /// Toesig's extension only where this registration was written and the browser would find it, as it reads its keys. A registration that
+    /// fails is said and every browser reported as not reached. Tor Browser is always reported last, as one Toesig never works in.
     /// </summary>
     public IReadOnlyList<BrowserCoverage> AddToBrowsers()
     {
         string bridge = Path.Combine(_programFolder, "Toesig.Bridge.exe");
-        bool added = false;
+        bool registered = false;
         if (File.Exists(bridge))
         {
             try
             {
                 _ = NativeMessagingRegistration.Register(_user, _nativeFolder, bridge);
-                added = true;
+                registered = true;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException)
             {
@@ -188,7 +194,22 @@ public sealed class WindowsSetupSteps : ISetupSteps
             _log("the bridge is not installed beside the agent, so no browser could be reached");
         }
 
-        return [new("Microsoft Edge", true, added), new("Google Chrome", true, added), new("Brave", true, added), new("Firefox", false, false)];
+        IReadOnlyList<SetupBrowser> found = SetupBrowsers.Found(_browsers ?? SetupBrowserFolders.ForThisUser());
+        return [.. found.Select(browser => new BrowserCoverage(browser.Name, true, registered && Ready(browser))), new(SetupBrowsers.TorBrowser, false, false)];
+    }
+
+    // Whether the browser would find the bridge, read as it reads its keys; a key Windows will not let setup read is said as not reached.
+    private bool Ready(SetupBrowser browser)
+    {
+        try
+        {
+            return SetupBrowsers.Reached(_user, browser);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            _log($"whether {browser.Name} would find the bridge could not be read ({error.GetType().Name}), so it is said as not reached");
+            return false;
+        }
     }
 
     public void ForgetCredential() => _store.Delete();

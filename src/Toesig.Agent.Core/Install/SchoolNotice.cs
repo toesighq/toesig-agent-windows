@@ -100,7 +100,17 @@ public static class UninstallCopy
     /// <summary>No school to tell: this computer was never set up with one (the senior review of W35's fifty-first milestone, L5).</summary>
     public const string NoSchoolToTell = "Toesig was not set up with a school on this computer, so there was no school to tell.";
 
-    /// <summary>What the parent is told once the removal is done: what was removed, then what became of telling the school.</summary>
+    /// <summary>
+    /// The step for the extension in a browser, last, as the Mac's "Remove Toesig" ends (D183, W50-S9-AC2): the uninstall removes the
+    /// browsers' link to Toesig, never the extension in a browser, which only that browser can remove. The withdrawal notice's step in the
+    /// Mac's words for a removal.
+    /// </summary>
+    public const string ExtensionStep = "If Toesig was added to a browser, remove it there too: open that browser's Extensions or Add-ons page and choose Remove beside Toesig.";
+
+    /// <summary>
+    /// What the parent is told once the removal is done: what was removed, then what became of telling the school, then how to remove the
+    /// extension from a browser it was added to.
+    /// </summary>
     public static string Done(IReadOnlyList<string> left, UninstallNotice told)
     {
         ArgumentNullException.ThrowIfNull(left);
@@ -115,11 +125,11 @@ public static class UninstallCopy
             UninstallNotice.NoSchool => NoSchoolToTell,
             _ => SchoolNotTold,
         };
-        return $"{removed} {school}";
+        return $"{removed} {school} {ExtensionStep}";
     }
 
     /// <summary>Every sentence of the agent's own the uninstall says, for the honesty checks.</summary>
-    public static IReadOnlyList<string> All { get; } = [Ask, SchoolTold, SchoolNotTold, NoSchoolToTell, Done([], UninstallNotice.Told), Done([], UninstallNotice.NotTold), Done([], UninstallNotice.NoSchool)];
+    public static IReadOnlyList<string> All { get; } = [Ask, SchoolTold, SchoolNotTold, NoSchoolToTell, ExtensionStep, Done([], UninstallNotice.Told), Done([], UninstallNotice.NotTold), Done([], UninstallNotice.NoSchool)];
 }
 
 /// <summary>What became of telling the school about an uninstall.</summary>

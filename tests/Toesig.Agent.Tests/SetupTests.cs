@@ -23,7 +23,7 @@ namespace Toesig.Agent.Tests;
 /// @ac(W35-S8-AC1) @ac(W35-S8-AC2) @ac(W35-S8-AC3) @ac(W35-S8-AC4) @ac(W35-S3-AC4) Setup (ADR-0012, ADR-0022, ADR-0072, as the macOS agent's SetupFlow):
 /// the code, the disclosure straight after it, the browsers, the indicator, and the startup entry written last, only once the credential is
 /// read again and the server says again the disclosure is accepted; reopened, it asks the credential and the server where it is, storing
-/// nothing; the disclosure is the server's current one, accepted only once read to its end, with the version shown; Firefox named as a
+/// nothing; the disclosure is the server's current one, accepted only once read to its end, with the version shown; Tor Browser named as a
 /// browser Toesig cannot see. The startup entry is written to a test's own key, never the user's Run key; the calls go to a server inside
 /// the test (development build).
 /// </summary>
@@ -51,6 +51,9 @@ internal static class SetupTests
         Flow(h);
         Resume(h);
         Copy(h);
+        BrowserWords(h);
+        BrowsersFound(h);
+        BrowsersReached(h);
         TheMacsWords(h);
         PreviewMissing(h);
         ClosingWhileAsked(h);
@@ -115,7 +118,7 @@ internal static class SetupTests
         h.Expect(steps.StartupWrites == 0, "and nothing has set the agent to start yet");
 
         flow.AddToBrowsers();
-        h.Expect(flow.Browsers.Any(b => b.Name == "Firefox" && !b.Supported), "the browsers step says which browsers it covers");
+        h.Expect(flow.Browsers.Any(b => b.Name == "Firefox" && b.Supported) && flow.Browsers.Any(b => b.Name == "Tor Browser" && !b.Supported), "the browsers step says which browsers it covers: Firefox one it can be added to, Tor Browser never");
         flow.BrowsersDone();
         h.Expect(flow.Step == SetupStep.Indicator, "and never blocks: a browser not covered is a gap the teacher is told of");
         h.Expect(flow.ConfirmIndicatorAsync(seen: false).GetAwaiter().GetResult() == SetupCopy.SeeTheIndicator && steps.StartupWrites == 0, "the indicator must be seen before setup finishes");
@@ -198,19 +201,190 @@ internal static class SetupTests
 
     private static void Copy(Harness h)
     {
-        h.Section("what setup says: Firefox named plainly, and every refusal its own sentence (W35-S8-AC4, W35-S3-AC4)");
+        h.Section("what setup says: the browser Toesig never works in named plainly, and every refusal its own sentence (W35-S8-AC4, W35-S3-AC4)");
 
-        h.Expect(SetupCopy.BrowsersBody.Contains("Microsoft Edge", StringComparison.Ordinal) && SetupCopy.BrowsersBody.Contains("Google Chrome", StringComparison.Ordinal), "the browser step names Edge and Chrome");
-        h.Expect(SetupCopy.Firefox.Contains("cannot be added to Firefox", StringComparison.Ordinal) && SetupCopy.Firefox.Contains("cannot see its tabs", StringComparison.Ordinal) && SetupCopy.Firefox.Contains("teacher is told", StringComparison.Ordinal), "and says plainly that Toesig cannot see Firefox, and that the teacher is told");
-        h.Expect(SetupCopy.NotAdded([new("Microsoft Edge", true, true), new("Google Chrome", true, false), new("Firefox", false, false)]) is { } missed && missed.Contains("not added to Google Chrome", StringComparison.Ordinal) && !missed.Contains("Firefox", StringComparison.Ordinal), "a supported browser not reached is named as such, apart from the one that cannot be");
+        h.Expect(SetupCopy.TorBrowser.Contains("Toesig does not work in Tor Browser", StringComparison.Ordinal) && SetupCopy.TorBrowser.Contains("cannot see its tabs", StringComparison.Ordinal) && SetupCopy.TorBrowser.Contains("teacher is told", StringComparison.Ordinal), "the browser step says plainly that Toesig cannot see Tor Browser, and that the teacher is told");
+        h.Expect(SetupCopy.NotAdded([new("Microsoft Edge", true, true), new("Google Chrome", true, false), new("Tor Browser", false, false)]) is { } missed && missed.Contains("not added to Google Chrome", StringComparison.Ordinal) && !missed.Contains("Tor Browser", StringComparison.Ordinal), "a supported browser not reached is named as such, apart from the one Toesig never works in");
         h.Expect(SetupCopy.NotAdded([new("Microsoft Edge", true, true)]) is null, "and nothing is said when every one was");
         string Refusal(string reason) => SetupCopy.ForEnrolment(new EnrolmentResult(EnrolmentOutcome.Refused, reason));
         string hasComputer = Refusal("student_has_computer"), enrolled = Refusal("machine_already_enrolled"), other = Refusal("something_new");
         h.Expect(hasComputer != enrolled && hasComputer != other && enrolled != other && !hasComputer.Contains('_', StringComparison.Ordinal) && !enrolled.Contains('_', StringComparison.Ordinal), "a student who already has a computer and a computer already enrolled each reach the parent as a plain sentence of its own, never the server's code (W35-S3-AC4)");
         string[] refusals = [.. EnrolmentClient.ToldApart.Select(reason => SetupCopy.ForEnrolment(new EnrolmentResult(EnrolmentOutcome.Refused, reason)))];
         h.Expect(refusals.Distinct().Count() == EnrolmentClient.ToldApart.Count && !refusals.Contains(SetupCopy.ForEnrolment(new EnrolmentResult(EnrolmentOutcome.Refused, "something_new"))), "each refusal the server tells apart reaches the parent as a sentence of its own");
-        string[] all = [SetupCopy.WelcomeBody, SetupCopy.DisclosureBody, SetupCopy.BrowsersBody, SetupCopy.Firefox, SetupCopy.IndicatorBody, SetupCopy.DoneBody, .. refusals, .. Enum.GetValues<DeviceAnswer>().Select(SetupCopy.ForAnswer)];
+        string[] all = [SetupCopy.WelcomeBody, SetupCopy.DisclosureBody, SetupCopy.BrowsersBody, SetupCopy.CanBeAddedTo, SetupCopy.TorBrowser, SetupCopy.IndicatorBody, SetupCopy.DoneBody, .. refusals, .. Enum.GetValues<DeviceAnswer>().Select(SetupCopy.ForAnswer)];
         h.Expect(!all.Any(text => text.Contains('\u2014', StringComparison.Ordinal) || text.Contains("cannot be evaded", StringComparison.OrdinalIgnoreCase) || text.Contains("tamper", StringComparison.OrdinalIgnoreCase)), "no dash the house style forbids, and no promise that Toesig cannot be evaded");
+    }
+
+    // @ac(W50-S9-AC1) The browser step's words now that Toesig can be added to Firefox and the other top browsers (W48, ADR-0108): the Mac's
+    // lede; which browsers Toesig can be added to on Windows; those found here that are ready for it; any not reached, in the Mac's words;
+    // Tor Browser as one Toesig never works in, as the Mac says it. Never that Firefox cannot take it.
+    private static void BrowserWords(Harness h)
+    {
+        h.Section("the browser step says, in the Mac's words where it has them, which browsers Toesig can be added to on Windows and that it never works in Tor Browser (W50-S9-AC1)");
+
+        h.Equal(SetupCopy.BrowsersTitle, "Add Toesig to the browsers on this computer", "the step's title is the Mac's");
+        h.Equal(SetupCopy.BrowsersBody, "Toesig applies the school's website rules inside each browser it is added to, and it cannot see the browsers it is not in. Adding it to every browser your child uses is what makes the rules mean anything.", "its lede is the Mac's, word for word, and names no two browsers as the ones to add it to");
+        h.Equal(SetupCopy.CanBeAddedTo, "Toesig can be added to Google Chrome, Microsoft Edge, Brave, Chromium, Opera, Vivaldi, Arc and Firefox.", "it says which browsers Toesig can be added to on Windows, Firefox among them");
+        h.Equal(SetupCopy.TorBrowser, "Toesig does not work in Tor Browser, which is built to keep what is done in it private, so the school's website rules do not apply in it and your child's teacher cannot see its tabs. The teacher is told this, so nobody is told this computer is covered when it is not.", "Tor Browser is said as one Toesig never works in, in the Mac's words for why, as the Mac says Safari");
+        h.Equal(SetupCopy.NotAdded([new("Firefox", true, false)]), "Toesig was not added to Firefox. Your child's teacher will be told which browsers are covered and which are not, so nobody is told this computer is covered when it is not. You can add it later.", "a browser found and not reached is said in the Mac's words");
+        h.Expect(SetupCopy.NotAdded([new("Arc", true, false), new("Firefox", true, false)])?.StartsWith("Toesig was not added to Arc or Firefox. ", StringComparison.Ordinal) == true, "two are named with \"or\" between them");
+        h.Expect(SetupCopy.NotAdded([new("Opera", true, false), new("Google Chrome", true, true), new("Arc", true, false), new("Firefox", true, false), new("Tor Browser", false, false)])?.StartsWith("Toesig was not added to Opera, Arc or Firefox. ", StringComparison.Ordinal) == true, "and three with commas and \"or\" before the last, no serial comma, the ones reached and Tor Browser left out");
+
+        h.Equal(SetupCopy.FoundAndReady([new("Google Chrome", true, true)]), "Google Chrome was found on this computer and is ready for Toesig's extension.", "one browser found and ready for Toesig's extension is said so, never that it has the extension");
+        h.Equal(SetupCopy.FoundAndReady([new("Google Chrome", true, true), new("Microsoft Edge", true, true), new("Firefox", true, false), new("Opera", true, true), new("Tor Browser", false, false)]), "Google Chrome, Microsoft Edge and Opera were found on this computer and are ready for Toesig's extension.", "and several in one sentence, with no serial comma, those not reached and Tor Browser left out");
+        h.Expect(SetupCopy.FoundAndReady([new("Firefox", true, false), new("Tor Browser", false, false)]) is null, "and none ready, nothing is said ready");
+
+        BrowserCoverage[] found = [new("Google Chrome", true, true), new("Microsoft Edge", true, true), new("Firefox", true, false), new("Tor Browser", false, false)];
+        IReadOnlyList<string> said = SetupCopy.BrowserParagraphs(found);
+        h.Expect(said.SequenceEqual([SetupCopy.CanBeAddedTo + " Google Chrome and Microsoft Edge were found on this computer and are ready for Toesig's extension.", SetupCopy.NotAdded(found)!, SetupCopy.TorBrowser]), "under the lede: which browsers it can be added to with those found here and ready, then any found and not reached, then Tor Browser, as the Mac says Safari last");
+        h.Expect(SetupCopy.BrowserParagraphs([new("Firefox", true, false), new("Tor Browser", false, false)]).SequenceEqual([SetupCopy.CanBeAddedTo, SetupCopy.NotAdded([new("Firefox", true, false)])!, SetupCopy.TorBrowser]), "found and none reached: each named as not added, nothing said ready");
+        h.Expect(SetupCopy.BrowserParagraphs([new("Tor Browser", false, false)]).SequenceEqual([SetupCopy.CanBeAddedTo + " None of these browsers was found on this computer.", SetupCopy.TorBrowser]), "none found is said so, never left blank; Tor Browser is still said");
+        h.Expect(SetupCopy.BrowserParagraphs([]).SequenceEqual([SetupCopy.CanBeAddedTo + " None of these browsers was found on this computer.", SetupCopy.TorBrowser]), "and Tor Browser is said whatever was found, since it is not looked for");
+
+        string[] words = [SetupCopy.BrowsersTitle, SetupCopy.BrowsersBody, .. said, .. SetupCopy.BrowserParagraphs([])];
+        h.Expect(!words.Any(text => text.Contains("cannot be added to Firefox", StringComparison.Ordinal) || text.Contains(" yet", StringComparison.Ordinal)), "nothing says Toesig cannot be added to Firefox, or not yet");
+        h.Expect(!words.Any(text => text.Contains("Add it to Microsoft Edge and Google Chrome", StringComparison.Ordinal)), "nor names Edge and Chrome as the browsers to add it to");
+        string[] overclaims = [.. words.Where(text => Overclaim.Rule.IsMatch(text))];
+        h.Expect(overclaims.Length == 0, overclaims.Length == 0 ? "and none of these words claims more than is true" : "overclaims: " + string.Join(" / ", overclaims));
+        h.Expect(words.All(text => !text.Contains('\u2014', StringComparison.Ordinal) && !text.Contains('\u2013', StringComparison.Ordinal)) && !words.Any(text => System.Text.RegularExpressions.Regex.IsMatch(text, @", (and|or) [A-Z]")), "and none uses a dash the house style refuses, or a serial comma before the last browser");
+    }
+
+    // @ac(W50-S9-AC1) The browsers setup lists as found on the computer: Firefox, Opera, Vivaldi, Arc and Chromium beside Chrome, Edge and
+    // Brave, each where its installer puts its program, read from folders of the test's own; another edition, Tor Browser and a profile left
+    // behind by a browser since removed are never taken for one of them.
+    private static void BrowsersFound(Harness h)
+    {
+        h.Section("setup finds the browsers Toesig can be added to on this computer, Firefox, Opera, Vivaldi, Arc and Chromium beside Chrome, Edge and Brave (W50-S9-AC1)");
+
+        string root = Path.Combine(Path.GetTempPath(), "toesig-browsers-" + Guid.NewGuid().ToString("N"));
+        SetupBrowserFolders Folders(string name) => new(Path.Combine(root, name, "Program Files"), Path.Combine(root, name, "Program Files (x86)"), Path.Combine(root, name, "Local"));
+        string Names(SetupBrowserFolders folders) => string.Join(", ", SetupBrowsers.Found(folders).Select(b => b.Name));
+        try
+        {
+            h.Equal(string.Join(", ", SetupBrowsers.Supported.Select(b => b.Name)), "Google Chrome, Microsoft Edge, Brave, Chromium, Opera, Vivaldi, Arc, Firefox", "setup's own list of the browsers Toesig can be added to, in the order the step names them");
+
+            SetupBrowserFolders none = Folders("none");
+            h.Equal(Names(none), "", "nothing installed: none found");
+
+            SetupBrowserFolders every = Folders("every");
+            Plant(every.ProgramFilesX86, @"Google\Chrome\Application\chrome.exe");
+            Plant(every.ProgramFilesX86, @"Microsoft\Edge\Application\msedge.exe");
+            Plant(every.ProgramFiles, @"BraveSoftware\Brave-Browser\Application\brave.exe");
+            Plant(every.LocalApplicationData, @"Chromium\Application\chrome.exe");
+            Plant(every.LocalApplicationData, @"Programs\Opera\launcher.exe");
+            Plant(every.LocalApplicationData, @"Vivaldi\Application\vivaldi.exe");
+            Directory.CreateDirectory(Path.Combine(every.LocalApplicationData, @"Packages\TheBrowserCompany.Arc_ttt1ap7aakyb4"));
+            Plant(every.ProgramFiles, @"Mozilla Firefox\firefox.exe");
+            h.Equal(Names(every), "Google Chrome, Microsoft Edge, Brave, Chromium, Opera, Vivaldi, Arc, Firefox", "each installed where its installer puts it is found, in the step's order");
+
+            SetupBrowserFolders perUser = Folders("per-user");
+            Plant(perUser.LocalApplicationData, @"Google\Chrome\Application\chrome.exe");
+            Plant(perUser.LocalApplicationData, @"BraveSoftware\Brave-Browser\Application\brave.exe");
+            Plant(perUser.LocalApplicationData, @"Mozilla Firefox\firefox.exe");
+            Plant(perUser.ProgramFiles, @"Microsoft\Edge\Application\msedge.exe");
+            Plant(perUser.ProgramFiles, @"Vivaldi\Application\vivaldi.exe");
+            Plant(perUser.ProgramFiles, @"Opera\launcher.exe");
+            h.Equal(Names(perUser), "Google Chrome, Microsoft Edge, Brave, Opera, Vivaldi, Firefox", "those installed for this user alone are found too, as are Edge, Vivaldi and Opera in the 64-bit folder");
+
+            SetupBrowserFolders store = Folders("store");
+            Directory.CreateDirectory(Path.Combine(store.LocalApplicationData, @"Packages\Mozilla.Firefox_n80bbvh6b1yt2"));
+            h.Equal(Names(store), "Firefox", "Firefox from the Microsoft Store is found by its package's folder");
+            SetupBrowserFolders nightly = Folders("nightly");
+            Plant(nightly.ProgramFiles, @"Firefox Nightly\firefox.exe");
+            Plant(nightly.LocalApplicationData, @"Firefox Developer Edition\firefox.exe");
+            h.Equal(Names(nightly), "Firefox", "and Firefox Nightly or Developer Edition, which read Firefox's registration, is found as Firefox, as the Mac counts them");
+
+            SetupBrowserFolders others = Folders("others");
+            Plant(others.LocalApplicationData, @"Google\Chrome SxS\Application\chrome.exe");
+            Plant(others.ProgramFiles, @"Google\Chrome Beta\Application\chrome.exe");
+            Plant(others.ProgramFilesX86, @"Microsoft\Edge Dev\Application\msedge.exe");
+            Plant(others.LocalApplicationData, @"BraveSoftware\Brave-Browser-Nightly\Application\brave.exe");
+            Plant(others.LocalApplicationData, @"Programs\Opera GX\launcher.exe");
+            Plant(others.LocalApplicationData, @"Tor Browser\Browser\firefox.exe");
+            Plant(others.LocalApplicationData, @"Mozilla\Firefox\profiles.ini");
+            Plant(others.LocalApplicationData, @"Google\Chrome\User Data\Local State");
+            h.Equal(Names(others), "", "another edition (Chrome Canary or Beta, Edge Dev, Brave Nightly, Opera GX), Tor Browser and a profile left behind by a browser since removed are none of them");
+
+            // Folders not named in full, as Windows gives an empty one where it has none: never read from wherever setup was started.
+            string elsewhere = Path.Combine(root, "elsewhere");
+            Plant(elsewhere, @"Program Files\Google\Chrome\Application\chrome.exe");
+            Plant(elsewhere, @"Local\Mozilla Firefox\firefox.exe");
+            string started = System.Environment.CurrentDirectory;
+            try
+            {
+                System.Environment.CurrentDirectory = elsewhere;
+                h.Equal(Names(new SetupBrowserFolders("", "Program Files", "Local")), "", "a folder Windows does not name in full is never looked in, so nothing is found from wherever setup was started");
+            }
+            finally
+            {
+                System.Environment.CurrentDirectory = started;
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    // @ac(W50-S9-AC1) A browser found is said to be ready for Toesig's extension only where it would find the bridge: the keys it reads under
+    // the Windows user's own Software key, in its own order, the first one there deciding, on a registry key of the test's own.
+    private static void BrowsersReached(Harness h)
+    {
+        h.Section("a browser found is ready for Toesig's extension only where it would find the bridge, read as each browser reads its keys (W50-S9-AC1)");
+
+        string subkey = @"Software\ToesigTests\" + Guid.NewGuid().ToString("N");
+        string folder = Path.Combine(Path.GetTempPath(), "toesig-reached-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        string manifest = Path.Combine(folder, NativeMessagingRegistration.HostName + ".json");
+        File.WriteAllText(manifest, "{}");
+        try
+        {
+            using RegistryKey root = Registry.CurrentUser.CreateSubKey(subkey, writable: true);
+            string Reached() => string.Join(", ", SetupBrowsers.Supported.Where(b => SetupBrowsers.Reached(root, b)).Select(b => b.Name));
+            void Point(string browserKey, string named)
+            {
+                using RegistryKey host = root.CreateSubKey(browserKey + @"\NativeMessagingHosts\" + NativeMessagingRegistration.HostName, writable: true);
+                host.SetValue("", named, RegistryValueKind.String);
+            }
+
+            h.Equal(Reached(), "", "nothing registered: no browser is ready");
+            Point(@"Software\Google\Chrome", manifest);
+            h.Equal(Reached(), "Google Chrome, Microsoft Edge, Brave, Chromium, Opera, Vivaldi, Arc", "Chrome's key reaches every Chromium browser, Edge after its own; Firefox does not read it");
+            Point(@"Software\Mozilla", manifest);
+            h.Equal(Reached(), "Google Chrome, Microsoft Edge, Brave, Chromium, Opera, Vivaldi, Arc, Firefox", "Mozilla's key reaches Firefox");
+            Point(@"Software\Microsoft\Edge", Path.Combine(folder, "gone.json"));
+            h.Equal(Reached(), "Google Chrome, Brave, Chromium, Opera, Vivaldi, Arc, Firefox", "Edge reads only the first key it finds: its own, naming a manifest that is not there, leaves it not ready though Chrome's is there");
+            root.CreateSubKey(@"Software\Chromium\NativeMessagingHosts\" + NativeMessagingRegistration.HostName).Dispose();
+            h.Equal(Reached(), "Google Chrome, Opera, Firefox", "and a Chromium key that names no manifest leaves not ready the browsers that read it before Chrome's (Brave, Chromium, Vivaldi and Arc)");
+            // Read from the manifest's own folder, where a path that is not a full one would find it.
+            Point(@"Software\Chromium", Path.GetFileName(manifest));
+            string started = System.Environment.CurrentDirectory;
+            try
+            {
+                System.Environment.CurrentDirectory = folder;
+                h.Equal(Reached(), "Google Chrome, Opera, Firefox", "as does one naming a manifest by a path that is not a full one, wherever setup was started");
+            }
+            finally
+            {
+                System.Environment.CurrentDirectory = started;
+            }
+        }
+        finally
+        {
+            Registry.CurrentUser.DeleteSubKeyTree(subkey, throwOnMissingSubKey: false);
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    // A program (a file) at the path under the folder given, with the folders above it made.
+    private static void Plant(string folder, string path)
+    {
+        string file = Path.Combine(folder, path);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllBytes(file, [0x4D, 0x5A]);
     }
 
     private static void Startup(Harness h)
@@ -318,7 +492,12 @@ internal static class SetupTests
             h.Expect(ui.Run(() => window.ActionEnabled) && ui.Run(() => window.ActionText) == SetupCopy.AcceptButton && ui.Run(() => window.Hint).Length == 0, "scrolled to its end, it opens, and the line saying why goes");
             Press(ui, window);
             h.Expect(ui.Run(() => window.StepShown) == SetupStep.Browsers && steps.Accepted.SingleOrDefault() == ("Thandi Mokoena", "Mother", 9), "accepting sends the name, the relationship and the version read, and goes to the browsers");
-            h.Expect(ui.Run(() => window.BrowsersText).Contains("Microsoft Edge: ready for Toesig's extension", StringComparison.Ordinal) && ui.Run(() => window.BrowsersText).Contains(SetupCopy.Firefox, StringComparison.Ordinal), "the browsers step says which browsers have Toesig, and that it cannot be added to Firefox");
+            // @ac(W50-S9-AC1) The step as drawn: the copy's paragraphs, which name the browsers Toesig can be added to, those found here and
+            // Tor Browser; nothing in them says Firefox cannot take it.
+            string browsersText = ui.Run(() => window.BrowsersText);
+            h.Expect(browsersText == string.Join(System.Environment.NewLine + System.Environment.NewLine, SetupCopy.BrowserParagraphs(flow.Browsers)), "the browsers step draws the copy's paragraphs, each apart");
+            h.Expect(browsersText.Contains("Toesig can be added to Google Chrome, Microsoft Edge, Brave, Chromium, Opera, Vivaldi, Arc and Firefox.", StringComparison.Ordinal) && browsersText.Contains("Google Chrome, Microsoft Edge and Firefox were found on this computer and are ready for Toesig's extension.", StringComparison.Ordinal), "and says which browsers Toesig can be added to, and which found here are ready for it, Firefox among them");
+            h.Expect(browsersText.Contains("Toesig does not work in Tor Browser", StringComparison.Ordinal) && !browsersText.Contains("cannot be added to Firefox", StringComparison.Ordinal), "and that Tor Browser is one it never works in, never that Firefox cannot take it");
             Press(ui, window);
             h.Expect(ui.Run(() => window.StepShown) == SetupStep.Indicator && Eventually.Reaches(() => Last(previews) ? 1 : 0, 1), "the indicator step shows the real bar as a preview");
             h.Expect(steps.StartupWrites == 0, "and nothing is set to start until the parent has seen it");
@@ -389,20 +568,28 @@ internal static class SetupTests
                 ?? throw new InvalidOperationException("the test's configuration is refused");
             using var http = new HttpClient();
             var store = new CredentialStore(Path.Combine(folder, "credential"));
-            var steps = new WindowsSetupSteps(where, store, http, "0.1.0", folder, Path.Combine(folder, "native"), root, Path.Combine(folder, "launch.json"), new SetupBranding(Path.Combine(folder, "theme")), _ => { });
+            // The computer's browsers in folders of the test's own (W50-S9-AC1): Chrome, Edge, Opera and Firefox installed, nothing else.
+            var browsers = new SetupBrowserFolders(Path.Combine(folder, "pf"), Path.Combine(folder, "pf86"), Path.Combine(folder, "local"));
+            Plant(browsers.ProgramFilesX86, @"Google\Chrome\Application\chrome.exe");
+            Plant(browsers.ProgramFilesX86, @"Microsoft\Edge\Application\msedge.exe");
+            Plant(browsers.LocalApplicationData, @"Programs\Opera\launcher.exe");
+            Plant(browsers.ProgramFiles, @"Mozilla Firefox\firefox.exe");
+            var steps = new WindowsSetupSteps(where, store, http, "0.1.0", folder, Path.Combine(folder, "native"), root, Path.Combine(folder, "launch.json"), new SetupBranding(Path.Combine(folder, "theme")), _ => { }, browsers: browsers);
             h.Expect(!steps.CredentialKept(), "no credential is kept before the code");
             store.Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
             h.Expect(steps.CredentialKept(), "one saved is read as kept");
             steps.ForgetCredential();
             h.Expect(!steps.CredentialKept() && !File.Exists(store.Path), "and one the server no longer knows is forgotten, so a new code can be entered");
             IReadOnlyList<BrowserCoverage> none = steps.AddToBrowsers();
-            h.Expect(none.All(b => !b.Added) && none.Any(b => b.Name == "Firefox" && !b.Supported), "with no bridge installed, no browser is reached, and that is what is said");
+            // @ac(W50-S9-AC1) The browsers found on this computer, each one Toesig can be added to, then Tor Browser as one it never works in.
+            h.Equal(string.Join(", ", none.Select(b => $"{b.Name} {b.Supported} {b.Added}")), "Google Chrome True False, Microsoft Edge True False, Opera True False, Firefox True False, Tor Browser False False", "with no bridge installed, the browsers found are said, each one Toesig can be added to and none reached, then Tor Browser, which it never works in");
             h.Expect(Throws<IOException>(steps.WriteStartupEntry) && StartupEntry.Read(root) is null, "with no supervisor installed, nothing is set to start, and setup says so");
 
             File.WriteAllBytes(Path.Combine(folder, "Toesig.Bridge.exe"), [0x4D, 0x5A]);
             File.WriteAllBytes(Path.Combine(folder, "Toesig.Supervisor.exe"), [0x4D, 0x5A]);
             IReadOnlyList<BrowserCoverage> added = steps.AddToBrowsers();
-            h.Expect(added.Where(b => b.Supported).All(b => b.Added) && added.Count(b => b.Supported) == 3 && NativeMessagingRegistration.Browsers.All(b => root.OpenSubKey(b.Key) is not null), "installed, the bridge is registered under this user's own keys for Chrome, Edge and Brave, each reported");
+            h.Expect(NativeMessagingRegistration.Browsers.All(b => root.OpenSubKey(b.Key) is not null), "installed, the bridge is registered under this user's own keys");
+            h.Expect(string.Join(", ", added.Select(b => b.Name)) == "Google Chrome, Microsoft Edge, Opera, Firefox, Tor Browser" && added.Where(b => b.Supported).All(b => b.Added == SetupBrowsers.Reached(root, SetupBrowsers.Supported.Single(s => s.Name == b.Name))) && added.Where(b => b.Name is "Google Chrome" or "Microsoft Edge" or "Opera").All(b => b.Added), "and each browser found is said to be ready exactly where it would find the bridge: Chrome, Edge and Opera by Chrome's and Edge's keys, Firefox by Mozilla's once it is written");
             steps.WriteStartupEntry();
             h.Expect(StartupEntry.Read(root) == $"\"{Path.Combine(folder, "Toesig.Supervisor.exe")}\"", "and the startup entry names the supervisor installed beside the agent");
         }
@@ -1912,7 +2099,7 @@ internal static class SetupTests
             return Hold?.Task ?? Task.FromResult(AcceptAnswer);
         }
 
-        public IReadOnlyList<BrowserCoverage> AddToBrowsers() => [new("Microsoft Edge", true, true), new("Google Chrome", true, true), new("Firefox", false, false)];
+        public IReadOnlyList<BrowserCoverage> AddToBrowsers() => [new("Google Chrome", true, true), new("Microsoft Edge", true, true), new("Firefox", true, true), new("Tor Browser", false, false)];
 
         public int Forgotten { get; private set; }
 

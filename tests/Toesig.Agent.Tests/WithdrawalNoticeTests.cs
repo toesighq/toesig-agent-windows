@@ -23,6 +23,7 @@ internal static class WithdrawalNoticeTests
     public static void Run(Harness h)
     {
         Words(h);
+        BrowserStep(h);
         Window(h);
         Sizes(h);
     }
@@ -37,7 +38,7 @@ internal static class WithdrawalNoticeTests
         h.Equal(WithdrawalCopy.FromServer("\u200B\u202E", null).Headline, WithdrawalCopy.Headline, "a headline with nothing left once cleaned is the protocol's own");
         h.Expect(WithdrawalCopy.HowToRemove.Contains("Settings", StringComparison.Ordinal) && WithdrawalCopy.HowToRemove.Contains("Apps", StringComparison.Ordinal) && WithdrawalCopy.HowToRemove.Contains("Uninstall", StringComparison.Ordinal), "the steps are Windows': Settings, Apps, Uninstall");
         h.Expect(!WithdrawalCopy.HowToRemove.Contains("Finder", StringComparison.Ordinal) && !WithdrawalCopy.HowToRemove.Contains("Bin", StringComparison.Ordinal), "and name nothing a Windows computer does not have");
-        h.Expect(WithdrawalCopy.HowToRemove.Contains("extensions", StringComparison.Ordinal) && !WithdrawalCopy.HowToRemove.Contains("Nothing else needs uninstalling", StringComparison.Ordinal), "and name the browser extension, which the uninstall leaves in each browser, never saying nothing else needs removing");
+        h.Expect(WithdrawalCopy.HowToRemove.Contains("Extensions or Add-ons page", StringComparison.Ordinal) && !WithdrawalCopy.HowToRemove.Contains("Nothing else needs uninstalling", StringComparison.Ordinal), "and name the browser extension, which the uninstall leaves in each browser, never saying nothing else needs removing");
 
         // ADR-0022's self-disable decides one sentence: only when this copy's startup entry is there and could not be removed is the household
         // told Toesig will start again, since then the server's "will not start again" is not so here (the senior review of W35's fifty-first
@@ -48,6 +49,18 @@ internal static class WithdrawalNoticeTests
         string[] overclaims = [.. WithdrawalCopy.All.Where(text => Overclaim.Rule.IsMatch(text))];
         h.Expect(overclaims.Length == 0, overclaims.Length == 0 ? "no word of the notice's own claims more than is true" : "overclaims: " + string.Join(" / ", overclaims));
         h.Expect(WithdrawalCopy.All.All(text => !text.Contains('\u2014', StringComparison.Ordinal) && !text.Contains('\u2013', StringComparison.Ordinal)), "and none uses a dash the house style refuses");
+    }
+
+    // @ac(W50-S9-AC2) The step for the browser's half, since Toesig can be added to eight browsers (W48, ADR-0108): D183's words, the
+    // protocol's Windows step, word for word, in place of naming Edge and Chrome alone; Firefox's page is called Add-ons.
+    private static void BrowserStep(Harness h)
+    {
+        h.Section("the withdrawal's step for the browser's half says any browser, in the words of D183 and the protocol's Windows step, never Edge and Chrome alone (W50-S9-AC2)");
+
+        h.Equal(WithdrawalCopy.BrowserStep, "If Toesig was added to a browser, open that browser's Extensions or Add-ons page and choose Remove beside Toesig.", "the step is D183's, word for word");
+        h.Equal(WithdrawalCopy.HowToRemove, "You can now remove Toesig from this computer: open Settings, go to Apps, find Toesig in the list of installed apps and choose Uninstall. If Toesig was added to a browser, open that browser's Extensions or Add-ons page and choose Remove beside Toesig.", "and the notice's steps end with it, word for word, after Windows' own steps for the program");
+        h.Expect(!WithdrawalCopy.HowToRemove.Contains("Microsoft Edge", StringComparison.Ordinal) && !WithdrawalCopy.HowToRemove.Contains("Google Chrome", StringComparison.Ordinal) && !WithdrawalCopy.HowToRemove.Contains("Chrome or Edge", StringComparison.Ordinal), "naming no browser alone, so a family with Toesig in Firefox, Brave or another is told too");
+        h.Expect(WithdrawalCopy.All.Contains(WithdrawalCopy.HowToRemove), "and it is among the words the honesty check walks");
     }
 
     private static void Window(Harness h)

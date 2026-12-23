@@ -768,12 +768,7 @@ public sealed class SetupWindow : Form
                 break;
             case SetupStep.Browsers:
                 Present(step, SetupCopy.BrowsersTitle, SetupCopy.BrowsersBody, "Continue");
-                _browsers.Text = string.Join(Environment.NewLine + Environment.NewLine, new[]
-                {
-                    string.Join(Environment.NewLine, _flow.Browsers.Where(b => b.Supported).Select(b => $"{b.Name}: {(b.Added ? "ready for Toesig's extension" : "not reached")}")),
-                    SetupCopy.Firefox,
-                    SetupCopy.NotAdded(_flow.Browsers) ?? "",
-                }.Where(words => words.Length > 0));
+                _browsers.Text = string.Join(Environment.NewLine + Environment.NewLine, SetupCopy.BrowserParagraphs(_flow.Browsers));
                 break;
             case SetupStep.Indicator:
                 Present(step, SetupCopy.IndicatorTitle, SetupCopy.IndicatorBody, SetupCopy.SeenButton);

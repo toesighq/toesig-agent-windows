@@ -12,12 +12,19 @@ public static class WithdrawalCopy
     public const string Headline = "Supervision has stopped on this computer";
 
     /// <summary>
+    /// The step for the extension in a browser, which the uninstall leaves: D183's words, the protocol's own Windows step, naming any browser
+    /// (W50-S9-AC2). Until W50 it named Microsoft Edge and Google Chrome alone, two of the eight browsers Toesig can be added to since W48
+    /// (ADR-0108), and Firefox calls its page Add-ons.
+    /// </summary>
+    public const string BrowserStep = "If Toesig was added to a browser, open that browser's Extensions or Add-ons page and choose Remove beside Toesig.";
+
+    /// <summary>
     /// How to remove Toesig from a Windows computer, in place of the server's steps for a Mac. The uninstall removes the program, its data, its
-    /// startup entry and the browsers' link to it; the extension itself stays in each browser it was added to until it is removed there, so it
-    /// is named (the reviews of W35's fifty-first milestone: "nothing else needs uninstalling" was not true).
+    /// startup entry and the browsers' link to it; the extension itself stays in each browser it was added to until it is removed there, so
+    /// how to remove it there is said last (the reviews of W35's fifty-first milestone: "nothing else needs uninstalling" was not true).
     /// </summary>
     public const string HowToRemove =
-        "You can now remove Toesig from this computer: open Settings, go to Apps, find Toesig in the list of installed apps and choose Uninstall. If Toesig was added to Microsoft Edge or Google Chrome, remove it from each browser's extensions too.";
+        "You can now remove Toesig from this computer: open Settings, go to Apps, find Toesig in the list of installed apps and choose Uninstall. " + BrowserStep;
 
     /// <summary>
     /// Said only when the agent could not remove its own startup entry (ADR-0022's self-disable failed): the server's body says Toesig will not

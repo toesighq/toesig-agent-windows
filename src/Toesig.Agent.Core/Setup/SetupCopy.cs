@@ -90,10 +90,62 @@ public static class SetupCopy
 
     public const string BrowsersTitle = "Add Toesig to the browsers on this computer";
 
-    public const string BrowsersBody = "Toesig applies the school's website rules inside each browser it is added to, and it cannot see the browsers it is not in. Add it to Microsoft Edge and Google Chrome.";
+    // The Mac's words (W50-S9-AC1): until W50 the last sentence was "Add it to Microsoft Edge and Google Chrome.", two of the eight browsers
+    // Toesig can be added to since W48 (ADR-0108).
+    public const string BrowsersBody = "Toesig applies the school's website rules inside each browser it is added to, and it cannot see the browsers it is not in. Adding it to every browser your child uses is what makes the rules mean anything.";
 
-    /// <summary>Firefox, which the extension cannot yet be added to on Windows, said as plainly as the Mac says Safari.</summary>
-    public const string Firefox = "Toesig cannot be added to Firefox yet, so the school's website rules do not apply in it and your child's teacher cannot see its tabs. The teacher is told this, so nobody is told this computer is covered when it is not.";
+    /// <summary>Which browsers Toesig can be added to on Windows, named from setup's own list (SetupBrowsers), with no serial comma.</summary>
+    public static string CanBeAddedTo { get; } = $"Toesig can be added to {Listed([.. SetupBrowsers.Supported.Select(browser => browser.Name)], "and")}.";
+
+    /// <summary>None of the browsers Toesig can be added to was found: said, so the step never leaves the parent to guess.</summary>
+    public const string NoneFound = "None of these browsers was found on this computer.";
+
+    /// <summary>
+    /// The browsers found on this computer that would find the bridge, named in one sentence as ready for Toesig's extension, never as having
+    /// it, since the extension is added in the browser; null when none would. One sentence rather than a line each, so the step still fits
+    /// its window at Windows' own text size, as on the Mac.
+    /// </summary>
+    public static string? FoundAndReady(IReadOnlyList<BrowserCoverage> browsers)
+    {
+        ArgumentNullException.ThrowIfNull(browsers);
+        string[] ready = [.. browsers.Where(b => b.Supported && b.Added).Select(b => b.Name)];
+        return ready.Length switch
+        {
+            0 => null,
+            1 => $"{ready[0]} was found on this computer and is ready for Toesig's extension.",
+            _ => $"{Listed(ready, "and")} were found on this computer and are ready for Toesig's extension.",
+        };
+    }
+
+    /// <summary>
+    /// Tor Browser, which Toesig never works in, said as plainly as the Mac says Safari and in the Mac's own words for why (the macOS agent's
+    /// BrowserIdentity). Said whatever was found, since setup does not look for it: it runs from wherever it was unpacked. Until W50 this
+    /// place said "Toesig cannot be added to Firefox yet", which since W48 it can.
+    /// </summary>
+    public const string TorBrowser = "Toesig does not work in Tor Browser, which is built to keep what is done in it private, so the school's website rules do not apply in it and your child's teacher cannot see its tabs. The teacher is told this, so nobody is told this computer is covered when it is not.";
+
+    /// <summary>
+    /// What the browser step says under its lede, a paragraph at a time (W50-S9-AC1): which browsers Toesig can be added to, with those found
+    /// on this computer and ready for Toesig's extension, or that none was found; any found and not reached, in the Mac's words; Tor Browser
+    /// last, as the Mac says Safari last.
+    /// </summary>
+    public static IReadOnlyList<string> BrowserParagraphs(IReadOnlyList<BrowserCoverage> browsers)
+    {
+        ArgumentNullException.ThrowIfNull(browsers);
+        string here = !browsers.Any(browser => browser.Supported) ? $" {NoneFound}" : FoundAndReady(browsers) is { } ready ? $" {ready}" : "";
+        List<string> said = [CanBeAddedTo + here];
+        if (NotAdded(browsers) is { } missed)
+        {
+            said.Add(missed);
+        }
+
+        said.Add(TorBrowser);
+        return said;
+    }
+
+    // Names one after another, "A", "A or B", "A, B or C", with no serial comma, as the Mac's family lines list browsers.
+    private static string Listed(string[] names, string conjunction) =>
+        names.Length < 2 ? string.Concat(names) : $"{string.Join(", ", names[..^1])} {conjunction} {names[^1]}";
 
     public const string IndicatorTitle = "What your child will see";
 
@@ -126,14 +178,17 @@ public static class SetupCopy
 
     public const string StartupNotWritten = "Toesig could not set itself to start when you sign in. Please try again.";
 
-    /// <summary>The browsers that were not reached, said as the Mac says them; none when every supported browser was.</summary>
+    /// <summary>
+    /// The browsers found and not reached, in the Mac's words (its browserPartial), named "A, B or C"; none when every one found was. Until W50
+    /// it lacked the Mac's "so nobody is told this computer is covered when it is not" (W50-S9-AC1).
+    /// </summary>
     public static string? NotAdded(IReadOnlyList<BrowserCoverage> browsers)
     {
         ArgumentNullException.ThrowIfNull(browsers);
         string[] missed = [.. browsers.Where(b => b.Supported && !b.Added).Select(b => b.Name)];
         return missed.Length == 0
             ? null
-            : $"Toesig was not added to {string.Join(" or ", missed)}. Your child's teacher will be told which browsers are covered and which are not. You can add it later.";
+            : $"Toesig was not added to {Listed(missed, "or")}. Your child's teacher will be told which browsers are covered and which are not, so nobody is told this computer is covered when it is not. You can add it later.";
     }
 
     // Three sentences for the three ways a connection is not made secure, in the Mac's words (W35-S22-AC11, the Mac's W18-S7-AC2): each
