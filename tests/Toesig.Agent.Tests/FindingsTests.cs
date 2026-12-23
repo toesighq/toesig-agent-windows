@@ -131,6 +131,7 @@ internal static class FindingsTests
         h.Equal(cut, new string('V', LayerThree.NameLimit) + " is installed and enabled in Firefox.", "a name is cut to 100 characters, so one long name cannot crowd out the rest");
         string emoji = string.Concat(Enumerable.Repeat("\U0001F600", 60));
         h.Expect(LayerThree.Fitted(emoji, LayerThree.NameLimit) is { Length: 100 } kept && !char.IsHighSurrogate(kept[^1]), "and cut between characters, never inside one");
+        h.Expect(LayerThree.Fitted("a" + emoji, LayerThree.NameLimit) is { Length: 99 } odd && !char.IsHighSurrogate(odd[^1]), "where a character would straddle the hundredth place, it is left out whole (99 here), never split or let past the limit");
 
         (string Browser, string Name)[] many = [.. Enumerable.Range(0, 30).Select(i => ("Google Chrome", $"VPN number {i:00}"))];
         string? held = LayerThree.Detail(many);
