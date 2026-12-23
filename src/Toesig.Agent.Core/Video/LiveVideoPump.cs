@@ -31,9 +31,11 @@ public interface ILiveVideoEncoding : IDisposable
 /// Live video's frames, taken from the screen at the span's frame rate and given to the encoder (ADR-0070, ADR-0089 decisions 1 and 6), as
 /// the macOS agent's source gives them: a frame whenever the screen changed; on a still screen its last picture again once a second, so the
 /// proctor's view does not read a quiet screen as a dead stream; nothing while Windows shows what cannot be captured, so the view says there
-/// is no live picture rather than show a frozen one. A display that changes size is encoded again from a keyframe at its new size, by a new
-/// encoder. Three failures in a row, of the screen or of the encoder, end the span as a failure, said by which. Nothing is kept: each frame
-/// is the screen's own memory, reused.
+/// is no live picture rather than show a frozen one. While the screen's lock says locked (W50-S7, D156) the screen is not taken and nothing
+/// is encoded, asked at every turn and again once the frame is taken, and the first turn after the unlock takes a fresh picture as a
+/// keyframe, as the Mac's live video asks its encoder for one. A display that changes size is encoded again from a keyframe at its new size,
+/// by a new encoder. Three failures in a row, of the screen or of the encoder, end the span as a failure, said by which. Nothing is kept:
+/// each frame is the screen's own memory, reused.
 /// </summary>
 public sealed class LiveVideoPump : IDisposable
 {
@@ -59,17 +61,22 @@ public sealed class LiveVideoPump : IDisposable
     private int _failures;
     private bool _ended;
 
-    private LiveVideoPump(ILiveVideoScreen screen, Func<int, int, (ILiveVideoEncoding?, string?)> open, int maximumWidth, Action<string> failed, TimeProvider time)
+    // The screen's lock (W50-S7), and whether a turn found it locked, so the first turn after the unlock takes a fresh keyframe. Under the gate.
+    private readonly IScreenLock? _screenLock;
+    private bool _heldForLock;
+
+    private LiveVideoPump(ILiveVideoScreen screen, Func<int, int, (ILiveVideoEncoding?, string?)> open, int maximumWidth, Action<string> failed, TimeProvider time, IScreenLock? screenLock)
     {
-        (_screen, _open, _maximumWidth, _failed, _time) = (screen, open, maximumWidth, failed, time);
+        (_screen, _open, _maximumWidth, _failed, _time, _screenLock) = (screen, open, maximumWidth, failed, time, screenLock);
         _started = time.GetTimestamp();
     }
 
     /// <summary>
     /// A pump for the main display no wider than <paramref name="maximumWidth"/>, its encoder opened now at the display's size by
-    /// <paramref name="open"/> (the width and height given), or null with why.
+    /// <paramref name="open"/> (the width and height given), or null with why. Nothing is taken or encoded while <paramref name="screenLock"/>
+    /// says locked (none in a test that has none).
     /// </summary>
-    public static LiveVideoPump? Start(ILiveVideoScreen screen, Func<int, int, (ILiveVideoEncoding? Encoder, string? Why)> open, int maximumWidth, Action<string> failed, TimeProvider time, out string? why)
+    public static LiveVideoPump? Start(ILiveVideoScreen screen, Func<int, int, (ILiveVideoEncoding? Encoder, string? Why)> open, int maximumWidth, Action<string> failed, TimeProvider time, out string? why, IScreenLock? screenLock = null)
     {
         ArgumentNullException.ThrowIfNull(screen);
         ArgumentNullException.ThrowIfNull(open);
@@ -86,7 +93,7 @@ public sealed class LiveVideoPump : IDisposable
         }
 
         screen.Restart();
-        return new LiveVideoPump(screen, open, maximumWidth, failed, time) { _encoder = encoder, _size = size };
+        return new LiveVideoPump(screen, open, maximumWidth, failed, time, screenLock) { _encoder = encoder, _size = size };
     }
 
     /// <summary>Whether its encoder is open: from its start until it is closed or fails.</summary>
@@ -115,11 +122,33 @@ public sealed class LiveVideoPump : IDisposable
                 return;
             }
 
+            // Locked (W50-S7-AC1, D156): the screen is not taken and nothing is encoded, not even its last picture again.
+            if (Locked())
+            {
+                return;
+            }
+
+            if (_heldForLock)
+            {
+                // The first turn after the unlock (W50-S7-AC2): what live video last took is forgotten, so a still screen gives a picture at
+                // once, and that picture is a keyframe, so the stream starts again from it.
+                _heldForLock = false;
+                _screen.Restart();
+                Keyframe();
+            }
+
             // What failed this turn, if anything: taking the screen, or the encoder taking the frame.
             string? what = "the screen could not be captured";
             try
             {
                 Nv12Frame? frame = _screen.Take(_maximumWidth);
+
+                // Taken as the screen locked: not encoded, and the unlock takes a fresh one in its place.
+                if (Locked())
+                {
+                    return;
+                }
+
                 long now = _time.GetTimestamp();
                 what = "the encoder refused a frame";
                 if (frame is not null)
@@ -181,6 +210,18 @@ public sealed class LiveVideoPump : IDisposable
             _ended = true;
             Close();
         }
+    }
+
+    // Under the gate: whether the screen is locked now; if so, held for the unlock.
+    private bool Locked()
+    {
+        if (!ScreenLock.Read(_screenLock))
+        {
+            return false;
+        }
+
+        _heldForLock = true;
+        return true;
     }
 
     // Under the gate: the frame encoded at a time later than the last, as the encoder requires.

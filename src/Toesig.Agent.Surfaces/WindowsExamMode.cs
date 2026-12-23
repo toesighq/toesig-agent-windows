@@ -42,13 +42,14 @@ public static class WindowsExamMode
 
     /// <summary>
     /// The camera of an agent's session: its pictures framed under the membership the session holds and handed to the session, as this
-    /// computer's device. The agent and its tests make it here with their own camera, so they share everything else.
+    /// computer's device, and none taken or sent while <paramref name="screenLock"/> says the screen is locked (W50-S7-AC1, D168). The
+    /// agent and its tests make it here with their own camera, so they share everything else.
     /// </summary>
-    public static Func<Func<NoticeSight>, ExamCamera> SessionCamera(ICameraSource source, Func<AgentSession?> session, RelayConnection connection, TimeProvider time, Action<string> log)
+    public static Func<Func<NoticeSight>, ExamCamera> SessionCamera(ICameraSource source, Func<AgentSession?> session, RelayConnection connection, TimeProvider time, Action<string> log, Core.Capture.IScreenLock? screenLock = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(connection);
-        return notice => new ExamCamera(source, notice, () => session()?.Held, session, connection.Tenant, () => connection.Device, time, log);
+        return notice => new ExamCamera(source, notice, () => session()?.Held, session, connection.Tenant, () => connection.Device, time, log, screenLock);
     }
 
     /// <summary>How many cameras this computer lists through Media Foundation, opening none, or why they cannot be listed: what the agent's

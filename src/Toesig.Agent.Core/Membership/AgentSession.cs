@@ -147,6 +147,10 @@ public sealed class AgentSession : IFrameSink, IDisposable
         connection.ConnectionLost += ExamConnectionLost;
         connection.ActiveMembership = () => _effects.Held is { IsActive: true } held ? held.Id : null;
         connection.ActiveExamSession = () => HeldExam;
+
+        // The beat says locked while capture's lock reading says the screen is locked (W50-S7-AC1), in a room or not, or while Windows
+        // interrupts capture (W35-S5-AC8).
+        connection.Locked = () => _capture.SaysLocked;
         if (exam is not null)
         {
             exam.CameraStoppedItself += CameraStoppedItself;
@@ -178,7 +182,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
     /// <summary>Whether an exam's camera may be on (it is, or its notice says it is), for the notification-area icon (W35-S18-AC6's review, R7-1).</summary>
     public bool CameraMayBeOn => _exam?.CameraMayBeOn ?? false;
 
-    /// <summary>The capture service, which the beat asks whether capture is interrupted.</summary>
+    /// <summary>The capture service, which the beat asks whether the screen is locked or capture is interrupted.</summary>
     public CaptureService Capture => _capture;
 
     /// <summary>

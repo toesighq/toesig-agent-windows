@@ -251,6 +251,22 @@ public sealed class CaptureLoop(ICaptureSource source)
         }
 
         _lastForcedMs = nowMs;
+        Afresh();
+        return true;
+    }
+
+    /// <summary>
+    /// Every display captured afresh and sent at its next tick, whatever changed, as the screen's unlock asks (W50-S7-AC2, as the Mac's
+    /// forced keyframe past its floor): neither held to the five seconds a proctor's requests are, nor starting them, so the request the relay
+    /// sends after a stretch it held is honoured too.
+    /// </summary>
+    public void Afresh()
+    {
+        if (!IsCapturing)
+        {
+            return;
+        }
+
         foreach (int display in Displays)
         {
             _lastSentMs[display] = Never;
@@ -259,7 +275,6 @@ public sealed class CaptureLoop(ICaptureSource source)
 
         _settled.Clear();
         _source.Discard();
-        return true;
     }
 
     /// <summary>The displays changed: a new one starts fresh, a gone one is forgotten, and nothing kept from before is reused.</summary>

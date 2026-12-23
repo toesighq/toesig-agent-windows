@@ -13,10 +13,11 @@ public delegate (ILiveVideoEncoding? Encoder, string? Why) LiveVideoEncoders(int
 /// never two at once; closing stops the timer, the pump and the encoder, and ends the sender first, so a picture the encoder still hands
 /// over afterwards is never sent. A failure anywhere is said once. The family's allowance is one for the agent's run, shared by every span
 /// (ADR-0089 decision 4), and an encoder is waited for at most five seconds: a graphics driver that hangs never holds a start, or the relay's
-/// messages behind it, longer, and one that answers late has what it opened closed.
+/// messages behind it, longer, and one that answers late has what it opened closed. The screen's lock (W50-S7, D156) is given to the pump
+/// and the sender both, so while it says locked no frame is taken or encoded and no picture the encoder still hands over is sent.
 /// </summary>
 /// <remarks>The agent's log is told when a span starts, stops (with what was sent and dropped) and fails, as the Mac's is.</remarks>
-public sealed class ScreenLiveVideo(ILiveVideoScreen screen, LiveVideoEncoders encoders, IFrameSink sink, Guid tenant, Func<Guid?> device, TimeProvider time, string? unavailable, Action<string>? log = null) : ILiveVideoEncoder
+public sealed class ScreenLiveVideo(ILiveVideoScreen screen, LiveVideoEncoders encoders, IFrameSink sink, Guid tenant, Func<Guid?> device, TimeProvider time, string? unavailable, Action<string>? log = null, IScreenLock? screenLock = null) : ILiveVideoEncoder
 {
     /// <summary>How long an encoder is waited for as it opens.</summary>
     public static readonly TimeSpan OpenPatience = TimeSpan.FromSeconds(5);
@@ -87,14 +88,15 @@ public sealed class ScreenLiveVideo(ILiveVideoScreen screen, LiveVideoEncoders e
 
             LiveVideoPump? pump = null;
             _allowance.Configure(maxBitsPerSecond);
-            var sender = new LiveVideoSender(ProtocolSchema.Embedded.Video, new FrameIdentity(tenant, enrolled, membership), sink.SendFrameAsync, time, _allowance, () => pump?.Keyframe(), Failed);
+            var sender = new LiveVideoSender(ProtocolSchema.Embedded.Video, new FrameIdentity(tenant, enrolled, membership), sink.SendFrameAsync, time, _allowance, () => pump?.Keyframe(), Failed, screenLock);
             pump = LiveVideoPump.Start(
                 screen,
                 (width, height) => Bounded(() => encoders(width, height, maxFps, maxBitsPerSecond, (picture, _) => sender.Picture(picture, time.GetUtcNow().ToUnixTimeMilliseconds()), Failed)),
                 maxWidth,
                 Failed,
                 time,
-                out string? why);
+                out string? why,
+                screenLock);
             if (pump is null)
             {
                 return why ?? "live video could not start";

@@ -81,7 +81,9 @@ public sealed class LiveVideoAllowance(TimeProvider time)
 /// framed under the membership the span was started for (no frame is made once it is released), numbered from 1. Every frame sent is taken
 /// from the family's allowance (<see cref="LiveVideoAllowance"/>); a picture it does not cover is not sent, and nor is anything after it
 /// until a keyframe, asked for at most once a second; the same after a picture dropped because three are already waiting to be written,
-/// or one the connection could not write. A keyframe larger than the whole allowance, or a picture the relay would refuse, ends the span as
+/// or one the connection could not write. A picture handed over while the screen's lock says locked (W50-S7, D156) is not sent either, a
+/// keyframe included, and the stream waits for the keyframe the pump makes at the unlock, without asking the encoder for one of a lock
+/// screen, as the Mac's live video does. A keyframe larger than the whole allowance, or a picture the relay would refuse, ends the span as
 /// a failure. A frame is handed to the connection under the same lock as <see cref="End"/>, so none is handed over after it.
 /// </summary>
 public sealed class LiveVideoSender
@@ -105,17 +107,19 @@ public sealed class LiveVideoSender
     private int _inFlight;
     private bool _awaitingKeyframe = true;
     private bool _ended;
+    private readonly IScreenLock? _screenLock;
 
     /// <param name="identity">The tenant, the device and the membership the span was started for.</param>
     /// <param name="send">Hands one frame to the connection, never waiting; completes true once it is written.</param>
     /// <param name="allowance">The family's allowance, already set to the span's ceiling.</param>
     /// <param name="askKeyframe">Asks the encoder for a keyframe; never waits.</param>
     /// <param name="failed">Told, once and from the thread pool, why the span cannot go on.</param>
-    public LiveVideoSender(VideoRules rules, FrameIdentity identity, Func<byte[], Task<bool>> send, TimeProvider time, LiveVideoAllowance allowance, Action askKeyframe, Action<string> failed)
+    /// <param name="screenLock">The screen's lock (W50-S7-AC1): no picture is sent while it says locked. None in a test that has none.</param>
+    public LiveVideoSender(VideoRules rules, FrameIdentity identity, Func<byte[], Task<bool>> send, TimeProvider time, LiveVideoAllowance allowance, Action askKeyframe, Action<string> failed, IScreenLock? screenLock = null)
     {
         ArgumentNullException.ThrowIfNull(rules);
         _packer = new VideoPacker(rules);
-        (_identity, _send, _time, _allowance, _askKeyframe, _failed) = (identity, send, time, allowance, askKeyframe, failed);
+        (_identity, _send, _time, _allowance, _askKeyframe, _failed, _screenLock) = (identity, send, time, allowance, askKeyframe, failed, screenLock);
     }
 
     private int _sent, _dropped;
@@ -182,7 +186,10 @@ public sealed class LiveVideoSender
     public void Picture(byte[] annexB, long capturedAtMs)
     {
         ArgumentNullException.ThrowIfNull(annexB);
+
+        // Packed whatever happens to it, so the packer keeps the encoder's parameter sets in step; the lock read before the gate.
         PackedPicture packed = _packer.Pack(annexB);
+        bool locked = ScreenLock.Read(_screenLock);
         string? failure = null;
         bool ask = false;
         Task<bool>? sending = null;
@@ -190,6 +197,15 @@ public sealed class LiveVideoSender
         {
             if (_ended)
             {
+                return;
+            }
+
+            if (locked)
+            {
+                // Handed over while the screen is locked, from a frame taken before it (W50-S7-AC1): it goes nowhere, and the stream waits for
+                // the keyframe the pump takes at the unlock. None is asked for here: no keyframe of a lock screen nobody may see.
+                _dropped++;
+                _awaitingKeyframe = true;
                 return;
             }
 

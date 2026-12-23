@@ -202,7 +202,10 @@ public sealed class RelayConnection
     /// </summary>
     public bool LiveVideo { get; set; }
 
-    /// <summary>Whether capture is interrupted (W35-S5-AC8), asked at each beat: the beat then says <c>locked</c> instead of <c>active</c>.</summary>
+    /// <summary>
+    /// Whether the screen is locked by the agent's own reading (W50-S7-AC1) or capture is interrupted (W35-S5-AC8), asked at each beat: the
+    /// beat then says <c>locked</c> instead of <c>active</c>. The session sets it.
+    /// </summary>
     public Func<bool>? Locked { get; set; }
 
     /// <summary>The first beat's sequence on each connection: 1, and another only in a test of the schema's ceiling.</summary>

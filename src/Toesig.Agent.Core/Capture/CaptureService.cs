@@ -28,7 +28,9 @@ public interface IFrameSink
 /// as running until they are written. The topology is sent at the start, on a change of displays and when the connection asks again.
 /// A scope gap is the membership's, as on macOS (W22-S3): said only when every display seen has no study window, again every five
 /// minutes while it lasts so the server's copy does not lapse, and reported when it ends. It starts with the macOS agent's configuration
-/// until the relay sends its own. Calls are serialised by one lock; pictures are encoded only on the capture thread.
+/// until the relay sends its own. While the screen's lock says locked (W50-S7, D156), nothing is captured and nothing is sent, asked at
+/// every tick and again once the tick's pictures are taken, and the first tick after the unlock sends a fresh picture of every display, as
+/// the Mac's capture does. Calls are serialised by one lock; pictures are encoded only on the capture thread.
 /// </summary>
 public sealed class CaptureService : ICaptureControl, IDisposable
 {
@@ -62,8 +64,15 @@ public sealed class CaptureService : ICaptureControl, IDisposable
     private int _disposed;
     private volatile bool _interrupted;
 
-    public CaptureService(ICaptureSource source, Func<IReadOnlyList<DisplayInfo>> displays, IFrameSink sink, Guid tenant, Func<Guid?> device, TimeProvider time, TimeSpan? tick = null)
+    // The screen's lock, the agent's own reading (W50-S7, D156); and whether a tick found it locked, so the first tick after the unlock
+    // sends a fresh picture of every display. Under the capture lock.
+    private readonly IScreenLock? _screenLock;
+    private bool _heldForLock;
+
+    /// <param name="screenLock">The screen's lock (W50-S7-AC1): nothing is captured or sent while it says locked. None in a test that has none.</param>
+    public CaptureService(ICaptureSource source, Func<IReadOnlyList<DisplayInfo>> displays, IFrameSink sink, Guid tenant, Func<Guid?> device, TimeProvider time, TimeSpan? tick = null, IScreenLock? screenLock = null)
     {
+        _screenLock = screenLock;
         _loop = new CaptureLoop(source);
         _displays = displays;
         _sink = sink;
@@ -99,10 +108,17 @@ public sealed class CaptureService : ICaptureControl, IDisposable
     }
 
     /// <summary>
-    /// Whether a display's last capture was interrupted, which the beat says as <c>locked</c> (W35-S5-AC8); kept by each tick and read
-    /// without the lock, so a beat never waits on a capture in progress.
+    /// Whether a display's last capture was interrupted, which the beat says as <c>locked</c> (W35-S5-AC8, <see cref="SaysLocked"/>); kept
+    /// by each tick and read without the lock, so a beat never waits on a capture in progress.
     /// </summary>
     public bool IsInterrupted => _interrupted;
+
+    /// <summary>
+    /// Whether the beat says <c>locked</c>: while the agent's own reading says the screen is locked (W50-S7-AC1), in a room or not, as the
+    /// Mac's beat says it, or while Windows interrupts capture (W35-S5-AC8). Read without the capture lock, so a beat never waits on a
+    /// capture in progress.
+    /// </summary>
+    public bool SaysLocked => ScreenLock.Read(_screenLock) || _interrupted;
 
     /// <summary>How many frames the gate turned away: three already in flight, or captured before a stop.</summary>
     public int FramesTurnedAway => Volatile.Read(ref _turnedAway);
@@ -140,6 +156,7 @@ public sealed class CaptureService : ICaptureControl, IDisposable
             _shown = displays;
             _generation = _gate.Clear();
             _sequences.Clear();
+            _heldForLock = false;
             ForgetGaps();
             SayTopologyLocked();
             return true;
@@ -169,6 +186,7 @@ public sealed class CaptureService : ICaptureControl, IDisposable
                 _generation = _gate.Clear();
                 ForgetGaps();
                 _interrupted = false;
+                _heldForLock = false;
             }
         }
 
@@ -190,12 +208,16 @@ public sealed class CaptureService : ICaptureControl, IDisposable
         }
     }
 
-    /// <summary>A proctor's request for a picture now (ADR-0071), only for the membership being captured.</summary>
+    /// <summary>
+    /// A proctor's request for a picture now (ADR-0071), only for the membership being captured. While the screen is locked it gives
+    /// nothing and is not counted against the five seconds such requests are held to (W50-S7): the unlock sends a fresh picture of its own,
+    /// and the request the relay sends after a stretch it held is honoured.
+    /// </summary>
     public bool StillKeyframe(Guid membership)
     {
         lock (_lock)
         {
-            return _loop.ForceKeyframe(membership, Elapsed());
+            return !ScreenLock.Read(_screenLock) && _loop.ForceKeyframe(membership, Elapsed());
         }
     }
 
@@ -287,10 +309,36 @@ public sealed class CaptureService : ICaptureControl, IDisposable
                 return;
             }
 
+            // Locked (W50-S7-AC1, D156): nothing is captured and nothing is sent, whatever Windows would give, and the gap's state is left
+            // as it was, as on the Mac.
+            if (ScreenLock.Read(_screenLock))
+            {
+                HoldForLock();
+                return;
+            }
+
+            if (_heldForLock)
+            {
+                // The first tick after the unlock: a fresh, whole picture of every display, never the change detector's verdict against the
+                // last picture sent before the lock (W50-S7-AC2).
+                _heldForLock = false;
+                _loop.Afresh();
+                Report("the screen was unlocked, so a fresh picture of each display is taken");
+            }
+
             long now = Elapsed();
             long dated = _time.GetUtcNow().ToUnixTimeMilliseconds();
             int generation = _generation;
-            foreach (CaptureTick tick in _loop.Tick(now))
+            IReadOnlyList<CaptureTick> ticks = _loop.Tick(now);
+
+            // Taken as the screen locked, a capture taking a moment: none of it goes, and the unlock sends a fresh picture in its place.
+            if (ScreenLock.Read(_screenLock))
+            {
+                HoldForLock();
+                return;
+            }
+
+            foreach (CaptureTick tick in ticks)
             {
                 Note(tick);
                 switch (tick)
@@ -313,6 +361,16 @@ public sealed class CaptureService : ICaptureControl, IDisposable
             }
 
             _interrupted = _loop.IsInterrupted;
+        }
+    }
+
+    // Under the capture lock: held until the unlock, and said once each time the screen locks.
+    private void HoldForLock()
+    {
+        if (!_heldForLock)
+        {
+            _heldForLock = true;
+            Report("the screen is locked, so nothing is captured or sent until it is unlocked");
         }
     }
 

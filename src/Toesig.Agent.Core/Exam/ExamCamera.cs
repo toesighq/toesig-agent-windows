@@ -120,7 +120,9 @@ public sealed class CameraChangeDetector
 /// turn each second takes the newest frame, at most 480 pixels wide, and hands it to the connection as a camera frame under the membership
 /// held when it opened, when the change detector says so and the notice is seen. While the notice is drawn but not seen, no picture goes
 /// and the camera waits; it stops itself on the first turn that finds the notice taken away, that membership no longer held or the camera
-/// failing, and says so, so the notice can be redrawn saying the camera is off. Nothing is kept.
+/// failing, and says so, so the notice can be redrawn saying the camera is off. While the screen's lock says locked (W50-S7, D168), no
+/// still is taken or sent, asked at every turn and again once a still is taken, and the camera stays open, as the child granted it for the
+/// exam; the first still after the unlock goes at once, past the change detector, as the Mac's camera sends it. Nothing is kept.
 /// </summary>
 public sealed class ExamCamera : IExamDevice, IDisposable
 {
@@ -152,6 +154,11 @@ public sealed class ExamCamera : IExamDevice, IDisposable
     private CameraChangeDetector _detector = new();
     private int _turning;
 
+    // The screen's lock (W50-S7), and whether a turn found it locked, so the first still after the unlock goes past the change detector.
+    // Under the gate.
+    private readonly IScreenLock? _screenLock;
+    private bool _heldForLock;
+
     /// <param name="source">The camera.</param>
     /// <param name="notice">What the exam notice allows, read at each use and never kept.</param>
     /// <param name="held">The membership this computer holds now, or none.</param>
@@ -160,7 +167,8 @@ public sealed class ExamCamera : IExamDevice, IDisposable
     /// <param name="device">This computer's device, as the connection knows it; none before it is enrolled.</param>
     /// <param name="time">The clock its turns are timed by.</param>
     /// <param name="log">The agent's log.</param>
-    public ExamCamera(ICameraSource source, Func<NoticeSight> notice, Func<HeldMembership?> held, Func<IFrameSink?> sink, Guid tenant, Func<Guid?> device, TimeProvider time, Action<string> log)
+    /// <param name="screenLock">The screen's lock (W50-S7-AC1, D168): no still is taken or sent while it says locked. None in a test that has none.</param>
+    public ExamCamera(ICameraSource source, Func<NoticeSight> notice, Func<HeldMembership?> held, Func<IFrameSink?> sink, Guid tenant, Func<Guid?> device, TimeProvider time, Action<string> log, IScreenLock? screenLock = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(notice);
@@ -169,7 +177,7 @@ public sealed class ExamCamera : IExamDevice, IDisposable
         ArgumentNullException.ThrowIfNull(device);
         ArgumentNullException.ThrowIfNull(time);
         ArgumentNullException.ThrowIfNull(log);
-        (_source, _notice, _held, _sink, _tenant, _device, _time, _log) = (source, notice, held, sink, tenant, device, time, log);
+        (_source, _notice, _held, _sink, _tenant, _device, _time, _log, _screenLock) = (source, notice, held, sink, tenant, device, time, log, screenLock);
         _epoch = time.GetTimestamp();
     }
 
@@ -226,6 +234,7 @@ public sealed class ExamCamera : IExamDevice, IDisposable
             _identity = new FrameIdentity(_tenant, device, membership);
             _sequence = 0;
             _detector = new CameraChangeDetector();
+            _heldForLock = false;
             _timer = _time.CreateTimer(_ => TurnOnce(), null, FirstTurn, Turn);
         }
 
@@ -286,7 +295,10 @@ public sealed class ExamCamera : IExamDevice, IDisposable
             CameraStop? stop = sight == NoticeSight.Gone ? new CameraStop(CameraStopReason.NoticeRemoved, "the exam notice was taken off the screen")
                 : !identity.Membership.IsActive || !ReferenceEquals(_held(), identity.Membership) ? new CameraStop(CameraStopReason.MembershipEnded, "the membership it opened under is no longer held")
                 : null;
-            if (stop is null && sight == NoticeSight.Seen)
+
+            // Locked (W50-S7-AC1, D168): no still is taken and none is sent, whatever the notice says, and the camera stays open, as the
+            // child granted it for the exam, so nothing is asked again at the unlock.
+            if (stop is null && !Locked() && sight == NoticeSight.Seen)
             {
                 try
                 {
@@ -330,6 +342,21 @@ public sealed class ExamCamera : IExamDevice, IDisposable
                 return;
             }
 
+            // Taken as the screen locked, a still taking a moment to make: it goes nowhere, and the unlock sends a fresh one in its place.
+            if (ScreenLock.Read(_screenLock))
+            {
+                _heldForLock = true;
+                return;
+            }
+
+            if (_heldForLock)
+            {
+                // The first still after the unlock goes at once (W50-S7-AC2): a new detector sends the first picture it is given, where the
+                // last would hold back a face that has not moved since the last still before the lock, as the Mac's camera does.
+                _heldForLock = false;
+                _detector = new CameraChangeDetector();
+            }
+
             // Measured on the monotonic clock, so a wall clock set back never holds every picture until it catches up; stamped with the
             // wall clock's time, as every frame is.
             (bool send, byte score) = _detector.Decide(jpeg.Length, (long)_time.GetElapsedTime(_epoch).TotalMilliseconds);
@@ -345,6 +372,22 @@ public sealed class ExamCamera : IExamDevice, IDisposable
                 Send(sink, frame);
             }
         }
+    }
+
+    // Whether the screen is locked now; if so, held for the unlock, so the first still after it goes past the change detector.
+    private bool Locked()
+    {
+        if (!ScreenLock.Read(_screenLock))
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            _heldForLock = true;
+        }
+
+        return true;
     }
 
     private void StopItself(FrameIdentity identity, CameraStop stop)

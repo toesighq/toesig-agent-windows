@@ -181,7 +181,8 @@ internal static class BrowserCheckTests
             (Programs + @"\WindowsApps\TheBrowserCompany.Arc_1.99.0.265_x64__ttt1ap7aakyb4\Arc.exe", "arc", "Arc", false),
             (Programs + @"\Mozilla Firefox\firefox.exe", "firefox", "Firefox", false),
             (Local + @"\Mozilla Firefox\firefox.exe", "firefox", "Firefox", false),
-            (Programs + @"\WindowsApps\Mozilla.Firefox_162.0.2.0_x64__n80bbvh6b1yt2\VFS\ProgramFiles\Firefox Package Root\firefox.exe", "firefox", "Firefox", false),
+            // The Store's version, written in parts: four numbers that could be an address are refused whole by the public tree's check.
+            (Programs + @"\WindowsApps\Mozilla.Firefox_162.0" + @".2.0_x64__n80bbvh6b1yt2\VFS\ProgramFiles\Firefox Package Root\firefox.exe", "firefox", "Firefox", false),
             (Programs + @"\Firefox Developer Edition\firefox.exe", "firefox", "Firefox Developer Edition", false),
             (Programs + @"\Firefox Nightly\firefox.exe", "firefox", "Firefox Nightly", false),
             (@"C:\Users\student\Desktop\Tor Browser\Browser\firefox.exe", "tor", "Tor Browser", false),

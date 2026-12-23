@@ -94,7 +94,7 @@ using (mutex)
         // supervisor answers by trying again in a minute.
         // What answers the relay is attached before the link starts: the indicator on its own interface thread (ADR-0083), the Windows
         // capture source (ADR-0082), and the session that applies admissions and releases and sends capture on the connection. The hello
-        // reports the screen permission and the beat says locked while capture is interrupted.
+        // reports the screen permission and the beat says locked while the screen is locked or capture is interrupted.
         using var surfaces = new AgentSurfaces(log.Write);
         using AgentRelay? relay = AgentRelay.Start(
             DevelopmentHooks.ConfigurationPath ?? LaunchConfigurationFile.DefaultPath,
@@ -256,11 +256,16 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             ScreenLiveVideo.OpenPatience);
         log(noVideo is null ? "live video: a hardware H.264 encoder starts on this computer" : $"live video is not offered: {noVideo}");
         connection.LiveVideo = noVideo is null;
+
+        // The screen's lock, the agent's own reading of its session and of the desktop that takes the input (W50-S7, D156, D168): one
+        // reader, given to capture, live video and the exam camera, so nothing of the screen or the camera is sent while it says locked,
+        // whatever Desktop Duplication gives; and the beat says locked from capture, which holds it.
+        var screenLock = new WindowsScreenLock(log);
         _session = new AgentSession(
             connection,
             connection.Tenant,
             _indicator,
-            sink => new CaptureService(source, source.Displays, sink, connection.Tenant, () => connection.Device, TimeProvider.System),
+            sink => new CaptureService(source, source.Displays, sink, connection.Tenant, () => connection.Device, TimeProvider.System, screenLock: screenLock),
             log,
             theme,
             chat,
@@ -269,8 +274,8 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             TimeProvider.System,
             extensions,
             policy,
-            Exam(theme, connection, log),
-            sink => new ScreenLiveVideo(source, OpenEncoder(log), sink, connection.Tenant, () => connection.Device, TimeProvider.System, noVideo, log));
+            Exam(theme, connection, log, screenLock),
+            sink => new ScreenLiveVideo(source, OpenEncoder(log), sink, connection.Tenant, () => connection.Device, TimeProvider.System, noVideo, log, screenLock));
         OpenExtensionChannel(extensions, _session, policy);
         StartUpdates(connection, _session);
 
@@ -340,7 +345,6 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             said = reason;
             return permission;
         };
-        connection.Locked = () => session.Capture.IsInterrupted;
 
         // The student's notification-area icon, from the start rather than from the first admission (W35-S6-AC4): the state read live
         // from the connection, the admission whose indicator is on the screen and the capture service, every time it is drawn.
@@ -375,8 +379,9 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
     // Exam mode (W35-S11): Windows' own privacy settings read and the exam notice drawn as the Mac's (ADR-0091). The camera is the one this
     // computer lists first (ADR-0092), its frames sent through the session under the membership it holds; the question asks the student about
     // it, and a computer with no camera is never asked (ADR-0094). The microphone is not built: it says so, and the grant reports it
-    // unavailable. Made where the tests make it, so they drive this wiring.
-    private Toesig.Agent.Core.Exam.ExamController Exam(ThemeCache theme, RelayConnection connection, Action<string> log)
+    // unavailable. No still is taken or sent while the screen's lock says locked (W50-S7, D168). Made where the tests make it, so they drive
+    // this wiring.
+    private Toesig.Agent.Core.Exam.ExamController Exam(ThemeCache theme, RelayConnection connection, Action<string> log, IScreenLock screenLock)
     {
         Toesig.Agent.Core.Exam.PrivacySettings privacy = Toesig.Agent.Core.Exam.PrivacySettings.ForThisUser();
         _examQuestion = new WindowsExamQuestion(_ui!, theme.Read, WindowsExamMode.CameraList, log);
@@ -384,7 +389,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             _ui!,
             theme.Read,
             () => (privacy.Camera(), privacy.Microphone()),
-            WindowsExamMode.SessionCamera(Toesig.Agent.Core.Exam.Windows.MediaFoundationCamera.ForThisComputer(), () => _session, connection, TimeProvider.System, log),
+            WindowsExamMode.SessionCamera(Toesig.Agent.Core.Exam.Windows.MediaFoundationCamera.ForThisComputer(), () => _session, connection, TimeProvider.System, log, screenLock),
             _examQuestion,
             log);
         return controller;
