@@ -242,9 +242,10 @@ internal static class StudentPanelTests
 
         bool connected = false;
         Admission? admitted = null;
+        string? gap = null;
         int unread = 0;
         using var ui = new InterfaceThread();
-        using var icon = new WindowsStatusIcon(ui, () => new PanelSituation(connected, admitted), () => _school, () => unread);
+        using var icon = new WindowsStatusIcon(ui, () => new PanelSituation(connected, admitted, gap), () => _school, () => unread);
         h.Expect(icon.Visible && icon.Tooltip == "Toesig - not connected to your school", "present before any admission, and saying it is not connected");
         Bitmap notConnected = icon.Picture();
         connected = true;
@@ -268,6 +269,16 @@ internal static class StudentPanelTests
         h.Expect(named.All(i => i.Text.Split('\n').All(part => part.Length <= 57)), "and a name with no spaces is broken to the menu's width, never running off the screen");
         h.Expect(named.Where(i => !i.Separator).All(i => Squeezed(i.Text.Replace("&&", "&", StringComparison.Ordinal)) == Squeezed(i.Name)), "and nothing of any line is lost to the wrapping: the lines drawn, joined, are the whole sentence Narrator reads (W26-S3-AC2 on Windows)");
         admitted = admitted with { RoomName = "Grade 9 Mathematics" };
+
+        // @ac(W52-S13-AC1) The real icon's menu in a study room with no picture to take, its gap as the session reads it from capture: it
+        // says the teacher still sees which applications are open, and the tabs where the extension is installed, as the Mac's does.
+        Admission? watched = admitted;
+        admitted = admitted with { Scope = CaptureScope.StudyWindows };
+        gap = "window_minimised";
+        string[] gapMenu = icon.MenuNames();
+        h.Expect(gapMenu.Any(line => line.StartsWith("Your study window is minimised", StringComparison.Ordinal) && line.Contains("They can still see which applications are open, and which browser tabs where Toesig's browser extension is installed.", StringComparison.Ordinal)), "the real icon's menu, opened with no picture to take in a study room, says the applications and the tabs the teacher still sees");
+        gap = null;
+        admitted = watched;
 
         unread = 3;
         icon.RefreshNow();
