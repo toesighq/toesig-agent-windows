@@ -29,6 +29,8 @@ internal static class StudentNoticeTests
         Placement(h);
         Going(h);
         Refused(h);
+        Bounded(h);
+        Late(h);
         Wiring(h);
     }
 
@@ -74,8 +76,9 @@ internal static class StudentNoticeTests
         h.Expect(drawn.Bounds.Top == area.Top + Px(80) && Math.Abs(drawn.Bounds.Left + (drawn.Bounds.Width / 2) - (area.Left + (area.Width / 2))) <= 1, "at the top centre of the work area, 80 down, with no banner to keep clear of");
 
         // A long sentence on a short screen is tried wider before it is cut, as the Mac's is; the text size the student chose is followed.
+        // At twice the text size, since what is drawn is held to 255 characters (the security review of W53, finding 2).
         Rectangle shortArea = new(area.Left, area.Top, area.Width, 360);
-        using var wide = new WindowsStudentNotice(ui, null, _plain, () => shortArea, (_, _) => TimeSpan.FromMinutes(1), () => null, null);
+        using var wide = new WindowsStudentNotice(ui, null, new IndicatorSettings(() => false, () => 200), () => shortArea, (_, _) => TimeSpan.FromMinutes(1), () => null, null);
         h.Expect(wide.Show(Title, string.Join(' ', Enumerable.Repeat("Your school does not allow this program during the room.", 20))), "a long notice shown");
         StudentNoticeDrawing? widened = wide.Drawings().SingleOrDefault();
         h.Expect(widened is not null && widened.Bounds.Width > Px(420) && widened.Bounds.Height <= Math.Max(Px(160), shortArea.Height - Px(120)), $"a notice too tall for the screen at 420 is drawn wider, and never taller than the screen allows ({widened?.Bounds.Size})");
@@ -175,6 +178,81 @@ internal static class StudentNoticeTests
         h.Expect(!notice.Show(Title, Detail) && notice.Drawings().Count == 0 && said.Count == 2 && said[1].Contains("full-screen Direct3D", StringComparison.Ordinal), "a full-screen game in front, which the measurement saw cover everything of Toesig's: not drawn, and said");
         why = null;
         h.Expect(notice.Show(Title, Detail) && notice.Drawings().Count == 1, "once the student can see the screen again, the same notice is shown when it is tried again");
+    }
+
+    // @ac(W52-S15-AC2) The words carry an application's own name, which any program the student runs chooses: what is drawn is cleaned of
+    // control and direction characters and held to the 63 and 255 characters the notification it replaced held (the security review of
+    // W53, finding 2); and a notice that is not on the screen once drawn is taken down at once, so the next pass's try never stacks a
+    // second (finding 3).
+    private static void Bounded(Harness h)
+    {
+        h.Section("what is drawn is one plain line each, held to the notification's own limits, and a notice off the screen leaves nothing behind (W52-S15-AC2, the security review of W53)");
+
+        Rectangle area = Area();
+        using var ui = new InterfaceThread();
+        using var notice = new WindowsStudentNotice(ui, null, _plain, () => area, (_, _) => TimeSpan.FromMinutes(1), () => null, null);
+        string reversed = new string((char)0x202E, 1);
+        string ellipsis = new string((char)0x2026, 1);
+        string name = "notepad " + new string('R', 300);
+        string sentence = "Your school does not allow " + name + Environment.NewLine + "a second line" + reversed + " during Grade 9 Mathematics.";
+        h.Expect(notice.Show(name + " was closed", sentence) && notice.Drawings().SingleOrDefault() is { } drawn
+            && drawn.Title.Length == WindowsStatusIcon.MostInTitle && drawn.Title.EndsWith(ellipsis, StringComparison.Ordinal)
+            && drawn.Detail.Length == WindowsStatusIcon.MostInText && drawn.Detail.EndsWith(ellipsis, StringComparison.Ordinal), "a name of the program's own choosing, three hundred characters long, is cut to the notification's 63 and 255, ending in an ellipsis");
+        h.Expect(notice.Drawings().SingleOrDefault() is { } plain && !plain.Detail.Contains('\n', StringComparison.Ordinal) && !plain.Detail.Contains(reversed, StringComparison.Ordinal) && !plain.Title.Contains(reversed, StringComparison.Ordinal), "and drawn as plain lines: no line break or direction mark of the program's reaches the card");
+
+        using var gone = new WindowsStudentNotice(ui, null, _plain, () => area, (_, _) => TimeSpan.FromMinutes(1), () => null, null) { OnScreenCheck = _ => false };
+        h.Expect(!gone.Show(Title, Detail) && gone.Drawings().Count == 0, "a notice not on the screen once drawn is said not shown and taken down, so nothing is left behind it");
+        h.Expect(!gone.Show(Title, Detail) && gone.Drawings().Count == 0, "and the next pass's try stacks nothing beneath it");
+        gone.OnScreenCheck = null;
+        h.Expect(gone.Show(Title, Detail) && gone.Drawings().Count == 1, "once Windows has it on the screen, one notice, shown");
+    }
+
+    // @ac(W52-S15-AC2) A notice the interface comes to only after its asker's five seconds is never drawn late, as the Mac's is given up on
+    // after its five (W52-S9-AC2): the block list tries it again at its next pass, which would otherwise draw a second beside it (the senior
+    // review of W53, finding 2).
+    private static void Late(Harness h)
+    {
+        h.Section("a notice the interface does not draw within five seconds is given up on, said not shown, and never appears later (W52-S15-AC2, as the Mac's W52-S9-AC2)");
+
+        Rectangle area = Area();
+        using var ui = new InterfaceThread();
+        var said = new List<string>();
+        using var notice = new WindowsStudentNotice(ui, null, _plain, () => area, (_, _) => TimeSpan.FromMinutes(1), () => null, line =>
+        {
+            lock (said)
+            {
+                said.Add(line);
+            }
+        });
+        using var held = new ManualResetEventSlim();
+        Task holding = Task.Run(() =>
+        {
+            try
+            {
+                ui.Run(() =>
+                {
+                    held.Set();
+                    Thread.Sleep(TimeSpan.FromSeconds(7));
+                });
+            }
+            catch (TimeoutException)
+            {
+                // This holder's own five seconds pass first; the interface goes on holding for the seven.
+            }
+        });
+        bool busy = held.Wait(TimeSpan.FromSeconds(5));
+        bool shown = notice.Show(Title, Detail);
+        // The interface is free again two seconds after the asker gave up, and comes to the draw then: a negative, so a fixed wait.
+        Thread.Sleep(TimeSpan.FromSeconds(4));
+        string[] lines;
+        lock (said)
+        {
+            lines = [.. said];
+        }
+
+        h.Expect(busy && !shown && notice.Drawings().Count == 0 && lines.Any(line => line.Contains("never will", StringComparison.Ordinal)), "the interface held past five seconds: said not shown, and the draw it came to later drew nothing");
+        h.Expect(notice.Show(Title, Detail) && notice.Drawings().Count == 1, "and once it is free, the next try draws the one notice");
+        holding.Wait(TimeSpan.FromSeconds(10));
     }
 
     // @ac(W52-S15-AC2) The agent's wiring: the block list's two notices go to the notice, and no longer to a Windows notification from the icon.

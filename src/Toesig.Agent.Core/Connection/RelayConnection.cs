@@ -888,6 +888,9 @@ public sealed class RelayConnection
         }
     }
 
+    // Whether the beat says locked: a reading that throws counts as locked, as the agent's own reader takes a state it cannot read (D210),
+    // so a beat never says active on a screen nobody could ask about. That beat is what ends the relay's hold of the connection's pictures,
+    // and since W53-S1 the first goes with the hello (the security review of W53, finding 1).
     private bool IsLocked()
     {
         try
@@ -896,7 +899,7 @@ public sealed class RelayConnection
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
-            return false;
+            return true;
         }
     }
 

@@ -524,6 +524,20 @@ internal static class ExamQuestionTests
         relay.Send(Finish(next));
         h.Expect(LiveVideoTests.Until(relay, "examEndAck") is not null && Eventually.Reaches(() => camera.IsOn ? 0 : 1, 1, TimeSpan.FromSeconds(5)), "and the next exam's own end closes its camera");
 
+        // @ac(W52-S15-AC1) Only a start for the membership this computer holds takes a question down: another membership's is not this
+        // computer's to answer, and leaves the held exam's question where it is (the senior review of W53, finding 3).
+        Guid held = Guid.NewGuid();
+        relay.Send(Begin(held));
+        int heldShows = Drawn(question) is not null ? question.Shows : -1;
+        relay.Send(Begin(Guid.NewGuid()).Replace(_member.ToString("D"), Guid.NewGuid().ToString("D"), StringComparison.Ordinal));
+        // A negative: a fixed wait, then the question is still the held exam's.
+        Thread.Sleep(TimeSpan.FromMilliseconds(1500));
+        h.Expect(question.Shows == heldShows && Drawn(question) is not null, "a start for a membership this computer does not hold leaves the held exam's question on the screen");
+        question.Press(ExamQuestionCopy.RefuseButton);
+        h.Expect(LiveVideoTests.Until(relay, "examStartAck") is not null && !camera.IsOn, "and the held exam is answered as the student answered it");
+        relay.Send(Finish(held));
+        _ = LiveVideoTests.Until(relay, "examEndAck");
+
         Guid third = Guid.NewGuid();
         int shown = question.Shows;
         listing.Reset();

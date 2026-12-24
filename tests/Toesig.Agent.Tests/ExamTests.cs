@@ -311,6 +311,15 @@ internal static class ExamTests
         ExamStarted? beaten = midway.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
         h.Expect(beaten is { ReportGrant: false } && !between.Events.Contains("asked") && beaten.Outcome.Applied.Count == 0 && beaten.Outcome.Failed.All(f => f.Detail == ExamController.Overtaken) && !between.Camera.IsOn, "the next exam's start arriving as this one is about to ask: the question is never drawn and nothing opens");
 
+        // The newest exam belongs to the membership released: the next membership's first exam is asked as usual (the security review of
+        // W53, finding 4).
+        (ExamController handedOn, Fakes nextMember) = Make();
+        nextMember.Answer = new ExamGrant(GrantState.Granted, GrantState.Granted);
+        handedOn.NextExamArrived(newer);
+        _ = handedOn.StopForRelease();
+        ExamStarted? nextFirst = handedOn.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        h.Expect(nextFirst is { ReportGrant: true, Grant.Camera: GrantState.Granted } && nextMember.Events.Contains("asked") && nextFirst.Outcome.Failed.Count == 0, "after a release, the next membership's first exam is asked and opened as usual, never taken as overtaken by the released one's");
+
         (ExamController beforehand, Fakes first) = Make();
         beforehand.CancelAsk(_session);
         ExamStarted? endedFirst = beforehand.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();

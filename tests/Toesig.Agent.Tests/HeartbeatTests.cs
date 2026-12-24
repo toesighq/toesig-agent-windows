@@ -43,6 +43,7 @@ internal static class HeartbeatTests
             Silence(h, folder);
             Stopping(h, folder);
             Checked(h, folder);
+            Unreadable(h, folder);
         }
         finally
         {
@@ -495,6 +496,33 @@ internal static class HeartbeatTests
         h.Expect(clock.AdvanceTo(TimeSpan.FromSeconds(10)) && relay.Next(TimeSpan.FromMilliseconds(300)) is null && Eventually.Reaches(refusals, 1), "the next, past it, fails the agent's own check and is not sent, the count never wrapping to a number the relay has seen, and it is said");
         h.Expect(clock.AdvanceTo(TimeSpan.FromSeconds(20)) && relay.Next(TimeSpan.FromMilliseconds(300)) is null, "nor is any after it");
         h.Expect(refusals() == 1, "which is said once");
+        stop.Cancel();
+        Wait(running);
+    }
+
+    // @ac(W53-S1-AC1) The first beat goes with the hello and ends the relay's hold of the connection's pictures when it says active, so a
+    // reading of the lock that throws must say locked, never active, as the agent's own reader takes a state it cannot read (D210; the
+    // security review of W53, finding 1).
+    private static void Unreadable(Harness h, string folder)
+    {
+        h.Section("a beat whose reading of the lock throws says locked, never active (W53-S1-AC1, development build)");
+
+        using var authority = new TestAuthority();
+        LaunchConfiguration where = Configure(authority, authority.WriteRoot(folder));
+        var store = new CredentialStore(Path.Combine(folder, "unreadable", "credential"));
+        store.Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
+        var clock = new TestClock();
+        using var relay = new TestRelay(authority, TestRelay.Greeting("10", "300"), answer: TestRelay.Acknowledge);
+        using var stop = new CancellationTokenSource();
+        var connection = new RelayConnection(where, store, Version, null, relay.Connect, clock) { Locked = () => throw new InvalidOperationException("the test's reader cannot be asked") };
+        Task<RelayResult> running = connection.RunAsync(stop.Token);
+        h.Expect(Kind(relay.Next()) == "hello", "greeted, the hello sent");
+        string? beat = relay.Next();
+        using (JsonDocument sent = JsonDocument.Parse(beat ?? "{}"))
+        {
+            h.Expect(Kind(beat) == "heartbeat" && Field(sent.RootElement, "state") == "locked", "the beat with the hello says locked when the lock cannot be read, so the relay goes on holding what it holds for a lock");
+        }
+
         stop.Cancel();
         Wait(running);
     }

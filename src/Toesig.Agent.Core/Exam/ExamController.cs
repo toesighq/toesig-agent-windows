@@ -396,6 +396,8 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
         CancelAsk();
         lock (_gate)
         {
+            // The newest exam was the released membership's: the next membership's exams are its own (the security review of W53, finding 4).
+            _newest = null;
             microphone.Close();
             camera.Close();
             string? notCleared = camera.IsOn || microphone.IsOn ? "a device is still on" : notice.Clear();

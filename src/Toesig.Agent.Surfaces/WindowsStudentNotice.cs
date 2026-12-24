@@ -30,6 +30,10 @@ public sealed class WindowsStudentNotice : IDisposable
     private readonly Func<string?> _unseeable;
     private readonly Action<string> _log;
 
+    // Who has a notice's one turn: the interface thread drawing it, or its asker giving up on it.
+    private const int Drawing = 1;
+    private const int GaveUp = 2;
+
     // The notices on the screen, touched on the interface thread alone, and why the last one could not be seen, said once a stretch.
     private readonly List<CardForm> _cards = [];
     private string? _saidUnseeable;
@@ -69,11 +73,22 @@ public sealed class WindowsStudentNotice : IDisposable
     {
         ArgumentNullException.ThrowIfNull(title);
         ArgumentNullException.ThrowIfNull(detail);
+
+        // What is drawn is one plain line each, held to what the notification it replaced held (63 and 255 characters, D209): the words
+        // carry an application's own name, which any program the student runs chooses, so it can neither break the card's lines nor fill
+        // the screen with words of its own for two minutes (the security review of W53, finding 2).
+        string heading = WindowsStatusIcon.Fitted(IndicatorContent.Clean(title) ?? IndicatorContent.DefaultDisplayName, WindowsStatusIcon.MostInTitle);
+        string sentence = WindowsStatusIcon.Fitted(IndicatorContent.Clean(detail) ?? "", WindowsStatusIcon.MostInText);
+
+        // One turn for the drawing and the asker: a draw the interface comes to only after its asker stopped waiting is never drawn late, as
+        // the Mac's notice is given up on after its five seconds (W52-S9-AC2), so the block list's try at its next pass never draws a second
+        // beside it (the senior review of W53, finding 2).
+        int turn = 0;
         try
         {
             return _ui.Run(() =>
             {
-                if (_disposed)
+                if (Interlocked.CompareExchange(ref turn, Drawing, 0) != 0 || _disposed)
                 {
                     return false;
                 }
@@ -92,7 +107,7 @@ public sealed class WindowsStudentNotice : IDisposable
                 _saidUnseeable = null;
 
                 _cards.RemoveAll(card => card.IsDisposed);
-                var card = new CardForm(_settings, _workingArea, title, detail);
+                var card = new CardForm(_settings, _workingArea, heading, sentence);
                 try
                 {
                     (Rectangle Bounds, IntPtr Window)? banner = Banner();
@@ -104,8 +119,17 @@ public sealed class WindowsStudentNotice : IDisposable
                     throw;
                 }
 
+                // One that is not on the screen once drawn is taken down at once, so the try at the next pass never stacks a second beneath
+                // it (the security review of W53, finding 3).
+                if (!(OnScreenCheck?.Invoke(card.Handle) ?? card.OnScreen()))
+                {
+                    card.Withdraw();
+                    _log("a notice to the student is not on the screen after being shown; it is tried again");
+                    return false;
+                }
+
                 _cards.Add(card);
-                var timer = new System.Windows.Forms.Timer { Interval = (int)Math.Clamp(_lasts(title, detail).TotalMilliseconds, 1, int.MaxValue) };
+                var timer = new System.Windows.Forms.Timer { Interval = (int)Math.Clamp(_lasts(heading, sentence).TotalMilliseconds, 1, int.MaxValue) };
                 timer.Tick += (_, _) =>
                 {
                     timer.Stop();
@@ -114,14 +138,13 @@ public sealed class WindowsStudentNotice : IDisposable
                     card.Withdraw();
                 };
                 timer.Start();
-                if (!card.OnScreen())
-                {
-                    _log("a notice to the student is not on the screen after being shown; it is tried again");
-                    return false;
-                }
-
                 return true;
             });
+        }
+        catch (TimeoutException) when (Interlocked.CompareExchange(ref turn, GaveUp, 0) == 0)
+        {
+            _log("a notice to the student was not shown: the interface did not draw it in time, and it never will; it is tried again");
+            return false;
         }
         catch (Exception problem) when (problem is TimeoutException or ObjectDisposedException or InvalidOperationException or ExternalException or ArgumentException)
         {
@@ -129,6 +152,9 @@ public sealed class WindowsStudentNotice : IDisposable
             return false;
         }
     }
+
+    /// <summary>Whether a notice just drawn is on the screen, in place of Windows' own answer, for the tests; Windows' own when not set.</summary>
+    internal Func<IntPtr, bool>? OnScreenCheck { get; set; }
 
     /// <summary>The notices on the screen as drawn, oldest first, for the tests.</summary>
     internal IReadOnlyList<StudentNoticeDrawing> Drawings() => _ui.Run(() => (IReadOnlyList<StudentNoticeDrawing>)[.. _cards.Where(card => !card.IsDisposed).Select(card => card.Drawing())]);

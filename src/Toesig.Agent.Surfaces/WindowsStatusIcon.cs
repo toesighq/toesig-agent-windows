@@ -83,7 +83,7 @@ public sealed class WindowsStatusIcon : IDisposable
     /// was given to Windows to show: not when the interface is stuck or gone, or the icon is not in the notification area, so a caller with
     /// something the student must be told can try again. A title or text longer than a notification holds is cut to it and ends in an
     /// ellipsis. Windows may still keep a notification it was given from the screen, which nothing here can see: in front of a full-screen
-    /// program, with Focus Assist on, and always where its notifications are switched off. So what the block list did is told in a notice of
+    /// program or with Focus Assist on, and always where its notifications are switched off. So what the block list did is told in a notice of
     /// Toesig's own since W52-S15-AC2 (WindowsStudentNotice), and this is left to the teacher's waiting message, which the icon's count says too.
     /// </summary>
     public bool Announce(string title, string text)
@@ -338,7 +338,9 @@ public sealed class WindowsStatusIcon : IDisposable
 
     // A tooltip is at most 127 characters in Windows, a notification's title 63 and its text 255; the labels are shorter, and a longer one is
     // cut rather than refused, ending in an ellipsis, never between the two halves of a character outside the Basic Multilingual Plane.
-    private static string Fitted(string text, int most)
+    // Cut to <most> characters with an ellipsis, never between the two halves of a character outside the Basic Multilingual Plane; the
+    // student's notice holds itself to the same limits (WindowsStudentNotice, the security review of W53, finding 2).
+    internal static string Fitted(string text, int most)
     {
         if (text.Length <= most)
         {
