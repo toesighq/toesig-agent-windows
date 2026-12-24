@@ -397,6 +397,8 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
         lock (_gate)
         {
             // The newest exam was the released membership's: the next membership's exams are its own (the security review of W53, finding 4).
+            // Cleared whether or not the release then stops everything: a start already queued for the released membership is held off by
+            // its own check that the membership is still held, and nothing is asked or opened for it.
             _newest = null;
             microphone.Close();
             camera.Close();

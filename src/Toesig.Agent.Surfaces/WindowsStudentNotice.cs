@@ -2,6 +2,7 @@ using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Toesig.Agent.Core.Surfaces;
+using Toesig.Agent.Core.Theme;
 
 namespace Toesig.Agent.Surfaces;
 
@@ -77,8 +78,8 @@ public sealed class WindowsStudentNotice : IDisposable
         // What is drawn is one plain line each, held to what the notification it replaced held (63 and 255 characters, D209): the words
         // carry an application's own name, which any program the student runs chooses, so it can neither break the card's lines nor fill
         // the screen with words of its own for two minutes (the security review of W53, finding 2).
-        string heading = WindowsStatusIcon.Fitted(IndicatorContent.Clean(title) ?? IndicatorContent.DefaultDisplayName, WindowsStatusIcon.MostInTitle);
-        string sentence = WindowsStatusIcon.Fitted(IndicatorContent.Clean(detail) ?? "", WindowsStatusIcon.MostInText);
+        string heading = WindowsStatusIcon.Fitted(ThemeBranding.CleanedText(title) ?? IndicatorContent.DefaultDisplayName, WindowsStatusIcon.MostInTitle);
+        string sentence = WindowsStatusIcon.Fitted(ThemeBranding.CleanedText(detail) ?? "", WindowsStatusIcon.MostInText);
 
         // One turn for the drawing and the asker: a draw the interface comes to only after its asker stopped waiting is never drawn late, as
         // the Mac's notice is given up on after its five seconds (W52-S9-AC2), so the block list's try at its next pass never draws a second
@@ -95,16 +96,9 @@ public sealed class WindowsStudentNotice : IDisposable
 
                 if (_unseeable() is { } why)
                 {
-                    if (why != _saidUnseeable)
-                    {
-                        _saidUnseeable = why;
-                        _log($"a notice to the student was not shown: {why}; it is tried again");
-                    }
-
+                    NotShown(why);
                     return false;
                 }
-
-                _saidUnseeable = null;
 
                 _cards.RemoveAll(card => card.IsDisposed);
                 var card = new CardForm(_settings, _workingArea, heading, sentence);
@@ -124,10 +118,11 @@ public sealed class WindowsStudentNotice : IDisposable
                 if (!(OnScreenCheck?.Invoke(card.Handle) ?? card.OnScreen()))
                 {
                     card.Withdraw();
-                    _log("a notice to the student is not on the screen after being shown; it is tried again");
+                    NotShown("it was not on the screen once drawn");
                     return false;
                 }
 
+                _saidUnseeable = null;
                 _cards.Add(card);
                 var timer = new System.Windows.Forms.Timer { Interval = (int)Math.Clamp(_lasts(heading, sentence).TotalMilliseconds, 1, int.MaxValue) };
                 timer.Tick += (_, _) =>
@@ -180,6 +175,16 @@ public sealed class WindowsStudentNotice : IDisposable
         catch (Exception problem) when (problem is TimeoutException or ObjectDisposedException or InvalidOperationException)
         {
             // The interface is stuck or gone; its thread's end takes the windows with it.
+        }
+    }
+
+    // Why a notice was not shown, said once a stretch for each reason, however often the block list tries again (the reviews of W53).
+    private void NotShown(string why)
+    {
+        if (why != _saidUnseeable)
+        {
+            _saidUnseeable = why;
+            _log($"a notice to the student was not shown: {why}; it is tried again");
         }
     }
 

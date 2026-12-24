@@ -76,7 +76,8 @@ internal static class StudentNoticeTests
         h.Expect(drawn.Bounds.Top == area.Top + Px(80) && Math.Abs(drawn.Bounds.Left + (drawn.Bounds.Width / 2) - (area.Left + (area.Width / 2))) <= 1, "at the top centre of the work area, 80 down, with no banner to keep clear of");
 
         // A long sentence on a short screen is tried wider before it is cut, as the Mac's is; the text size the student chose is followed.
-        // At twice the text size, since what is drawn is held to 255 characters (the security review of W53, finding 2).
+        // At twice the text size, since what is drawn is held to 255 characters (the security review of W53, finding 2): at the default size no
+        // notice is now tall enough to need widening on a screen of this height, so twice the size is the way to it.
         Rectangle shortArea = new(area.Left, area.Top, area.Width, 360);
         using var wide = new WindowsStudentNotice(ui, null, new IndicatorSettings(() => false, () => 200), () => shortArea, (_, _) => TimeSpan.FromMinutes(1), () => null, null);
         h.Expect(wide.Show(Title, string.Join(' ', Enumerable.Repeat("Your school does not allow this program during the room.", 20))), "a long notice shown");
@@ -200,9 +201,17 @@ internal static class StudentNoticeTests
             && drawn.Detail.Length == WindowsStatusIcon.MostInText && drawn.Detail.EndsWith(ellipsis, StringComparison.Ordinal), "a name of the program's own choosing, three hundred characters long, is cut to the notification's 63 and 255, ending in an ellipsis");
         h.Expect(notice.Drawings().SingleOrDefault() is { } plain && !plain.Detail.Contains('\n', StringComparison.Ordinal) && !plain.Detail.Contains(reversed, StringComparison.Ordinal) && !plain.Title.Contains(reversed, StringComparison.Ordinal), "and drawn as plain lines: no line break or direction mark of the program's reaches the card");
 
-        using var gone = new WindowsStudentNotice(ui, null, _plain, () => area, (_, _) => TimeSpan.FromMinutes(1), () => null, null) { OnScreenCheck = _ => false };
+        // The block list's own words for a program that names itself so: what was done stays in them, the name cut to forty characters before
+        // the words are made, and a line break in a name read as a space (the reviews of W53, second round).
+        (string closedTitle, string closedText) = Toesig.Agent.Core.Policy.PolicyCopy.Closed(name, "Grade 9 Mathematics");
+        h.Expect(closedTitle.EndsWith(" was closed", StringComparison.Ordinal) && closedTitle.Length <= Toesig.Agent.Core.Policy.PolicyCopy.MostOfAName + " was closed".Length && closedText.EndsWith(" during Grade 9 Mathematics.", StringComparison.Ordinal), "a name three hundred characters long is cut before the words are made, so the title still says it was closed and the text names the room");
+        h.Expect(notice.Show(closedTitle, closedText) && notice.Drawings()[^1] is { } kept && kept.Title.EndsWith(" was closed", StringComparison.Ordinal) && kept.Detail.EndsWith(" during Grade 9 Mathematics.", StringComparison.Ordinal), "and the notice draws them whole");
+        h.Expect(Toesig.Agent.Core.Policy.PolicyCopy.Closed("Calculator" + Environment.NewLine + "Open", "Grade 9").Title == "Calculator Open was closed", "a line break in a name is read as a space, never run into the next word");
+
+        var notShown = new List<string>();
+        using var gone = new WindowsStudentNotice(ui, null, _plain, () => area, (_, _) => TimeSpan.FromMinutes(1), () => null, notShown.Add) { OnScreenCheck = _ => false };
         h.Expect(!gone.Show(Title, Detail) && gone.Drawings().Count == 0, "a notice not on the screen once drawn is said not shown and taken down, so nothing is left behind it");
-        h.Expect(!gone.Show(Title, Detail) && gone.Drawings().Count == 0, "and the next pass's try stacks nothing beneath it");
+        h.Expect(!gone.Show(Title, Detail) && gone.Drawings().Count == 0 && notShown.Count == 1, "and the next pass's try stacks nothing beneath it, the log told once for the stretch");
         gone.OnScreenCheck = null;
         h.Expect(gone.Show(Title, Detail) && gone.Drawings().Count == 1, "once Windows has it on the screen, one notice, shown");
     }

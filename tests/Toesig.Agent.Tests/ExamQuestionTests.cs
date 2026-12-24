@@ -534,7 +534,8 @@ internal static class ExamQuestionTests
         Thread.Sleep(TimeSpan.FromMilliseconds(1500));
         h.Expect(question.Shows == heldShows && Drawn(question) is not null, "a start for a membership this computer does not hold leaves the held exam's question on the screen");
         question.Press(ExamQuestionCopy.RefuseButton);
-        h.Expect(LiveVideoTests.Until(relay, "examStartAck") is not null && !camera.IsOn, "and the held exam is answered as the student answered it");
+        string? heldAck = LiveVideoTests.Until(relay, "examStartAck");
+        h.Expect(heldAck is not null && LiveVideoTests.Field(heldAck, "examSessionId") == held.ToString("D") && !camera.IsOn, "and the held exam is answered as the student answered it, its own start acknowledged");
         relay.Send(Finish(held));
         _ = LiveVideoTests.Until(relay, "examEndAck");
 

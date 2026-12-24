@@ -1,4 +1,4 @@
-using Toesig.Agent.Core.Surfaces;
+using Toesig.Agent.Core.Theme;
 
 namespace Toesig.Agent.Core.Policy;
 
@@ -23,10 +23,32 @@ public static class PolicyCopy
         return ($"{subject} is not allowed in {where}", $"Your school does not allow {named} during {where}. Save your work, then close it.");
     }
 
-    // The application's name as the title begins with it and as the text names it, and the room's: each one plain line.
+    /// <summary>The most characters of an application's own name the words carry, so what was done to it is never cut off after it.</summary>
+    public const int MostOfAName = 40;
+
+    // The application's name as the title begins with it and as the text names it, and the room's: each one plain line, cleaned as the
+    // school's name is. The application chooses its own name, so it is cut to forty characters before the words are made: the notice holds
+    // its title to 63 and its text to 255, and a longer name would push "was closed" off the end (the reviews of W53, second round).
     private static (string Subject, string Named, string Where) Words(string app, string room)
     {
-        string? name = IndicatorContent.Clean(app);
-        return (name ?? "An application", name ?? "this application", IndicatorContent.Clean(room) ?? "this room");
+        string? name = ThemeBranding.CleanedText(app) is { } cleaned ? Cut(cleaned, MostOfAName) : null;
+        return (name ?? "An application", name ?? "this application", ThemeBranding.CleanedText(room) ?? "this room");
+    }
+
+    // Cut to <most> characters with an ellipsis, never between the two halves of a character outside the Basic Multilingual Plane.
+    private static string Cut(string text, int most)
+    {
+        if (text.Length <= most)
+        {
+            return text;
+        }
+
+        int keep = most - 1;
+        if (char.IsHighSurrogate(text[keep - 1]))
+        {
+            keep--;
+        }
+
+        return text[..keep] + (char)0x2026;
     }
 }
