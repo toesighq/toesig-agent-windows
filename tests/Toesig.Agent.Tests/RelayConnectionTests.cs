@@ -482,27 +482,35 @@ internal static class RelayConnectionTests
         return await Receive(socket, TimeSpan.FromSeconds(5));
     }
 
-    // The next text message, or null when none comes in time or the socket closes.
+    // The next text message, or null when none comes in time or the socket closes. A beat is passed over: the agent beats at once with its
+    // hello since W53-S1, and none of these tests is about the beat, which HeartbeatTests holds.
     private static async Task<string?> Receive(WebSocket socket, TimeSpan wait)
     {
         using var limit = new CancellationTokenSource(wait);
-        var message = new MemoryStream();
         byte[] chunk = new byte[16 * 1024];
         try
         {
-            WebSocketReceiveResult received;
-            do
+            while (true)
             {
-                received = await socket.ReceiveAsync(chunk, limit.Token);
-                if (received.MessageType == WebSocketMessageType.Close)
+                var message = new MemoryStream();
+                WebSocketReceiveResult received;
+                do
                 {
-                    return null;
-                }
+                    received = await socket.ReceiveAsync(chunk, limit.Token);
+                    if (received.MessageType == WebSocketMessageType.Close)
+                    {
+                        return null;
+                    }
 
-                message.Write(chunk, 0, received.Count);
+                    message.Write(chunk, 0, received.Count);
+                }
+                while (!received.EndOfMessage);
+                string text = Encoding.UTF8.GetString(message.ToArray());
+                if (!text.StartsWith("{\"type\":\"heartbeat\",", StringComparison.Ordinal))
+                {
+                    return text;
+                }
             }
-            while (!received.EndOfMessage);
-            return Encoding.UTF8.GetString(message.ToArray());
         }
         catch (Exception error) when (error is OperationCanceledException or WebSocketException)
         {

@@ -34,6 +34,7 @@ internal static class RelayLinkTests
 #if TOESIG_DEVELOPMENT
             Reset(h, folder);
             Brief(h, folder);
+            FirstBeatOnly(h, folder);
 #endif
         }
         finally
@@ -144,14 +145,15 @@ internal static class RelayLinkTests
 #if TOESIG_DEVELOPMENT
     private static void Reset(Harness h, string folder)
     {
-        h.Section("a greeting whose connection had a beat acknowledged resets the attempt count, so a link that was working retries within a second (W35-S4-AC3, development build)");
+        h.Section("a greeting whose connection had a beat acknowledged an interval after its hello resets the attempt count, so a link that was working retries within a second (W35-S4-AC3, W53-S1-AC2, development build)");
 
         using var authority = new TestAuthority();
         LaunchConfiguration where = Pinned(authority, folder);
         var store = new CredentialStore(Path.Combine(folder, "reset", "credential"));
         store.Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
-        // The relay acknowledges the first beat, then closes the connection.
-        using var relay = new TestRelay(authority, TestRelay.Greeting("10", "45"), answer: TestRelay.Acknowledge, closeAfter: text => text.Contains("\"type\":\"heartbeat\"", StringComparison.Ordinal));
+        // The relay acknowledges each beat, and closes the connection after the second, the first an interval after the hello (the first goes
+        // with the hello since W53-S1, and a relay acknowledging that one alone does not show the connection did its job: FirstBeatOnly).
+        using var relay = new TestRelay(authority, TestRelay.Greeting("10", "45"), answer: TestRelay.Acknowledge, closeAfter: text => text.Contains("\"type\":\"heartbeat\"", StringComparison.Ordinal) && text.Contains("\"sequence\":2,", StringComparison.Ordinal));
         int closed = new Uri(TestFileServer.Nowhere()).Port;
         int reachable = 0;
         var clock = new TestClock();
@@ -167,10 +169,11 @@ internal static class RelayLinkTests
         Volatile.Write(ref reachable, 1);
         rising = rising && clock.AdvanceTo(TimeSpan.FromSeconds(7));
         h.Expect(rising && relay.Next() is { } hello && hello.Contains("\"type\":\"hello\"", StringComparison.Ordinal), "a link that could not reach the relay three times reaches it on the fourth, and is greeted");
-        h.Expect(clock.AdvanceTo(TimeSpan.FromSeconds(17)) && relay.Next() is { } beat && beat.Contains("\"type\":\"heartbeat\"", StringComparison.Ordinal), "beats, and the relay acknowledges the beat before it closes the connection");
+        h.Expect(relay.Next() is { } first && first.Contains("\"type\":\"heartbeat\"", StringComparison.Ordinal) && first.Contains("\"sequence\":1,", StringComparison.Ordinal), "beats at once with its hello, which the relay acknowledges");
+        h.Expect(clock.AdvanceTo(TimeSpan.FromSeconds(17)) && relay.Next() is { } beat && beat.Contains("\"sequence\":2,", StringComparison.Ordinal), "and again an interval later, which the relay acknowledges before it closes the connection");
 
         Volatile.Write(ref reachable, 0);
-        h.Expect(clock.WaitFor(TimeSpan.FromSeconds(18)) && !clock.Waiting(TimeSpan.FromSeconds(25)), "the link tries again within a second, the count reset by the greeting of a connection that had a beat acknowledged, rather than after eight");
+        h.Expect(clock.WaitFor(TimeSpan.FromSeconds(18)) && !clock.Waiting(TimeSpan.FromSeconds(25)), "the link tries again within a second, the count reset by the greeting of a connection that had a beat acknowledged an interval after its hello, rather than after eight");
         h.Expect(clock.AdvanceTo(TimeSpan.FromSeconds(18)) && clock.WaitFor(TimeSpan.FromSeconds(20)), "and the next failure waits up to two seconds, counting again from there");
 
         stop.Cancel();
@@ -193,6 +196,31 @@ internal static class RelayLinkTests
         Task running = link.RunAsync(stop.Token);
 
         h.Expect(clock.AdvanceTo(TimeSpan.FromSeconds(1)) && clock.AdvanceTo(TimeSpan.FromSeconds(3)) && clock.WaitFor(TimeSpan.FromSeconds(7)) && !clock.Waiting(TimeSpan.FromSeconds(4)), "each run is greeted, but the relay closes it before any beat is acknowledged, so the count is not reset and the delay doubles as for any failure: a second, then two, then four, never a storm");
+        h.Expect(relay.Connections == 3, $"three connections in seven seconds ({relay.Connections})");
+
+        stop.Cancel();
+        running.Wait(TimeSpan.FromSeconds(5));
+    }
+
+    // @ac(W53-S1-AC2) The first beat goes with the hello since W53-S1, so a relay can acknowledge it before it closes the connection, as one
+    // whose resume fails while presence is still recorded may (4013). That is not the connection's one job done: such a relay is retried
+    // with the delay growing, as one that closes before any beat, never every second.
+    private static void FirstBeatOnly(Harness h, string folder)
+    {
+        h.Section("a relay that acknowledges the beat sent with the hello and closes at once, again and again, is retried with the delay growing (W53-S1-AC2, development build)");
+
+        using var authority = new TestAuthority();
+        LaunchConfiguration where = Pinned(authority, folder);
+        var store = new CredentialStore(Path.Combine(folder, "first-beat", "credential"));
+        store.Save(where, Guid.NewGuid(), RandomNumberGenerator.GetBytes(32));
+        using var relay = new TestRelay(authority, TestRelay.Greeting("10", "45"), answer: TestRelay.Acknowledge, closeAfter: text => text.Contains("\"type\":\"heartbeat\"", StringComparison.Ordinal));
+        var clock = new TestClock();
+        var connection = new RelayConnection(where, store, Version, null, relay.Connect, clock);
+        var link = new RelayLink(connection, null, new Backoff(random: () => 1.0), clock);
+        using var stop = new CancellationTokenSource();
+        Task running = link.RunAsync(stop.Token);
+
+        h.Expect(clock.AdvanceTo(TimeSpan.FromSeconds(1)) && clock.AdvanceTo(TimeSpan.FromSeconds(3)) && clock.WaitFor(TimeSpan.FromSeconds(7)) && !clock.Waiting(TimeSpan.FromSeconds(4)), "each run is greeted and its first beat acknowledged, but the relay closes it at once, so the count is not reset and the delay doubles: a second, then two, then four, never a storm");
         h.Expect(relay.Connections == 3, $"three connections in seven seconds ({relay.Connections})");
 
         stop.Cancel();

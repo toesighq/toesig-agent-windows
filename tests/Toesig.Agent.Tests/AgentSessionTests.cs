@@ -78,8 +78,15 @@ internal static class AgentSessionTests
 
         string? hello = relay.Next();
         h.Expect(Kind(hello) == "hello" && Field(hello, "screenPermission") == "granted", "the hello reports the screen permission the agent was given");
-        // Capture's start sends the topology as it starts, so it may reach the relay before the admission's acknowledgement does.
-        string?[] next = [relay.Next(), relay.Next()];
+        // Capture's start sends the topology as it starts, so it may reach the relay before the admission's acknowledgement does; the first
+        // beat goes with the hello since W53-S1, and is passed over here.
+        string? NotBeat()
+        {
+            string? text = relay.Next();
+            return Kind(text) == "heartbeat" ? relay.Next() : text;
+        }
+
+        string?[] next = [NotBeat(), NotBeat()];
         string? admitted = next.FirstOrDefault(m => Kind(m) == "admitAck");
         string? topology = next.FirstOrDefault(m => Kind(m) == "displayTopology");
         h.Expect(admitted is not null && Field(admitted, "membershipId") == _membership.ToString("D"), "the admission over the wire is acknowledged, naming its membership");

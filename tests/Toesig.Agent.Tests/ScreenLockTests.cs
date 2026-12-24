@@ -432,13 +432,29 @@ internal static class ScreenLockTests
             using var stop = new CancellationTokenSource();
             Task<RelayResult> running = connection.RunAsync(stop.Token);
             h.Expect(Kind(relay.Next()) == "hello" && clock.WaitFor(TimeSpan.FromSeconds(300)), "greeted, the agent's hello sent");
-            h.Expect(clock.AdvanceTo(TimeSpan.FromSeconds(10)) && State(relay.Next()) == "active", "an unlocked screen beats active");
+            h.Expect(State(relay.Next()) == "active", "an unlocked screen beats active, the first beat going with the hello (W53-S1-AC1)");
             screenLock.Locked = true;
-            h.Expect(clock.AdvanceTo(TimeSpan.FromSeconds(20)) && State(relay.Next()) == "locked", "a locked screen beats locked, with no capture to interrupt");
+            h.Expect(clock.AdvanceTo(TimeSpan.FromSeconds(10)) && State(relay.Next()) == "locked", "a locked screen beats locked, with no capture to interrupt");
             screenLock.Locked = false;
-            h.Expect(clock.AdvanceTo(TimeSpan.FromSeconds(30)) && State(relay.Next()) == "active", "and active again once it is unlocked");
+            h.Expect(clock.AdvanceTo(TimeSpan.FromSeconds(20)) && State(relay.Next()) == "active", "and active again once it is unlocked");
             stop.Cancel();
             h.Expect(running.Wait(TimeSpan.FromSeconds(10)), "the connection ends when the agent stops");
+
+            // @ac(W53-S1-AC1) A connection made while the screen is locked says so in the beat that goes with its hello, so the relay goes on
+            // holding what it would hold for a lock (W47's D172): the first beat ends the relay's hold only when the agent's own reading says
+            // the screen is not locked, which is asked of Windows at that moment.
+            var lockedClock = new TestClock();
+            using var lockedRelay = new TestRelay(authority, TestRelay.Greeting("10", "300"), answer: TestRelay.Acknowledge);
+            var lockedConnection = new RelayConnection(where, store, "0.1.0", null, lockedRelay.Connect, lockedClock);
+            var lockedScreen = new Switch { Locked = true };
+            using var lockedSession = new AgentSession(lockedConnection, where.Tenant, new LiveVideoTests.LineIndicator(), sink => new CaptureService(new LiveVideoTests.NoSource(), () => _one, sink, where.Tenant, () => lockedConnection.Device, TimeProvider.System, TimeSpan.FromHours(1), lockedScreen), _ => { });
+            using var lockedStop = new CancellationTokenSource();
+            Task<RelayResult> lockedRunning = lockedConnection.RunAsync(lockedStop.Token);
+            h.Expect(Kind(lockedRelay.Next()) == "hello" && State(lockedRelay.Next()) == "locked", "a connection made while the screen is locked: its first beat, with the hello, says locked");
+            lockedScreen.Locked = false;
+            h.Expect(lockedClock.WaitFor(TimeSpan.FromSeconds(10)) && lockedClock.AdvanceTo(TimeSpan.FromSeconds(10)) && State(lockedRelay.Next()) == "active", "and the beat after the unlock says active");
+            lockedStop.Cancel();
+            h.Expect(lockedRunning.Wait(TimeSpan.FromSeconds(10)), "that connection ends when the agent stops too");
         }
         finally
         {

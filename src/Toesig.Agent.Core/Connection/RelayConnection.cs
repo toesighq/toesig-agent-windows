@@ -64,7 +64,11 @@ public sealed record RelayResult(RelayEnd End, int? CloseStatus = null, string? 
     /// <summary>Whether the relay greeted the connection and the agent answered it.</summary>
     public bool Greeted { get; init; }
 
-    /// <summary>Whether the relay acknowledged a beat the connection sent, which resets the link's attempt count (ADR-0080 decision 5).</summary>
+    /// <summary>
+    /// Whether the relay acknowledged a beat the connection sent an interval or more after its hello, which resets the link's attempt count
+    /// (ADR-0080 decision 5, W53-S1-AC2): the beat sent with the hello alone does not, so a relay that acknowledges it and closes at once is
+    /// tried again with the delay growing.
+    /// </summary>
     public bool Answered { get; init; }
 }
 
@@ -73,8 +77,8 @@ public sealed record RelayResult(RelayEnd End, int? CloseStatus = null, string? 
 /// without a credential the store gives for this configuration, so a repointed configuration sends nothing (W35-S3-AC5). With one, the
 /// relay's address is opened through the agent's one handler (decision 1), the credential as a bearer token, and the upgrade must be
 /// answered within thirty seconds. The relay greets first; the agent answers with its hello, checked against the schema copy before it
-/// is sent, and a second greeting on one connection is ignored. Then it beats at the relay's cadence, held within bounds, the first
-/// beat an interval after the hello (W35-S4-AC1). Every message is checked against the schema copy before anything acts on it
+/// is sent, and a second greeting on one connection is ignored. Then it beats at once and at the relay's cadence after that, held within
+/// bounds (W35-S4-AC1, W53-S1-AC1). Every message is checked against the schema copy before anything acts on it
 /// (ADR-0077); those that pass, after the greeting, go to <see cref="Received"/>, and a handler that fails is logged and the connection
 /// goes on. A relay that does not greet within thirty seconds, or acknowledges no beat for the silence limit, is sent a close and the
 /// run ends. One run at a time; each starts afresh. Stopping sends the relay a close. Running it again after an ending is the link's
@@ -515,12 +519,19 @@ public sealed class RelayConnection
         CancellationToken abandon,
         CancellationToken ending)
     {
-        // An acknowledgement of a beat this connection sent is what shows the relay has recorded presence (ADR-0080 decisions 4 and 5).
+        // An acknowledgement of a beat this connection sent is what shows the relay has recorded presence (ADR-0080 decisions 4 and 5). The
+        // silence watch counts every one. Only one of a beat sent an interval or more after the hello shows the connection has done its one
+        // job, which resets the link's attempt count (W53-S1-AC2): the first beat goes with the hello, and a relay that acknowledged it and
+        // closed at once, as one whose resume fails while presence is still recorded may, would otherwise be met by every agent within a
+        // second, again and again.
         if (_greeted && result is AcceptedMessage { Schema: "HeartbeatAck" } acknowledgement && Acknowledged(acknowledgement.Body) is { } number)
         {
             _lastAcknowledged = number;
             Volatile.Write(ref _lastAnswered, _time.GetTimestamp());
-            _answered = true;
+            if (number > FirstSequence)
+            {
+                _answered = true;
+            }
         }
 
         switch (result)
@@ -596,11 +607,14 @@ public sealed class RelayConnection
         acknowledgement.TryGetProperty("sequence", out JsonElement sequence) && sequence.TryGetInt64(out long number)
         && number >= FirstSequence && number > _lastAcknowledged && number <= Volatile.Read(ref _lastSent) ? number : null;
 
-    // A beat at the interval, the first an interval after the hello, each due an interval after the one before was due, so the beats
-    // do not drift; one sent a whole interval or more late starts the cadence again from itself, so a computer that slept makes up
-    // with one beat, never a burst. The moment it was sent is taken once the send is done, so a send held up by a congested link counts
-    // as lateness too, and is not followed at once by another. Each is checked against the schema copy, and none is sent once a stop is
-    // under way (ADR-0080 decision 1).
+    // A beat at once, the hello being on the wire before it through the one send gate, then at the interval, each due an interval after the
+    // one before was due, so the beats do not drift; one sent a whole interval or more late starts the cadence again from itself, so a
+    // computer that slept makes up with one beat, never a burst. The moment it was sent is taken once the send is done, so a send held up by
+    // a congested link counts as lateness too, and is not followed at once by another. Each is checked against the schema copy, and none
+    // is sent once a stop is under way (ADR-0080 decision 1, amended by W53-S1-AC1: until then the first beat came an interval after the
+    // hello, for fear the relay had not yet taken the hello, which it takes in the order it reads its messages; the relay holds a Windows
+    // computer's pictures until a beat says its screen is not locked, so for those ten seconds after every reconnect they reached nobody,
+    // and presence came back ten seconds late too).
     private async Task BeatAsync(
         ClientWebSocket socket,
         Guid device,
@@ -613,7 +627,7 @@ public sealed class RelayConnection
     {
         using var over = CancellationTokenSource.CreateLinkedTokenSource(stop, ending);
         long origin = _time.GetTimestamp();
-        TimeSpan due = interval;
+        TimeSpan due = TimeSpan.Zero;
         long sequence = FirstSequence;
         try
         {
