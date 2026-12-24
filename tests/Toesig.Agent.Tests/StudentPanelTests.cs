@@ -62,6 +62,15 @@ internal static class StudentPanelTests
         h.Expect(gap.GapLine is { } line && line.Contains("minimised", StringComparison.Ordinal) && line.Contains("not seeing a picture", StringComparison.Ordinal) && gap.Heading == studying.Heading, "with the study window minimised: says no picture is being taken, and the heading still says what may be");
         h.Expect(StudentPanel.Build(_school, new PanelSituation(true, null, "window_minimised")).GapLine is null, "and a gap is never said outside a room");
 
+        // @ac(W52-S13-AC1) The agent sends its list of applications in every room, whether or not a picture can be taken (AgentSession's
+        // SampleApps), so where no picture can be, the student is told the teacher still sees which applications are open, as the Mac's
+        // words say, and which browser tabs only where Toesig's extension is installed. Until W52-S13 it named the tabs alone.
+        foreach (string reason in _gaps)
+        {
+            string said = StudentPanelCopy.CaptureGapLine(reason);
+            h.Expect(said.Contains(" They can still see which applications are open, and which browser tabs where Toesig's browser extension is installed. ", StringComparison.Ordinal), $"no picture ({reason}): the teacher still sees which applications are open, and the tabs where the extension is installed");
+        }
+
         h.Expect(new[] { away, idle, watched }.Select(c => c.StatusLabel).Distinct().Count() == 3, "each state has its own label for Narrator and the tooltip");
         h.Expect(!StudentPanel.Build(_school, new PanelSituation(true, assessment)).Lines.Any(l => l.Contains("Nothing is being watched", StringComparison.Ordinal)), "never less: a room never says nothing is watched");
         h.Expect(StudentPanel.Build(null, new PanelSituation(true)) is { SchoolName: "Toesig", Notice: IndicatorContent.BrandingUnavailable }, "without the school's branding kept: Toesig, saying the branding is unavailable");
@@ -221,7 +230,10 @@ internal static class StudentPanelTests
 
         List<string> offenders = [.. words.Where(w => Overclaim.Rule.IsMatch(w))];
         h.Expect(words.Count > 25 && offenders.Count == 0, $"every string the icon, its menu, the indicator, the exam's notice and its question show is free of overclaims ({words.Count} walked){(offenders.Count > 0 ? ": " + string.Join(" | ", offenders) : "")}");
-        h.Expect(!words.Any(w => w.Contains("applications", StringComparison.Ordinal)), "and none says applications are seen, which this agent does not send");
+        // Corrected in W52-S13: this said "and none says applications are seen, which this agent does not send", which was not so; the agent
+        // has sent its list of applications in every room since W35-S13, and the gap lines now say it, as the Mac's do.
+        string[] gapLines = [.. _gaps.Select(StudentPanelCopy.CaptureGapLine)];
+        h.Expect(words.Where(w => w.Contains("applications", StringComparison.Ordinal)).All(gapLines.Contains), "and only the lines said in a room with no picture say that applications are seen, which in a room the agent sends");
     }
 
     private static void Icon(Harness h)
@@ -267,11 +279,12 @@ internal static class StudentPanelTests
         icon.Announce(Toesig.Agent.Core.Chat.StudentChatCopy.UnreadAnnouncement);
         h.Expect(icon.LastAnnouncement == Toesig.Agent.Core.Chat.StudentChatCopy.UnreadAnnouncement, "a message waiting is announced from the icon as a notification, which Narrator reads");
 
-        // @ac(W50-S6-AC2) The block list's notices go out under the Mac's title, never Toesig's, with its text; showing one says whether it was
-        // given to Windows, so the policy tries again one that was not. What is longer than a notification holds is cut with an ellipsis.
+        // The icon's notification under a title of its own, with its text; showing one says whether it was given to Windows. What is longer
+        // than a notification holds is cut with an ellipsis (D209). The block list's notices went out this way in W50-S6 and are told in a
+        // notice of Toesig's own since W52-S15-AC2 (StudentNoticeTests), since Windows can hold a notification back.
         const string title = "Chess is not allowed in Grade 9 Mathematics";
         const string text = "Your school does not allow Chess during Grade 9 Mathematics. Save your work, then close it.";
-        h.Expect(icon.Announce(title, text) && icon.LastAnnouncementTitle == title && icon.LastAnnouncement == text, "a notice from the block list is shown under its own title, the Mac's, never Toesig's, with its text, and says it was shown");
+        h.Expect(icon.Announce(title, text) && icon.LastAnnouncementTitle == title && icon.LastAnnouncement == text, "a notification from the icon is shown under its own title, never Toesig's, with its text, and says it was given to Windows");
         string longTitle = "Chess is not allowed in Grade 10 Physical Sciences, Term 3 Assessment, Paper 2, Section B";
         string longText = "Your school does not allow Chess during " + new string('R', 300) + ". Save your work, then close it.";
         h.Expect(icon.Announce(longTitle, longText) && icon.LastAnnouncementTitle is { Length: 63 } cut && cut.EndsWith('\u2026') && longTitle.StartsWith(cut[..^1], StringComparison.Ordinal) && icon.LastAnnouncement is { Length: 255 } cutText && cutText.EndsWith('\u2026') && longText.StartsWith(cutText[..^1], StringComparison.Ordinal), "a title longer than the 63 characters a notification holds, or a text longer than its 255, is cut to them and ends in an ellipsis, never cut off with nothing to say so");
@@ -279,7 +292,7 @@ internal static class StudentPanelTests
         h.Expect(icon.Announce(emoji, text) && icon.LastAnnouncementTitle is { Length: 62 } before && !char.IsHighSurrogate(before[^2]) && emoji.StartsWith(before[..^1], StringComparison.Ordinal), "a cut that would fall inside a character outside the Basic Multilingual Plane falls before it, never between its two halves");
         var gone = new WindowsStatusIcon(ui, () => new PanelSituation(true), () => _school, () => 0) { Quiet = true };
         gone.Dispose();
-        h.Expect(!gone.Announce(title, text), "an icon no longer in the notification area says the notice was not shown, so the block list tries it again at its next pass");
+        h.Expect(!gone.Announce(title, text), "an icon no longer in the notification area says the notification was not shown, so whoever had something to say can try again");
         admitted = null;
         connected = false;
         icon.RefreshNow();

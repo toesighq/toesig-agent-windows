@@ -273,6 +273,44 @@ internal static class ExamTests
         over.Hold.SetResult(new ExamGrant(GrantState.Refused, GrantState.Refused));
         h.Expect(secondExam.GetAwaiter().GetResult() is { ReportGrant: true, Grant.Camera: GrantState.Refused }, "and the exam that replaced it is answered as the student answered it");
 
+        // @ac(W52-S15-AC1) The replaced exam's question returning never clears the mark the newer exam's start set, so a release still finds
+        // the newer exam's question and takes it down (both used to clear the one mark whoever held it).
+        (ExamController stacked, Fakes layered) = Make();
+        Guid newer = Guid.Parse("ddeeff00-1122-4334-8556-677889900aab");
+        TaskCompletionSource<ExamGrant?> olderHold = layered.Hold = new TaskCompletionSource<ExamGrant?>();
+        Task<ExamStarted?> older = stacked.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held);
+        layered.Hold = new TaskCompletionSource<ExamGrant?>();
+        Task<ExamStarted?> newerExam = stacked.StartAsync(new ExamStart(newer, _membership, _startEffects, false), _held);
+        olderHold.SetResult(null);
+        _ = older.GetAwaiter().GetResult();
+        bool takenBefore = layered.Cancelled;
+        _ = stacked.StopForRelease();
+        h.Expect(!takenBefore && layered.Cancelled, "a release after the replaced exam's question has returned still takes down the question of the exam that replaced it");
+        layered.Hold.SetResult(null);
+        h.Expect(newerExam.GetAwaiter().GetResult() is { ReportGrant: false } && !layered.Camera.IsOn, "and nothing is opened or reported for it");
+
+        // @ac(W52-S15-AC1) A start that a newer exam's start overtook while it waited its turn asks nothing and opens nothing (the Mac's
+        // W52-S14-AC1); the newer one is asked as usual.
+        (ExamController queued, Fakes waits) = Make();
+        waits.Answer = new ExamGrant(GrantState.Granted, GrantState.Granted);
+        queued.NextExamArrived(newer);
+        ExamStarted? overtakenStart = queued.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        h.Expect(overtakenStart is { ReportGrant: false } && !waits.Events.Contains("asked") && overtakenStart.Outcome.Applied.Count == 0 && overtakenStart.Outcome.Failed.Count == _startEffects.Length && overtakenStart.Outcome.Failed.All(f => f.Detail == ExamController.Overtaken) && !waits.Camera.IsOn && queued.Active is null, "a start overtaken by a newer exam's while it waited its turn: the child is not asked, nothing opens, every effect failed for that reason and no exam is held");
+        ExamStarted? newestStart = queued.StartAsync(new ExamStart(newer, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        h.Expect(newestStart is { ReportGrant: true, Grant.Camera: GrantState.Granted } && waits.Camera.IsOn && queued.Active == newer, "and the newer exam's start is asked, and opens what its grant allows");
+
+        // The next exam's start landing after this start's turn has begun and before its question is drawn (here, as Windows' privacy settings
+        // are read, the step between the two): the question is never drawn.
+        var between = new Fakes { Answer = new ExamGrant(GrantState.Granted, GrantState.Granted) };
+        ExamController? midway = null;
+        midway = new ExamController(between.Notice, between.Camera, between.Mic, between.Ask, () =>
+        {
+            midway?.NextExamArrived(newer);
+            return (PrivacyState.Allowed, PrivacyState.Allowed);
+        }, () => "Greenside High");
+        ExamStarted? beaten = midway.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        h.Expect(beaten is { ReportGrant: false } && !between.Events.Contains("asked") && beaten.Outcome.Applied.Count == 0 && beaten.Outcome.Failed.All(f => f.Detail == ExamController.Overtaken) && !between.Camera.IsOn, "the next exam's start arriving as this one is about to ask: the question is never drawn and nothing opens");
+
         (ExamController beforehand, Fakes first) = Make();
         beforehand.CancelAsk(_session);
         ExamStarted? endedFirst = beforehand.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();

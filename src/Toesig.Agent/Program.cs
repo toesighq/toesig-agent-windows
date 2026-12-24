@@ -166,6 +166,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
     private AgentSession? _session;
     private static readonly string[] _libraries = ["Toesig.Agent.dll", "Toesig.Agent.Core.dll", "Toesig.Agent.Surfaces.dll"];
     private WindowsStatusIcon? _status;
+    private WindowsStudentNotice? _notices;
     private WindowsChatPanel? _chatPanel;
     private WindowsExamNotice? _examNotice;
     private Toesig.Agent.Core.Exam.ExamCamera? _examCamera;
@@ -229,8 +230,11 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         ExtensionPipe pipe = _extensionPipe;
         // The policy goes only to a connection a browser started whose extension has said hello, never to another program of the student's;
         // each one sent starts or continues a room's run of policies, which the channel's lease counts from (W50-S2-AC1).
-        // What the block list did is told to the student from the notification-area icon, made below: until it is, a notice is not shown,
-        // and the policy tries it again at its next pass.
+        // What the block list did is told to the student in a notice of Toesig's own, as the Mac's, clear of the banner and beneath it
+        // (W52-S15-AC2): never a Windows notification, which Windows holds back in front of a full-screen program and never shows where its
+        // notifications are switched off. A notice not on the screen is tried again at the policy's next pass.
+        _notices = new WindowsStudentNotice(_ui, _indicator, log);
+        WindowsStudentNotice notices = _notices;
         _policy = new PolicyController(
             frame =>
             {
@@ -245,7 +249,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             TimeProvider.System,
             log,
             theme.Read,
-            (title, text) => _status?.Announce(title, text) == true);
+            notices.Show);
         PolicyController policy = _policy;
         DesktopDuplicationSource source = _source;
 
@@ -563,6 +567,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         _themeHttp?.Dispose();
         _themeStop.Dispose();
         _status?.Dispose();
+        _notices?.Dispose();
         _chatPanel?.Dispose();
         _session?.Dispose();
         _withdrawalNotice?.Dispose();

@@ -13,7 +13,7 @@ namespace Toesig.Agent.Tests;
 [SupportedOSPlatform("windows")]
 internal static class OneThreadTests
 {
-    private static readonly string[] _surfaces = ["WindowsChatPanel", "WindowsExamNotice", "WindowsExamQuestion", "WindowsIndicator", "WindowsStatusIcon", "WindowsWithdrawalNotice"];
+    private static readonly string[] _surfaces = ["WindowsChatPanel", "WindowsExamNotice", "WindowsExamQuestion", "WindowsIndicator", "WindowsStatusIcon", "WindowsStudentNotice", "WindowsWithdrawalNotice"];
 
     public static void Run(Harness h)
     {
@@ -21,7 +21,7 @@ internal static class OneThreadTests
 
         Assembly assembly = typeof(InterfaceThread).Assembly;
         Type[] found = [.. assembly.GetTypes().Where(type => type is { IsClass: true, IsAbstract: false, IsNested: false } && type.Name.StartsWith("Windows", StringComparison.Ordinal) && typeof(IDisposable).IsAssignableFrom(type))];
-        h.Expect(found.Select(type => type.Name).Order(StringComparer.Ordinal).SequenceEqual(_surfaces), $"the surfaces are the six this test names, so one added is seen here ({string.Join(", ", found.Select(type => type.Name).Order(StringComparer.Ordinal))})");
+        h.Expect(found.Select(type => type.Name).Order(StringComparer.Ordinal).SequenceEqual(_surfaces), $"the surfaces are the seven this test names (the notice of what the block list did since W52-S15), so one added is seen here ({string.Join(", ", found.Select(type => type.Name).Order(StringComparer.Ordinal))})");
         string[] unhanded = [.. found.Where(type => type.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance).Any(made => made.GetParameters() is not [{ ParameterType: var first }, ..] || first != typeof(InterfaceThread))).Select(type => type.Name)];
         h.Expect(unhanded.Length == 0, unhanded.Length == 0 ? "each can be made only by handing it the interface thread: it is every constructor's first parameter" : "made without being handed the interface thread: " + string.Join(", ", unhanded));
 

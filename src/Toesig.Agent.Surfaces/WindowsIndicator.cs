@@ -74,6 +74,13 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
     /// <summary>The window's handle, for the tests that ask Windows about it directly.</summary>
     internal IntPtr Handle => _ui.Run(() => _form?.Handle ?? IntPtr.Zero);
 
+    /// <summary>
+    /// Where the banner is on the screen and its window, while it is meant to be shown and is visible; null otherwise: what a notice to the
+    /// student keeps clear of, and stays beneath where it cannot (W52-S15-AC2, the Mac's D229). Asked on the interface thread.
+    /// </summary>
+    internal (Rectangle Bounds, IntPtr Window)? Placement() =>
+        _ui.Run<(Rectangle Bounds, IntPtr Window)?>(() => _form is { Meant: true, IsDisposed: false, Visible: true } form ? (form.Bounds, form.Handle) : null);
+
     /// <summary>What the banner drew, for the tests: each line's words, place in the banner, face, size and alignment; where the logo,
     /// the words and the size control are; the control's colours and border; the banner's size and its window's class style.</summary>
     internal BannerDrawing Drawing() => _ui.Run(() => _form?.Drawing() ?? new BannerDrawing([], Rectangle.Empty, Rectangle.Empty, Rectangle.Empty, Color.Empty, Color.Empty, false, Size.Empty, Color.Empty, 0, 0, IndicatorSize.Full, "no banner"));

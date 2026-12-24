@@ -502,6 +502,28 @@ internal static class ExamQuestionTests
         h.Expect(unanswered is not null && unanswered.Contains("before the student answered", StringComparison.Ordinal) && Eventually.Reaches(() => question.Drawing() is null ? 1 : 0, 1, TimeSpan.FromSeconds(5)) && !camera.IsOn, "an exam that ends while its question is open takes the question down, opens nothing and reports no answer as the student's");
         _ = LiveVideoTests.Until(relay, "examEndAck");
 
+        // @ac(W52-S15-AC1) The next exam's start takes the last exam's open question down at once, as that exam's own end does (the Mac's
+        // W52-S14-AC1): one exam runs at a time, the relay sends an end again until it is confirmed, and a proctor can start the next exam
+        // first. The start waits its turn behind the question, so until W52-S15 the child was left with a question for an exam that was over,
+        // and answering it opened the camera for that exam.
+        Guid earlier = Guid.NewGuid();
+        relay.Send(Begin(earlier));
+        int before = Drawn(question) is not null ? question.Shows : -1;
+        Guid next = Guid.NewGuid();
+        relay.Send(Begin(next));
+        List<string> overtaken = Heard(relay, "examStartAck");
+        string? earlierAck = overtaken.Count > 0 && LiveVideoTests.Field(overtaken[^1], "type") == "examStartAck" ? overtaken[^1] : null;
+        h.Expect(earlierAck is not null && LiveVideoTests.Field(earlierAck, "examSessionId") == earlier.ToString("D") && earlierAck.Contains("another exam started", StringComparison.Ordinal) && !overtaken.Exists(message => LiveVideoTests.Field(message, "type") == "examGrant"), "the next exam's start, with no end for the last: the last exam's question comes down with nobody answering it, its start acknowledged with nothing started and no answer reported as the student's");
+        h.Expect(Eventually.Reaches(() => question.Shows, before + 1, TimeSpan.FromSeconds(5)) && Drawn(question) is { Title: ExamQuestionCopy.Title } && !camera.IsOn, "and the next exam's own question is put on the screen in its place, nothing opened for the last");
+        question.Press(ExamQuestionCopy.AllowButton);
+        string? nextGrant = LiveVideoTests.Until(relay, "examGrant");
+        h.Expect(nextGrant is not null && LiveVideoTests.Field(nextGrant, "examSessionId") == next.ToString("D") && LiveVideoTests.Field(nextGrant, "camera") == "GRANTED" && LiveVideoTests.Until(relay, "examStartAck") is not null && Eventually.Reaches(() => camera.IsOn ? 1 : 0, 1, TimeSpan.FromSeconds(5)), "the answer given is the next exam's, and its camera opens under its notice");
+        relay.Send(Finish(earlier));
+        string? lateEnd = LiveVideoTests.Until(relay, "examEndAck");
+        h.Expect(lateEnd is not null && LiveVideoTests.Field(lateEnd, "examSessionId") == earlier.ToString("D") && camera.IsOn, "the last exam's end, arriving after, is acknowledged and leaves the next exam's camera alone");
+        relay.Send(Finish(next));
+        h.Expect(LiveVideoTests.Until(relay, "examEndAck") is not null && Eventually.Reaches(() => camera.IsOn ? 0 : 1, 1, TimeSpan.FromSeconds(5)), "and the next exam's own end closes its camera");
+
         Guid third = Guid.NewGuid();
         int shown = question.Shows;
         listing.Reset();

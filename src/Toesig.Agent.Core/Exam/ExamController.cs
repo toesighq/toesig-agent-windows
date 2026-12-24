@@ -84,6 +84,10 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
     private Action? _askTakeDown;
     private readonly HashSet<Guid> _cancelled = [];
 
+    // The newest exam whose start has arrived for the membership held (W52-S15-AC1): a start for any other has been overtaken, and asks and
+    // opens nothing at its turn. Null until a start has arrived.
+    private Guid? _newest;
+
     /// <summary>The exam running, if any.</summary>
     public Guid? Active
     {
@@ -138,6 +142,33 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
         }
     }
 
+    /// <summary>
+    /// Another exam's start has arrived for the membership held (W52-S15-AC1, as the Mac's <c>nextExamArrived</c>, W52-S14-AC1): one exam
+    /// runs at a time, so the last is over whether or not its end has come, and a question still open for it comes down now, on the relay's
+    /// receive path, as for that exam's own end. The start itself waits its turn behind the question, which is why it cannot be left to take
+    /// it down, and any start older than this one asks nothing and opens nothing at its turn. Safe from any thread.
+    /// </summary>
+    public void NextExamArrived(Guid examSession)
+    {
+        Guid? earlier;
+        lock (_gate)
+        {
+            _newest = examSession;
+            earlier = _asking is { } asking && asking != examSession ? asking : null;
+        }
+
+        if (earlier is { } over)
+        {
+            CancelAsk(over);
+        }
+    }
+
+    // Whether no other exam's start has arrived since this one's. Called holding the gate.
+    private bool Newest(Guid examSession) => _newest is null || _newest == examSession;
+
+    /// <summary>What an exam's start says when a newer exam's start overtook it (W52-S15-AC1), in the Mac's words.</summary>
+    public const string Overtaken = "another exam started before this one could, so nothing of this one was started";
+
     /// <summary>Whether the notice says the camera is on: the camera opens, and stays open, only while it does (ADR-0092 decision 4).</summary>
     public bool SaysCameraOn => StudentExamCopy.HasCamera(_allowance);
 
@@ -167,6 +198,13 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
         ExamGrant? grant;
         lock (_gate)
         {
+            // Overtaken while it waited its turn (W52-S15-AC1): a newer exam's start has arrived, so this one asks the child nothing and
+            // opens nothing, and leaves the exam running, which the newer start then replaces.
+            if (!Newest(start.ExamSession))
+            {
+                return Nothing(start, Overtaken);
+            }
+
             bool sameExam = _active?.ExamSession == start.ExamSession && _grant is not null;
             if (!sameExam && _active is not null && (camera.IsOn || microphone.IsOn))
             {
@@ -218,7 +256,11 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                 {
                     lock (_gate)
                     {
-                        _asking = null;
+                        // Its own mark only: another exam's start may be asking by now, and a release has to find that question to take it down.
+                        if (_asking == start.ExamSession)
+                        {
+                            _asking = null;
+                        }
                     }
                 }
             }
@@ -230,12 +272,18 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
 
         lock (_gate)
         {
-            _asking = null;
-            bool ended = _cancelled.Remove(start.ExamSession) || _active?.ExamSession != start.ExamSession;
+            if (_asking == start.ExamSession)
+            {
+                _asking = null;
+            }
+
+            bool overtaken = !Newest(start.ExamSession);
+            bool ended = _cancelled.Remove(start.ExamSession) || _active?.ExamSession != start.ExamSession || overtaken;
             if (ended || !stillHeld(start.Membership))
             {
-                // Ended, released or cancelled while the student was being asked: nothing is opened for it. The student's answer, if they
-                // gave one, is still reported, as the Mac reports it: the proctor needs it even when every effect failed.
+                // Ended, released, cancelled or overtaken by the next exam's start while the student was being asked: nothing is opened for it.
+                // The student's answer, if they gave one, is still reported, as the Mac reports it: the proctor needs it even when every
+                // effect failed.
                 if (_active?.ExamSession == start.ExamSession && !camera.IsOn)
                 {
                     _active = null;
@@ -245,9 +293,9 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                 }
 
                 return new ExamStarted(
-                    answered ? grant : new ExamGrant(GrantState.NotRequested, GrantState.NotRequested, "the exam ended before the student answered"),
+                    answered ? grant : new ExamGrant(GrantState.NotRequested, GrantState.NotRequested, overtaken ? Overtaken : "the exam ended before the student answered"),
                     answered,
-                    new EffectOutcome([], [.. start.Effects.Select(effect => new FailedEffect(effect, "the exam ended, or its membership was released, before the student answered"))]));
+                    new EffectOutcome([], [.. start.Effects.Select(effect => new FailedEffect(effect, overtaken ? Overtaken : "the exam ended, or its membership was released, before the student answered"))]));
             }
 
             _grant = grant;
@@ -364,6 +412,10 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
         }
     }
 
+    // A start that asks and opens nothing, every effect failed for the reason given, and no grant reported as anyone's answer.
+    private static ExamStarted Nothing(ExamStart start, string why) =>
+        new(new ExamGrant(GrantState.NotRequested, GrantState.NotRequested, why), false, new EffectOutcome([], [.. start.Effects.Select(effect => new FailedEffect(effect, why))]));
+
     // Restarted inside an exam the student already answered: not asked again, Windows' settings still have their say. The camera alone: the
     // relay's word that the student allowed it covers the camera (ADR-0094), and nothing on this computer asked about a microphone, which this
     // agent does not have, so a resume grants none, for the reason the question gives. Until 2026-12-15 Windows' own microphone setting was
@@ -384,12 +436,14 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
         CancellationTokenSource takeDown;
         lock (_gate)
         {
+            // The next exam's start marks this one cancelled too, since this one is the exam being asked about by then (NextExamArrived).
             if (_cancelled.Contains(start.ExamSession))
             {
                 return (new ExamGrant(GrantState.NotRequested, GrantState.NotRequested, "the exam ended before the student answered"), false);
             }
 
-            // Made under the same lock as the check above, so an end or a release either came first and is seen there, or finds this.
+            // Made under the same lock as the check above, so an end, a release or the next exam's start either came first and is seen there,
+            // or finds this.
             takeDown = new CancellationTokenSource();
             _askTakeDown = takeDown.Cancel;
         }
@@ -415,7 +469,8 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
 
         if (answer is null)
         {
-            // Taken down by the exam's end or a release is nobody's answer; otherwise the computer could not ask.
+            // Taken down by the exam's end, a release or the next exam's start (which marks it cancelled) is nobody's answer; otherwise the
+            // computer could not ask. StartAsync says which it was.
             lock (_gate)
             {
                 if (_cancelled.Contains(start.ExamSession) || _active?.ExamSession != start.ExamSession)

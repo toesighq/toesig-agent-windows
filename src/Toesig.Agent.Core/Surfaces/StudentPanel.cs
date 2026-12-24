@@ -218,9 +218,11 @@ public static class StudentPanelCopy
     /// </summary>
     public static string CaptureGapLine(string reason)
     {
-        // Not the Mac's "which applications and browser tabs are open": this agent sends no list of applications, so it says only the
-        // tabs, which Toesig's browser extension reports where it is installed.
-        const string StillSeen = "Where Toesig's browser extension is installed, they can still see which browser tabs are open.";
+        // What the teacher still sees with no picture, as the Mac's "They can still see which applications and browser tabs are open.": this
+        // agent sends its list of applications in every room, picture or not (AgentSession's SampleApps), and the tabs come from Toesig's
+        // browser extension, so only where it is installed. Until W52-S13 this named the tabs alone, on the word of a comment that said the
+        // agent sent no list of applications, which it has since W35-S13.
+        const string StillSeen = "They can still see which applications are open, and which browser tabs where Toesig's browser extension is installed.";
         return reason switch
         {
             "window_minimised" => $"Your study window is minimised, so your teacher is not seeing a picture of your screen right now. {StillSeen} When you bring it back, only that window is seen.",

@@ -927,6 +927,15 @@ public sealed class AgentSession : IFrameSink, IDisposable
             Effects(body),
             body.TryGetProperty("grantAlreadyGiven", out JsonElement given) && given.ValueKind == JsonValueKind.True,
             body.TryGetProperty("scanRequired", out JsonElement scan) && scan.ValueKind == JsonValueKind.True);
+
+        // One exam at a time, so the last one is over whether or not its end has come (W52-S15-AC1, as the Mac's W52-S14-AC1): a question
+        // still open for it comes down now, on the receive path, as at its own end, since this start waits its turn behind that question.
+        // Only for the membership held: another's start is not this computer's to answer, and takes nothing down.
+        if (StillHeld(membership))
+        {
+            _exam.NextExamArrived(session);
+        }
+
         Queue(async () =>
         {
             // Only for the membership this computer holds, and no release ending it; another's is not this computer's to answer.

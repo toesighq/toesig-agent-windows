@@ -79,11 +79,12 @@ public sealed class WindowsStatusIcon : IDisposable
     public bool Announce(string text) => Announce(IndicatorContent.DefaultDisplayName, text);
 
     /// <summary>
-    /// Says <paramref name="text"/> from the icon as a notification headed <paramref name="title"/>, which Narrator reads (the block list's
-    /// notices, under the Mac's titles, W50-S6), and says whether it was given to Windows to show: not when the interface is stuck or gone,
-    /// or the icon is not in the notification area, so a caller with something the student must be told can try again. A title or text
-    /// longer than a notification holds is cut to it and ends in an ellipsis. Windows may still keep a notification it was given from the
-    /// screen (Focus Assist, say), which nothing here can see.
+    /// Says <paramref name="text"/> from the icon as a notification headed <paramref name="title"/>, which Narrator reads, and says whether it
+    /// was given to Windows to show: not when the interface is stuck or gone, or the icon is not in the notification area, so a caller with
+    /// something the student must be told can try again. A title or text longer than a notification holds is cut to it and ends in an
+    /// ellipsis. Windows may still keep a notification it was given from the screen, which nothing here can see: in front of a full-screen
+    /// program, with Focus Assist on, and always where its notifications are switched off. So what the block list did is told in a notice of
+    /// Toesig's own since W52-S15-AC2 (WindowsStudentNotice), and this is left to the teacher's waiting message, which the icon's count says too.
     /// </summary>
     public bool Announce(string title, string text)
     {

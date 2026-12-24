@@ -608,18 +608,18 @@ internal static class PolicyTests
         h.Expect(Eventually.Reaches(() => Count(said, "1 of the room's block-list entries are not acted on"), 1), "the next admission says its own once more");
     }
 
-    // @ac(W50-S6-AC2) The agent's composition gives its controller the notification area's notice as its last argument, so the child is
-    // told; and a controller given none says each notice in the log as not shown rather than counting it as shown, so a composition that
-    // drops it is seen (the senior review of W50, R1).
+    // @ac(W50-S6-AC2) The agent's composition gives its controller the notice of Toesig's own as its last argument, so the child is told
+    // (the notification area's notice until W52-S15-AC2, which Windows can hold back); and a controller given none says each notice in the
+    // log as not shown rather than counting it as shown, so a composition that drops it is seen (the senior review of W50, R1).
     private static void Wiring(Harness h)
     {
-        h.Section("the block list's notices reach the child through the agent's own notification, and none wired is said (W50-S6-AC2, the senior review's R1)");
+        h.Section("the block list's notices reach the child through the agent's own notice, and none wired is said (W50-S6-AC2, the senior review's R1, W52-S15-AC2)");
 
         string program = string.Join('\n', File.ReadAllLines(Path.Combine(Repository.Root(), "src", "Toesig.Agent", "Program.cs")).Select(line => line.Contains("//", StringComparison.Ordinal) ? line[..line.IndexOf("//", StringComparison.Ordinal)] : line));
         int start = program.IndexOf("_policy = new PolicyController(", StringComparison.Ordinal);
         int end = program.IndexOf("PolicyController policy = _policy;", StringComparison.Ordinal);
         string made = start >= 0 && end > start ? program[start..end] : "";
-        h.Expect(System.Text.RegularExpressions.Regex.IsMatch(made, @"\(title, text\) => _status\?\.Announce\(title, text\) == true\);\s*$"), "the agent's controller is given the notification area's notice, as its last argument");
+        h.Expect(System.Text.RegularExpressions.Regex.IsMatch(made, @"\snotices\.Show\);\s*$") && !made.Contains("Announce", StringComparison.Ordinal), "the agent's controller is given the notice's Show, as its last argument, and not the notification area's");
 
         var closer = new MadeUpScreen();
         closer.Apps.Add(new ClosableApp(10, 1, "Steam"));

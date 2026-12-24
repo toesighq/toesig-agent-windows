@@ -1,0 +1,217 @@
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Windows.Forms;
+using Toesig.Agent.Core.Surfaces;
+using Toesig.Agent.Surfaces;
+
+namespace Toesig.Agent.Tests;
+
+/// <summary>
+/// @ac(W52-S15-AC2) What the block list did, told to the student in a notice of Toesig's own, as the Mac's StudentNotice (F27, ADR-0018):
+/// until W52-S15 it was a Windows notification balloon, which Windows holds back in front of a full-screen program and does not show at all
+/// where its notifications are switched off, while the agent counted it as shown. The
+/// Mac's card and its measures, never taking the keyboard or the mouse, told to Narrator, at the top centre clear of the banner and of the
+/// notices still up and beneath the banner in Windows' order, above a full-screen window, gone after its words' time, and refused while the
+/// student's own desktop does not take the input. On real windows on this computer's screen, in a work area of the test's own.
+/// </summary>
+[SupportedOSPlatform("windows")]
+internal static class StudentNoticeTests
+{
+    private const string Title = "Notepad was closed";
+    private const string Detail = "Your school does not allow Notepad during Grade 9 Mathematics.";
+    private static readonly IndicatorSettings _plain = new(() => false, () => 100);
+
+    public static void Run(Harness h)
+    {
+        Timing(h);
+        Card(h);
+        Placement(h);
+        Going(h);
+        Refused(h);
+        Wiring(h);
+    }
+
+    private static void Timing(Harness h)
+    {
+        h.Section("how long a notice stays: the Mac's NoticeTiming, by its words at two and a half a second, between eight seconds and two minutes (W52-S15-AC2)");
+
+        h.Expect(NoticeTiming.Shortest == TimeSpan.FromSeconds(8) && NoticeTiming.Longest == TimeSpan.FromSeconds(120) && NoticeTiming.WordsPerSecond == 2.5, "the Mac's eight seconds, two minutes and two and a half words a second");
+        h.Equal(NoticeTiming.OnScreen(Title, Detail), TimeSpan.FromSeconds(8), "a \"was closed\" line, sixteen words, stays the eight seconds every notice is given at least");
+        string fifty = string.Join(' ', Enumerable.Repeat("word", 48));
+        h.Equal(NoticeTiming.OnScreen("Two words", fifty), TimeSpan.FromSeconds(20), "fifty words stay twenty seconds");
+        h.Equal(NoticeTiming.OnScreen(Title, string.Join(' ', Enumerable.Repeat("word", 600))), TimeSpan.FromSeconds(120), "and nothing stays more than two minutes, since it cannot be closed");
+        h.Equal(NoticeTiming.OnScreen("  Spaced   out  ", "\tby\nany   space "), TimeSpan.FromSeconds(8), "words counted across any space, as the Mac counts them");
+    }
+
+    private static void Card(Harness h)
+    {
+        h.Section("the notice drawn as the Mac's card: the headline bold in ink, the sentence muted, 420 wide at 18, 16, 6 and 14; never taking the keyboard or the mouse, above other windows and told to Narrator (W52-S15-AC2)");
+
+        Rectangle area = Area();
+        using var ui = new InterfaceThread();
+        using var alerts = new AccessibilityTests.AlertListener();
+        using var notice = new WindowsStudentNotice(ui, null, _plain, () => area, (_, _) => TimeSpan.FromMinutes(1), () => null, null);
+        IntPtr before = GetForegroundWindow();
+        h.Expect(notice.Show(Title, Detail), "shown, and said to be on the screen");
+        StudentNoticeDrawing? drawn = notice.Drawings().SingleOrDefault();
+        h.Expect(drawn is { Title: Title, Detail: Detail }, "one notice, with the block list's words");
+        if (drawn is null)
+        {
+            return;
+        }
+
+        int scale = drawn.Dpi;
+        int Px(int logical) => (int)Math.Round(logical * scale / 96.0, MidpointRounding.AwayFromZero);
+        h.Expect(drawn.Bounds.Width == Px(420), $"420 of the Mac's points wide at the window's scale ({drawn.Bounds.Width} at {scale} dpi)");
+        h.Expect(drawn.Headline.Left == Px(18) && drawn.Headline.Top == Px(16) && drawn.Sentence.Top == drawn.Headline.Bottom + Px(6) && drawn.Bounds.Height == drawn.Sentence.Bottom + Px(14), "18 at each side, 16 above the headline, 6 between it and the sentence and 14 below, as tall as its words");
+        h.Expect(Math.Abs(drawn.HeadlinePoints - (15f * 0.75f * scale / 96f)) < 0.2f && drawn.HeadlineBold && Math.Abs(drawn.SentencePoints - (13f * 0.75f * scale / 96f)) < 0.2f, $"the headline 15 of the Mac's points, bold, and the sentence 13 ({drawn.HeadlinePoints} and {drawn.SentencePoints} points)");
+        h.Expect(drawn.Back == ToesigPalette.Surface && drawn.HeadlineColour == ToesigPalette.Ink && drawn.SentenceColour == ToesigPalette.Muted && drawn.Hairline == ToesigPalette.Hairline, "on the bone surface with one hairline, the headline in ink and the sentence muted, as the Mac's");
+        h.Expect(drawn.TopMost && drawn.ToolWindow, "above other windows, a tool window out of the taskbar and Alt+Tab");
+        h.Expect(drawn.NoActivate && GetForegroundWindow() == before, "never taking the keyboard from whatever the student is typing in");
+        h.Expect(drawn.ClickThrough, "and letting the mouse through to the student's work beneath, as the Mac's ignores it");
+        h.Expect(drawn.Role == AccessibleRole.Alert && drawn.Name == $"{Title}. {Detail}" && alerts.WaitFor(notice.Handles()[0], 1), "Narrator told it is there, the headline and the sentence read as one");
+        h.Expect(drawn.Bounds.Top == area.Top + Px(80) && Math.Abs(drawn.Bounds.Left + (drawn.Bounds.Width / 2) - (area.Left + (area.Width / 2))) <= 1, "at the top centre of the work area, 80 down, with no banner to keep clear of");
+
+        // A long sentence on a short screen is tried wider before it is cut, as the Mac's is; the text size the student chose is followed.
+        Rectangle shortArea = new(area.Left, area.Top, area.Width, 360);
+        using var wide = new WindowsStudentNotice(ui, null, _plain, () => shortArea, (_, _) => TimeSpan.FromMinutes(1), () => null, null);
+        h.Expect(wide.Show(Title, string.Join(' ', Enumerable.Repeat("Your school does not allow this program during the room.", 20))), "a long notice shown");
+        StudentNoticeDrawing? widened = wide.Drawings().SingleOrDefault();
+        h.Expect(widened is not null && widened.Bounds.Width > Px(420) && widened.Bounds.Height <= Math.Max(Px(160), shortArea.Height - Px(120)), $"a notice too tall for the screen at 420 is drawn wider, and never taller than the screen allows ({widened?.Bounds.Size})");
+        using var larger = new WindowsStudentNotice(ui, null, new IndicatorSettings(() => false, () => 200), () => area, (_, _) => TimeSpan.FromMinutes(1), () => null, null);
+        h.Expect(larger.Show(Title, Detail) && larger.Drawings().SingleOrDefault() is { } big && Math.Abs(big.HeadlinePoints - (2 * 15f * 0.75f * scale / 96f)) < 0.3f && big.Bounds.Height > drawn.Bounds.Height, "at twice the text size its words are twice as large, and the card grows to hold them");
+        using var contrast = new WindowsStudentNotice(ui, null, new IndicatorSettings(() => true, () => 100), () => area, (_, _) => TimeSpan.FromMinutes(1), () => null, null);
+        h.Expect(contrast.Show(Title, Detail) && contrast.Drawings().SingleOrDefault() is { } high && high.Back == SystemColors.Window && high.HeadlineColour == SystemColors.WindowText, "with a high-contrast theme on, in Windows' own colours");
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed");
+    }
+
+    private static void Placement(Harness h)
+    {
+        h.Section("clear of the banner and of the notices still up, and beneath the banner in Windows' order where it cannot be clear (W52-S15-AC2, the Mac's D229)");
+
+        Rectangle area = Area();
+        using var ui = new InterfaceThread();
+        using var indicator = new WindowsIndicator(ui, _plain, () => area);
+        indicator.Show(new IndicatorContent("Ridge High", "#1a4d8f", "#ffffff", false, null, "Grade 9 Mathematics", "Ms Dube is watching"));
+        IntPtr bannerWindow = indicator.Handle;
+        h.Expect(indicator.Placement() is { } up && up.Window == bannerWindow && area.Contains(up.Bounds), "the real banner up, at the top centre of the work area");
+        Rectangle bannerAt = indicator.Placement()?.Bounds ?? Rectangle.Empty;
+        using var notice = new WindowsStudentNotice(ui, indicator.Placement, _plain, () => area, (_, _) => TimeSpan.FromMinutes(1), () => null, null);
+        h.Expect(notice.Show(Title, Detail) && notice.Show("Paint was closed", "Your school does not allow Paint during Grade 9 Mathematics."), "two notices shown with the banner up");
+        IReadOnlyList<StudentNoticeDrawing> drawn = notice.Drawings();
+        h.Expect(drawn.Count == 2 && !drawn[0].Bounds.IntersectsWith(bannerAt) && drawn[0].Bounds.Top >= bannerAt.Bottom, $"the first stands below the banner, clear of it ({(drawn.Count > 0 ? drawn[0].Bounds : Rectangle.Empty)} under {bannerAt})");
+        h.Expect(drawn.Count == 2 && !drawn[1].Bounds.IntersectsWith(drawn[0].Bounds) && !drawn[1].Bounds.IntersectsWith(bannerAt) && drawn[1].Bounds.Top >= drawn[0].Bounds.Bottom, "and the second below the first, covering neither");
+        IReadOnlyList<IntPtr> cards = notice.Handles();
+        h.Expect(cards.Count == 2 && cards.All(card => Below(card, bannerWindow)), "each beneath the banner in Windows' order, so a banner dragged onto one is still seen whole");
+
+        // The banner moved to the bottom by the student: the notice goes back to the top, clear of it.
+        indicator.DragBy(0, area.Height);
+        Rectangle moved = indicator.Placement()?.Bounds ?? Rectangle.Empty;
+        using var again = new WindowsStudentNotice(ui, indicator.Placement, _plain, () => area, (_, _) => TimeSpan.FromMinutes(1), () => null, null);
+        h.Expect(moved.Bottom > area.Top + (area.Height / 2) && again.Show(Title, Detail) && again.Drawings().SingleOrDefault() is { } top && top.Bounds.Top < moved.Top && !top.Bounds.IntersectsWith(moved), $"with the banner dragged to the bottom ({moved}), the notice at the top, clear of it");
+
+        // A banner that has for the moment lost its place above other windows (another program took its style; its watchdog puts it back
+        // within a second): a notice put after it would lose its own place too, so it goes to the top of the windows kept above others.
+        using Form unkept = ui.Run(() =>
+        {
+            var form = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(area.Left, area.Top, 300, 100), BackColor = Color.SteelBlue };
+            form.Show();
+            return form;
+        });
+        IntPtr ordinary = ui.Run(() => unkept.Handle);
+        Rectangle ordinaryAt = ui.Run(() => unkept.Bounds);
+        using var kept = new WindowsStudentNotice(ui, () => (ordinaryAt, ordinary), _plain, () => area, (_, _) => TimeSpan.FromMinutes(1), () => null, null);
+        h.Expect(kept.Show(Title, Detail) && kept.Drawings().SingleOrDefault() is { TopMost: true }, "beside a banner not kept above others, the notice is shown and keeps its own place above other windows");
+        ui.Run(unkept.Hide);
+        indicator.Clear();
+
+        // A full-screen window of the student's, borderless and the size of the work area, in front: the notice is above it, as the banner is.
+        using Form fullScreen = ui.Run(() =>
+        {
+            var form = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = area, BackColor = Color.DarkOliveGreen };
+            form.Show();
+            form.Activate();
+            return form;
+        });
+        IntPtr program = ui.Run(() => fullScreen.Handle);
+        using var over = new WindowsStudentNotice(ui, null, _plain, () => area, (_, _) => TimeSpan.FromMinutes(1), () => null, null);
+        h.Expect(over.Show(Title, Detail) && over.Handles().SingleOrDefault() is var shown && shown != IntPtr.Zero && Below(program, shown), "in front of a borderless window the size of the screen, the notice is above it in Windows' order");
+        ui.Run(fullScreen.Hide);
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed");
+    }
+
+    private static void Going(Harness h)
+    {
+        h.Section("gone after its time, and every notice gone when the agent stops (W52-S15-AC2)");
+
+        Rectangle area = Area();
+        using var ui = new InterfaceThread();
+        using var brief = new WindowsStudentNotice(ui, null, _plain, () => area, (_, _) => TimeSpan.FromMilliseconds(400), () => null, null);
+        h.Expect(brief.Show(Title, Detail) && brief.Drawings().Count == 1, "shown");
+        IntPtr briefWindow = brief.Handles().SingleOrDefault();
+        // Reaches waits for a count to rise to what is wanted, so the going is counted as one (a check of zero would pass at once).
+        h.Expect(Eventually.Reaches(() => brief.Drawings().Count == 0 ? 1 : 0, 1, TimeSpan.FromSeconds(5)) && briefWindow != IntPtr.Zero && !IsWindow(briefWindow), "and gone once its time is up, its window with it, nothing left on the screen");
+        var lasting = new WindowsStudentNotice(ui, null, _plain, () => area, (_, _) => TimeSpan.FromMinutes(5), () => null, null);
+        h.Expect(lasting.Show(Title, Detail), "a notice given five minutes");
+        IntPtr window = lasting.Handles().SingleOrDefault();
+        lasting.Dispose();
+        h.Expect(window != IntPtr.Zero && !IsWindow(window), "is taken away at once when the agent stops");
+        h.Expect(!lasting.Show(Title, Detail), "and nothing is shown after it has stopped");
+    }
+
+    private static void Refused(Harness h)
+    {
+        h.Section("refused while nothing of Toesig's can be seen (the screen locked, a full-screen game in front), so it is tried again rather than drawn unseen (W52-S15-AC2)");
+
+        Rectangle area = Area();
+        using var ui = new InterfaceThread();
+        var said = new List<string>();
+        string? why = "their own desktop does not take the input (the screen may be locked)";
+        using var notice = new WindowsStudentNotice(ui, null, _plain, () => area, (_, _) => TimeSpan.FromMinutes(1), () => why, said.Add);
+        h.Expect(!notice.Show(Title, Detail) && notice.Drawings().Count == 0 && said.Exists(line => line.Contains("does not take the input", StringComparison.Ordinal)), "the screen locked: nothing drawn, said not shown, and the log says why");
+        h.Expect(!notice.Show(Title, Detail) && said.Count == 1, "and tried again while it stays locked: still not drawn, and the log not told again in the same stretch");
+        why = "Windows says a full-screen Direct3D program is in front, over which nothing of Toesig's can be seen";
+        h.Expect(!notice.Show(Title, Detail) && notice.Drawings().Count == 0 && said.Count == 2 && said[1].Contains("full-screen Direct3D", StringComparison.Ordinal), "a full-screen game in front, which the measurement saw cover everything of Toesig's: not drawn, and said");
+        why = null;
+        h.Expect(notice.Show(Title, Detail) && notice.Drawings().Count == 1, "once the student can see the screen again, the same notice is shown when it is tried again");
+    }
+
+    // @ac(W52-S15-AC2) The agent's wiring: the block list's two notices go to the notice, and no longer to a Windows notification from the icon.
+    private static void Wiring(Harness h)
+    {
+        h.Section("the agent tells the student what the block list did with the notice, never a Windows notification (its wiring, checked as text)");
+
+        string program = File.ReadAllText(Path.Combine(Repository.Root(), "src", "Toesig.Agent", "Program.cs"));
+        h.Expect(program.Contains("_notices = new WindowsStudentNotice(_ui, _indicator, log);", StringComparison.Ordinal), "the notice is given the agent's own banner to keep clear of and beneath (the policy's half is PolicyTests' wiring check)");
+        h.Expect(!program.Contains("_status?.Announce(title, text)", StringComparison.Ordinal), "and the icon's Windows notification is no longer how the block list tells the student");
+    }
+
+    // A work area of the test's own: the main display's, so the windows are really drawn, left as it is.
+    private static Rectangle Area() => Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 720);
+
+    // Whether <lower> comes after <upper> in Windows' order of the windows on the screen, top first.
+    private static bool Below(IntPtr lower, IntPtr upper)
+    {
+        for (IntPtr next = GetWindow(upper, 2); next != IntPtr.Zero; next = GetWindow(next, 2))
+        {
+            if (next == lower)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetWindow(IntPtr window, uint relation);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindow(IntPtr window);
+}
