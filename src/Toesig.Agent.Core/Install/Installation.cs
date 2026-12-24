@@ -120,9 +120,11 @@ public static class Installation
 
     /// <summary>
     /// Removes everything but the program folder, which the running uninstaller is part of: the startup entry, the bridge's registration, the
-    /// agent's data and, last and only when all of those went, the uninstall entry, so a parent told something is left can still remove
-    /// Toesig again from Settings. <paramref name="stopToesig"/> first ends this user's running Toesig programs, so nothing is held open or
-    /// written again. Returns what could not be removed, for the uninstaller to say.
+    /// agent's data and, last, the uninstall entry, whatever else could not be removed: the program folder goes once the uninstaller has
+    /// exited whatever is left (RemoveProgramsAfterExit), so an entry kept would leave Settings listing a Toesig whose Uninstall had nothing
+    /// left to run (W52-S12-AC1; until then it was kept when anything was left, "so a parent told something is left can still remove Toesig
+    /// again from Settings", which the folder's removal made untrue). <paramref name="stopToesig"/> first ends this user's running Toesig
+    /// programs, so nothing is held open or written again. Returns what could not be removed, for the uninstaller to say.
     /// </summary>
     public static IReadOnlyList<string> RemoveAllButPrograms(InstallPlaces places, Action stopToesig)
     {
@@ -147,11 +149,7 @@ public static class Installation
                 Directory.Delete(places.Data, recursive: true);
             }
         });
-        if (left.Count == 0)
-        {
-            Try(left, "the uninstall entry", () => places.User.DeleteSubKeyTree(UninstallKey, throwOnMissingSubKey: false));
-        }
-
+        Try(left, "the uninstall entry", () => places.User.DeleteSubKeyTree(UninstallKey, throwOnMissingSubKey: false));
         return left;
     }
 

@@ -107,6 +107,16 @@ public static class UninstallCopy
     /// </summary>
     public const string ExtensionStep = "If Toesig was added to a browser, remove it there too: open that browser's Extensions or Add-ons page and choose Remove beside Toesig.";
 
+    /// <summary>The program files' going, said when something else could not be removed: once the message is closed, never already.</summary>
+    public const string ProgramFilesGo = "Its program files go once you close this message.";
+
+    /// <summary>
+    /// The one step named when something could not be removed (W52-S12-AC1), the Mac's own ("Tell the school, who can help."): it works once
+    /// the program folder has gone, which removing Toesig again from Settings would not, and the in-person runbook's section 7 has the lines
+    /// that remove what is left.
+    /// </summary>
+    public const string AskTheSchool = "Ask your child's school to help remove what is left.";
+
     /// <summary>
     /// What the parent is told once the removal is done: what was removed, then what became of telling the school, then how to remove the
     /// extension from a browser it was added to.
@@ -115,10 +125,11 @@ public static class UninstallCopy
     {
         ArgumentNullException.ThrowIfNull(left);
         // The program folder goes only once the uninstaller has exited (Installation.RemoveProgramsAfterExit), so it is never said to be gone
-        // already (the independent review, W35-S18-AC6, R5-5).
+        // already (the independent review, W35-S18-AC6, R5-5). It goes whatever else is left, so nothing here names a step that needs it: until
+        // W52-S12 this said "Restart the computer, then remove Toesig again from Settings.", and Settings then had nothing left to run.
         string removed = left.Count == 0
             ? "Toesig has been removed from this computer, but for its program files, which go once you close this message."
-            : $"Toesig has been removed, except {string.Join(" and ", left)}. Restart the computer, then remove Toesig again from Settings.";
+            : $"Toesig has been removed from this computer, except {string.Join(" and ", left)}. {ProgramFilesGo} {AskTheSchool}";
         string school = told switch
         {
             UninstallNotice.Told => SchoolTold,
@@ -129,7 +140,7 @@ public static class UninstallCopy
     }
 
     /// <summary>Every sentence of the agent's own the uninstall says, for the honesty checks.</summary>
-    public static IReadOnlyList<string> All { get; } = [Ask, SchoolTold, SchoolNotTold, NoSchoolToTell, ExtensionStep, Done([], UninstallNotice.Told), Done([], UninstallNotice.NotTold), Done([], UninstallNotice.NoSchool)];
+    public static IReadOnlyList<string> All { get; } = [Ask, SchoolTold, SchoolNotTold, NoSchoolToTell, ExtensionStep, ProgramFilesGo, AskTheSchool, Done([], UninstallNotice.Told), Done([], UninstallNotice.NotTold), Done([], UninstallNotice.NoSchool), Done(["the agent's data"], UninstallNotice.Told), Done(["the startup entry", "the uninstall entry"], UninstallNotice.NotTold), Done(["the browsers' registration"], UninstallNotice.NoSchool)];
 }
 
 /// <summary>What became of telling the school about an uninstall.</summary>

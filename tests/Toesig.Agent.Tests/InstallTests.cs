@@ -93,11 +93,14 @@ internal static class InstallTests
         Directory.CreateDirectory(beside);
         File.WriteAllText(Path.Combine(beside, "theirs.txt"), "another program's");
 
+        // @ac(W52-S12-AC1) Until W52-S12 the entry was kept when anything was left, "so Toesig can be removed again from Settings", while the
+        // program folder went all the same once the uninstaller exited: Settings went on listing a Toesig whose Uninstall had nothing to run.
         string held = Path.Combine(places.Data, "held.log");
         using (var holding = new FileStream(held, FileMode.Create, FileAccess.ReadWrite, FileShare.None))
         {
             IReadOnlyList<string> partly = Installation.RemoveAllButPrograms(places, () => { });
-            h.Expect(partly.SequenceEqual(["the agent's data"]) && places.User.OpenSubKey(Installation.UninstallKey) is not null, "a file still held open is said as left, and the uninstall entry kept, so Toesig can be removed again from Settings");
+            h.Expect(partly.SequenceEqual(["the agent's data"]), "a file still held open is said as left");
+            h.Expect(places.User.OpenSubKey(Installation.UninstallKey) is null, "and the entry in Settings goes all the same: the program folder goes once the uninstaller exits, so its Uninstall would have nothing left to run");
         }
 
         _ = NativeMessagingRegistration.Register(places.User, Path.Combine(places.Data, "native-messaging"), bridge);
@@ -236,6 +239,24 @@ internal static class InstallTests
 
         h.Expect(UninstallCopy.Done([], UninstallNotice.Told).EndsWith(UninstallCopy.SchoolTold + " " + UninstallCopy.ExtensionStep, StringComparison.Ordinal) && UninstallCopy.Done([], UninstallNotice.NotTold).EndsWith(UninstallCopy.SchoolNotTold + " " + UninstallCopy.ExtensionStep, StringComparison.Ordinal), "what the parent reads at the end says whether the school was told");
         h.Expect(UninstallCopy.Done([], UninstallNotice.NoSchool).EndsWith(UninstallCopy.NoSchoolToTell + " " + UninstallCopy.ExtensionStep, StringComparison.Ordinal) && !UninstallCopy.Done([], UninstallNotice.NoSchool).Contains("stopped connecting", StringComparison.Ordinal), "and a computer never set up with a school is told there was none to tell, never that a school will see it stop connecting");
+
+        // @ac(W52-S12-AC1) When something could not be removed, the last message names only steps that work once the program folder is gone:
+        // the program files still go when it is closed, so nothing can be removed again from Settings, and the step is the Mac's, to ask the
+        // school, who can help (the runbook's section 7 has the lines that do it). It used to say "Restart the computer, then remove Toesig
+        // again from Settings."
+        IReadOnlyList<string>[] partial = [["the agent's data"], ["the startup entry", "the browsers' registration"], ["the uninstall entry"]];
+        foreach (UninstallNotice told in Enum.GetValues<UninstallNotice>())
+        {
+            foreach (IReadOnlyList<string> left in partial)
+            {
+                string said = UninstallCopy.Done(left, told);
+                h.Expect(said.StartsWith($"Toesig has been removed from this computer, except {string.Join(" and ", left)}.", StringComparison.Ordinal), $"what could not be removed is named ({told}, {left.Count})");
+                h.Expect(said.Contains(" Its program files go once you close this message. ", StringComparison.Ordinal) && said.Contains(" Ask your child's school to help remove what is left. ", StringComparison.Ordinal), $"the program files said to go once it is closed, never that they have, and the step is to ask the school ({told}, {left.Count})");
+                h.Expect(!said.Contains("Settings", StringComparison.Ordinal) && !said.Contains("Restart", StringComparison.Ordinal) && !said.Contains("again", StringComparison.Ordinal), $"and no step that needs the program folder: nothing to remove again from Settings, no restart that would remove nothing ({told}, {left.Count})");
+            }
+        }
+
+        h.Expect(UninstallCopy.All.Contains(UninstallCopy.Done(["the agent's data"], UninstallNotice.Told)), "and the partial message is among the words the honesty check walks");
 
         // @ac(W50-S9-AC2) The removal's last words, as the Mac's "Remove Toesig" ends (D183): the extension stays in each browser it was added
         // to, which the uninstall cannot reach, so the parent is told how to remove it there, in any browser, never Edge and Chrome alone.
