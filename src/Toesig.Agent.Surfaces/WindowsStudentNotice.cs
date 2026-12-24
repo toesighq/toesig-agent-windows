@@ -178,7 +178,8 @@ public sealed class WindowsStudentNotice : IDisposable
         }
     }
 
-    // Why a notice was not shown, said once a stretch for each reason, however often the block list tries again (the reviews of W53).
+    // Why a notice was not shown, said once for each stretch of the same reason, however often the block list tries again (the reviews of
+    // W53): a different reason is said at once, and the same one again only after a notice was shown.
     private void NotShown(string why)
     {
         if (why != _saidUnseeable)

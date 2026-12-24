@@ -208,6 +208,24 @@ internal static class StudentNoticeTests
         h.Expect(notice.Show(closedTitle, closedText) && notice.Drawings()[^1] is { } kept && kept.Title.EndsWith(" was closed", StringComparison.Ordinal) && kept.Detail.EndsWith(" during Grade 9 Mathematics.", StringComparison.Ordinal), "and the notice draws them whole");
         h.Expect(Toesig.Agent.Core.Policy.PolicyCopy.Closed("Calculator" + Environment.NewLine + "Open", "Grade 9").Title == "Calculator Open was closed", "a line break in a name is read as a space, never run into the next word");
 
+        // The cut's edges (the senior review of W53's third round): forty characters are kept whole, forty-one cut to thirty-nine and an
+        // ellipsis, a character of two halves across the cut left out whole, and no space left before the ellipsis.
+        static string Named(string app) => Toesig.Agent.Core.Policy.PolicyCopy.Closed(app, "Grade 9").Title[..^" was closed".Length];
+        string forty = new('a', 40);
+        h.Expect(Named(forty) == forty, "a name of exactly forty characters is kept whole");
+        h.Expect(Named(forty + "b") == new string('a', 39) + ellipsis, "one of forty-one is cut to thirty-nine and an ellipsis");
+        h.Expect(Named(new string('a', 38) + char.ConvertFromUtf32(0x1F600) + "bb") == new string('a', 38) + ellipsis, "a character of two halves across the cut is left out whole, never split");
+        h.Expect(Named(new string('a', 38) + " bbbbb") == new string('a', 38) + ellipsis, "and no space is left before the ellipsis");
+
+        // A room's name as long as the protocol allows: the instruction after it is still whole once the notice holds the text to 255.
+        string tooLong = Toesig.Agent.Core.Policy.PolicyCopy.NotAllowed(name, new string('G', 200)).Text;
+        h.Expect(notice.Show("Notepad is not allowed", tooLong) && notice.Drawings()[^1].Detail.EndsWith(". Save your work, then close it.", StringComparison.Ordinal), "a room's name two hundred characters long is cut too, so the notice still says to save the work and close it");
+
+        // The notice cleans what it is given as the words do: a line break is a space and a private-use character is dropped.
+        string privateUse = new((char)0xE000, 1);
+        h.Expect(notice.Show("Calc" + privateUse + "\n" + "Open was closed", "Your school" + privateUse + "\n" + "does not allow it.") && notice.Drawings()[^1] is { } cleaned
+            && cleaned.Title == "Calc Open was closed" && cleaned.Detail == "Your school does not allow it.", "the notice reads a line break as a space and drops a private-use character, in its title and its text");
+
         var notShown = new List<string>();
         using var gone = new WindowsStudentNotice(ui, null, _plain, () => area, (_, _) => TimeSpan.FromMinutes(1), () => null, notShown.Add) { OnScreenCheck = _ => false };
         h.Expect(!gone.Show(Title, Detail) && gone.Drawings().Count == 0, "a notice not on the screen once drawn is said not shown and taken down, so nothing is left behind it");
