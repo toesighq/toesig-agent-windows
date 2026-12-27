@@ -407,6 +407,21 @@ internal static class MicrophoneQuestionTests
             };
             h.Expect(late.Start(Guid.NewGuid(), given: false) is { ReportGrant: true } && late.Asked == 1 && !late.Camera && !File.Exists(Path.Combine(folder, ExamAnswers.FileName)), "an answer given as the student is released is reported and not kept");
 
+            // The same for a room this computer has already left for another: its question comes down, and what the child answers in that
+            // moment is not kept. A release of a room whose exam it is not touches neither.
+            var left = new Agent(folder) { Answer = new(GrantState.Granted, GrantState.Granted) };
+            bool? cancelled = null;
+            left.WhileAsked = () =>
+            {
+                bool other = left.Controller.StopLeftOver(Guid.NewGuid()) && !left.TakenDown;
+                cancelled = left.Controller.StopLeftOver(Agent.Held) && left.TakenDown && other;
+            };
+            h.Expect(left.Start(Guid.NewGuid(), given: false) is not null && cancelled is true && !left.Camera && left.Controller.Active is null && !File.Exists(Path.Combine(folder, ExamAnswers.FileName)), "a room left for another, released while its question is still up: the question is taken down, nothing opens, and no answer is kept");
+            var kept = new Agent(folder) { Answer = new(GrantState.Granted, GrantState.Granted) };
+            _ = kept.Start(Guid.NewGuid(), given: false);
+            bool still = kept.Controller.StopLeftOver(Guid.NewGuid()) && File.Exists(Path.Combine(folder, ExamAnswers.FileName));
+            h.Expect(still && kept.Controller.StopLeftOver(Agent.Held) && !File.Exists(Path.Combine(folder, ExamAnswers.FileName)), "and one released after it was answered: the answer is forgotten, and never by another room's release");
+
             // A power cut while a record was being written, and one that could not take its name.
             string unfinished = Path.Combine(folder, ExamAnswers.FileName + ".new");
             File.WriteAllText(unfinished, "{");
@@ -624,7 +639,7 @@ internal static class MicrophoneQuestionTests
     // An agent over a folder: a controller of its own, its child, its notice and its devices.
     private sealed class Agent : IExamAsk, IExamNotice, IExamDevice
     {
-        private static readonly Guid _held = Guid.NewGuid();
+        public static readonly Guid Held = Guid.NewGuid();
 
         public Agent(string folder, PrivacyState camera = PrivacyState.Allowed, PrivacyState microphone = PrivacyState.Allowed)
         {
@@ -642,6 +657,9 @@ internal static class MicrophoneQuestionTests
 
         public Action? WhileAsked { get; set; }
 
+        /// <summary>Whether the question was taken down while it was up.</summary>
+        public bool TakenDown { get; private set; }
+
         public bool Camera { get; private set; }
 
         public string? Notice { get; private set; }
@@ -656,11 +674,12 @@ internal static class MicrophoneQuestionTests
         public ExamStarted? Owed(Guid exam, bool given) => Start(exam, given, [ExamController.CameraStart]);
 
         private ExamStarted? Start(Guid exam, bool given, IReadOnlyList<string> effects) =>
-            Controller.StartAsync(new ExamStart(exam, _held, effects, given), id => id == _held).GetAwaiter().GetResult();
+            Controller.StartAsync(new ExamStart(exam, Held, effects, given), id => id == Held).GetAwaiter().GetResult();
 
         public Task<ExamGrant?> AskAsync(ExamQuestion question, CancellationToken takenDown)
         {
             Asked++;
+            using CancellationTokenRegistration down = takenDown.Register(() => TakenDown = true);
             WhileAsked?.Invoke();
             return Task.FromResult(Answer);
         }

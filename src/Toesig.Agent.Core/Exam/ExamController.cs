@@ -88,6 +88,11 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
     private volatile bool _examHeld;
     private Guid? _asking;
 
+    // The exams another exam's start replaced while Windows still held a device of theirs, by membership and exam: until it has let go,
+    // neither that membership's release nor that exam's end is confirmed (both third reviews of W57). Under the gate.
+    private readonly HashSet<(Guid Membership, Guid Exam)> _cameraLeftBy = [];
+    private readonly HashSet<(Guid Membership, Guid Exam)> _microphoneLeftBy = [];
+
     // The last stop of the camera's own told for the relay; read through StandingStop, which holds it to the exam running and a camera
     // still off, so it is never cleared by hand.
     private (Guid Exam, CameraStopReason Reason)? _toldStop;
@@ -277,6 +282,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                 // under the new exam's notice (the security review of the camera).
                 CloseMicrophone();
                 camera.Close();
+                LeftOn(_active);
             }
 
             _active = start;
@@ -404,9 +410,40 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
         return new EffectOutcome([.. outcome.Applied.Where(effect => effect != CameraIndicatorShow)], [.. outcome.Failed.Where(failed => failed.Effect != CameraIndicatorShow)]);
     }
 
+    // What a driver has not let go in time as another exam's start replaces this one: kept against the exam replaced, so nothing says it stopped
+    // until it has. One replaced while a driver still holds an earlier exam's device is kept too, though it opened none, which only waits
+    // longer. Called holding the gate, once both devices have been asked to close.
+    private void LeftOn(ExamStart last)
+    {
+        if (camera.IsOn)
+        {
+            _ = _cameraLeftBy.Add((last.Membership, last.ExamSession));
+        }
+
+        if (microphone.IsOn)
+        {
+            _ = _microphoneLeftBy.Add((last.Membership, last.ExamSession));
+        }
+    }
+
+    // A device Windows has let go is nobody's any more. Called holding the gate and never the listening's own, since asking the camera waits
+    // for whatever its driver is doing.
+    private void LetGo()
+    {
+        if (!camera.IsOn)
+        {
+            _cameraLeftBy.Clear();
+        }
+
+        if (!microphone.IsOn)
+        {
+            _microphoneLeftBy.Clear();
+        }
+    }
+
     /// <summary>
-    /// The exam's end: what it names is stopped before it is confirmed. An end for another exam than the one running is acknowledged and
-    /// changes nothing. Its microphone is closed first, named or not, since nobody may listen in an exam that is over; the exam is forgotten
+    /// The exam's end: what it names is stopped before it is confirmed. An end for another exam than the one running changes nothing, and is
+    /// acknowledged unless a driver still holds a device of that exam's. Its microphone is closed first, named or not, since nobody may listen in an exam that is over; the exam is forgotten
     /// once Windows has let both devices go, so an end sent again finds what is still on (W57-S3-AC2).
     /// </summary>
     public EffectOutcome End(Guid examSession, IReadOnlyList<string> effects)
@@ -419,7 +456,16 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
         {
             if (_active?.ExamSession != examSession)
             {
-                return new EffectOutcome([.. effects.Where(_known.Contains)], [.. effects.Where(effect => !_known.Contains(effect)).Select(effect => new FailedEffect(effect, Unknown(effect)))]);
+                LetGo();
+                bool cameraLeft = _cameraLeftBy.Any(left => left.Exam == examSession), microphoneLeft = _microphoneLeftBy.Any(left => left.Exam == examSession);
+                string? Problem(string effect) => effect switch
+                {
+                    CameraStop when cameraLeft => NotStopped,
+                    MicStop when microphoneLeft => NotStopped,
+                    CameraIndicatorClear when cameraLeft || microphoneLeft => "a device of this exam's is still on",
+                    _ => _known.Contains(effect) ? null : Unknown(effect),
+                };
+                return new EffectOutcome([.. effects.Where(effect => Problem(effect) is null)], [.. effects.Where(effect => Problem(effect) is not null).Select(effect => new FailedEffect(effect, Problem(effect)!))]);
             }
 
             CloseMicrophone();
@@ -525,7 +571,15 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
         }
 
         string? why = opening.Wait();
-        if (why is not null)
+        if (why is null)
+        {
+            // One opens only once Windows has let go of every one before it, so none is left on of an exam before this one.
+            lock (_gate)
+            {
+                _ = _microphoneLeftBy.RemoveWhere(left => left.Exam != examSession);
+            }
+        }
+        else
         {
             lock (_listeningGate)
             {
@@ -629,15 +683,31 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
     }
 
     /// <summary>
-    /// A release sent again for a membership this computer has already left for another: what is still on of that membership's own exam, as a
-    /// driver that did not let go in time leaves it, stopped and its notice taken down. True when nothing of it is on, also when there was
-    /// nothing: the exam of the membership held now is never touched (the second security review of W57, 1).
+    /// A release sent again for a membership this computer has already left for another. While that membership's own exam is still the one
+    /// here, as a driver that did not let go in time leaves it, it is stopped, its question and its notice are taken down and the child's
+    /// answer to it is forgotten. Once another exam has taken its place its devices have been asked to close already, and this says whether
+    /// Windows has let them go (both third reviews of W57). True when nothing of it is on, also when there was nothing. The exam of the
+    /// membership held now is never touched.
     /// </summary>
     public bool StopLeftOver(Guid membership)
     {
+        Guid? over;
         lock (_gate)
         {
-            return _active is not { } left || left.Membership != membership || Stopped();
+            over = _active is { } active && active.Membership == membership ? active.ExamSession : null;
+        }
+
+        if (over is { } exam)
+        {
+            CancelAsk(exam);
+            answers?.Forget(exam);
+        }
+
+        lock (_gate)
+        {
+            bool stopped = _active is not { } left || left.Membership != membership || Stopped();
+            LetGo();
+            return stopped && !_cameraLeftBy.Concat(_microphoneLeftBy).Any(left => left.Membership == membership);
         }
     }
 
@@ -825,6 +895,14 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
             return grant.Camera == GrantState.Refused ? "the student did not grant the camera for this session" : $"the camera was not available on this computer ({grant.CameraDetail ?? "not granted"})";
         }
 
+        // One that a driver still holds for the last exam is not this exam's, and is never opened beside it: which of the two Windows has let
+        // go could not be told afterwards.
+        LetGo();
+        if (_cameraLeftBy.Count > 0)
+        {
+            return NotOpened(grant, "the last exam's has not been let go yet");
+        }
+
         if (camera.IsOn)
         {
             return null;
@@ -839,14 +917,15 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
             return $"the exam notice is not on the screen ({notShown ?? "not seen"}), so the camera was not opened";
         }
 
-        if (camera.Open() is { } notStarted)
-        {
-            _allowance = StudentExamCopy.WithoutCamera(_allowance);
-            _ = notice.Show(StudentExamCopy.Notice(school(), _allowance));
-            return $"the camera would not open ({notStarted})";
-        }
+        return camera.Open() is { } notStarted ? NotOpened(grant, notStarted) : null;
+    }
 
-        return null;
+    // The camera that did not open, and the notice saying that it is off.
+    private string NotOpened(ExamGrant grant, string why)
+    {
+        _allowance = StudentExamCopy.WithoutCamera(StudentExamCopy.Allowance(grant));
+        _ = notice.Show(StudentExamCopy.Notice(school(), _allowance));
+        return $"the camera would not open ({why})";
     }
 
     /// <summary>
@@ -913,7 +992,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
     private static string? Stopped(IExamDevice device)
     {
         device.Close();
-        return device.IsOn ? "it did not stop" : null;
+        return device.IsOn ? NotStopped : null;
     }
 
     // The listening over, and Windows given a moment to let the microphone go. Called holding the gate, under which alone an opening begins.
@@ -930,8 +1009,10 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
     private string? MicrophoneStopped()
     {
         CloseMicrophone();
-        return microphone.IsOn ? "it did not stop" : null;
+        return microphone.IsOn ? NotStopped : null;
     }
+
+    private const string NotStopped = "it did not stop";
 
     // Cleared, or why not: a clear that could not say it worked is never taken as one that did.
     private string? Cleared() => notice.Clear() ?? (notice.IsShowing ? "the notice did not clear" : null);

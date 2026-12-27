@@ -132,6 +132,9 @@ public sealed class ExamMicrophone : IExamMicrophone, IDisposable
 
     public bool IsOn => _count > 0;
 
+    /// <summary>How many openings Windows has not let go, the one that waits for another included: for the tests.</summary>
+    internal int Openings => _count;
+
     public string? Refuses() => Door(out _);
 
     public IMicrophoneOpening Begin()

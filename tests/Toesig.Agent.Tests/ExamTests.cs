@@ -202,6 +202,40 @@ internal static class ExamTests
         _ = stubborn.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
         held.Camera.WillNotClose = true;
         h.Expect(!stubborn.StopForRelease() && held.Notice.IsShowing, "a camera that will not stop is said as not stopped, and its notice stays on the screen");
+
+        // The next room's exam starts while that camera is still on: the last room's release and the last exam's end say so until it is off,
+        // and the next exam's own start is told that no camera opened, rather than taking that one for its own.
+        Guid nextExam = Guid.NewGuid(), nextRoom = Guid.NewGuid();
+        held.Events.Clear();
+        _ = stubborn.StartAsync(new ExamStart(nextExam, nextRoom, [ExamController.CameraIndicatorShow], false), _ => true).GetAwaiter().GetResult();
+        EffectOutcome leftOn = stubborn.End(_session, _endEffects);
+        h.Expect(!stubborn.StopLeftOver(_membership) && leftOn.Failed.Select(f => f.Effect).Order().SequenceEqual([ExamController.CameraIndicatorClear, ExamController.CameraStop]) && !held.Events.Contains("notice cleared") && stubborn.Active == nextExam, "the next room's exam started with the last one's camera still on: neither the last room's release nor the last exam's end is confirmed, and the next exam goes on");
+        ExamStarted? own = stubborn.StartAsync(new ExamStart(nextExam, nextRoom, [ExamController.CameraStart], false), _ => true).GetAwaiter().GetResult();
+        h.Expect(own!.Outcome.Failed.Single() is { Effect: ExamController.CameraStart, Detail: "the camera would not open (the last exam's has not been let go yet)" } && !held.Events.Contains("camera open") && !stubborn.SaysCameraOn && held.Notice.IsShowing, "a camera the last exam left on is never taken for the next exam's own, and none is opened beside it: said, and the notice says the camera is off");
+        held.Camera.WillNotClose = false;
+        held.Camera.Close();
+        h.Expect(stubborn.End(_session, _endEffects).Failed.Count == 0 && stubborn.StopLeftOver(_membership) && stubborn.Active == nextExam, "once it is off, both are confirmed");
+        (ExamController slow, Fakes late) = Make();
+        _ = slow.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        late.Camera.WillNotClose = true;
+        _ = slow.StartAsync(new ExamStart(nextExam, nextRoom, [ExamController.CameraIndicatorShow], false), _ => true).GetAwaiter().GetResult();
+        late.Camera.WillNotClose = false;
+        late.Camera.Close();
+        _ = slow.StartAsync(new ExamStart(nextExam, nextRoom, [ExamController.CameraStart], false), _ => true).GetAwaiter().GetResult();
+        h.Expect(late.Camera.IsOn && slow.StopLeftOver(_membership) && slow.End(_session, _endEffects).Failed.Count == 0 && late.Camera.IsOn, "one let go before the next exam opened its own: the last room's release and exam are confirmed while the next exam's camera is on");
+
+
+        // The camera's driver busy, so that asking whether it is on waits: a listening that starts meanwhile holds up no stop.
+        (ExamController waitsFor, Fakes busy) = Make();
+        _ = waitsFor.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
+        busy.Camera.Busy = new ManualResetEventSlim();
+        Task<string?> begins = Task.Run(() => waitsFor.Listen(_session, "span-1"));
+        bool began = SpinWait.SpinUntil(() => busy.Mic.IsOn || begins.IsCompleted || busy.Camera.Asked, TimeSpan.FromSeconds(10));
+        Task stops = Task.Run(() => waitsFor.StopListening("span-1"));
+        bool unheld = stops.Wait(TimeSpan.FromSeconds(10));
+        busy.Camera.Busy.Set();
+        h.Expect(began && unheld && begins.Wait(TimeSpan.FromSeconds(10)) && begins.Result is null && stops.Wait(TimeSpan.FromSeconds(10)) && !busy.Mic.IsOn, "a camera's driver that does not answer keeps no stop of the microphone waiting");
+
         (ExamController unanswered, Fakes frozen) = Make();
         frozen.Answer = new ExamGrant(GrantState.Granted, GrantState.Granted);
         _ = unanswered.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
@@ -500,7 +534,29 @@ internal static class ExamTests
 
         public sealed class FakeDevice(Fakes fakes, string name) : IExamDevice
         {
-            public bool IsOn { get; private set; }
+            private bool _on;
+
+            public bool IsOn
+            {
+                get
+                {
+                    if (Busy is { } busy)
+                    {
+                        Asked = true;
+                        busy.Wait();
+                    }
+
+                    return _on;
+                }
+
+                private set => _on = value;
+            }
+
+            /// <summary>Held until it is set: asking whether it is on waits, as the camera's own lock does while its driver is slow.</summary>
+            public ManualResetEventSlim? Busy { get; set; }
+
+            /// <summary>Whether anybody has asked while it was busy.</summary>
+            public bool Asked { get; private set; }
 
             public bool Fails { get; set; }
 

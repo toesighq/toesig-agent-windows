@@ -113,6 +113,8 @@ internal static class MicrophoneTests
         microphone.Close();
         h.Expect(!microphone.IsOn && all.Source.Open == 0 && all.Source.Misuse.Count == 0, "closed, Windows has let it go");
         microphone.Close();
+        // Said once it has been let go, so a moment after the close returns.
+        _ = Eventually.Reaches(() => all.Said.Count(line => line == "the exam microphone closed"), 1);
         h.Expect(!microphone.IsOn && all.Said.Count(line => line == "the exam microphone closed") == 1, "closing it again is harmless and not said again");
         IMicrophoneOpening second = microphone.Begin();
         h.Expect(second.Wait() is null && !ReferenceEquals(second, first) && all.Source.Opens == 2, "and it opens again");
@@ -152,6 +154,7 @@ internal static class MicrophoneTests
         between.Source.WhileRead = stopping.AskToStop;
         between.Next(stopping);
         h.Expect(Off(stopping) && between.Sink.Count == 1 && between.Source.Misuse.Count == 0, "asked to stop while the sound is being read: what was read is not sent");
+        _ = Eventually.Reaches(() => situation.Said.Count, 2);
         h.Expect(situation.Said.SequenceEqual(["the exam microphone opened", "the exam microphone closed"]), "and the log says that it opened and that it closed, and names no device");
     }
 
@@ -222,7 +225,7 @@ internal static class MicrophoneTests
         {
             var situation = new Situation();
             using ExamMicrophone microphone = situation.Make();
-            var told = new List<(IMicrophoneOpening Opening, string Why)>();
+            var told = new Told<(IMicrophoneOpening Opening, string Why)>();
             bool letGoFirst = false;
             microphone.StoppedOnItsOwn += (opening, reason) =>
             {
@@ -257,7 +260,7 @@ internal static class MicrophoneTests
         // A driver that fails as it is being stopped has not stopped by itself: the teacher who stopped it is not told that it failed.
         var both = new Situation();
         using ExamMicrophone stopped = both.Make();
-        var untold = new List<string>();
+        var untold = new Told<string>();
         stopped.StoppedOnItsOwn += (_, reason) => untold.Add(reason);
         _ = stopped.Begin().Wait();
         both.Source.WhileRead = () =>
@@ -310,7 +313,7 @@ internal static class MicrophoneTests
 
         var never = new Situation { Source = new StandInMicrophones { HoldOpen = new ManualResetEventSlim() } };
         using ExamMicrophone stuck = never.Make(patience: TimeSpan.FromMilliseconds(200), letGo: TimeSpan.FromMilliseconds(200));
-        var stops = new List<string>();
+        var stops = new Told<string>();
         stuck.StoppedOnItsOwn += (_, why) => stops.Add(why);
         h.Expect(stuck.Begin().Wait() == "the microphone did not open in time", "a driver that never answers: the opening is given up on, and said");
         clock.Restart();
@@ -339,7 +342,7 @@ internal static class MicrophoneTests
     {
         var failing = new Situation();
         using ExamMicrophone slow = failing.Make();
-        var stopped = new List<IMicrophoneOpening>();
+        var stopped = new Told<IMicrophoneOpening>();
         slow.StoppedOnItsOwn += (which, _) => stopped.Add(which);
         IMicrophoneOpening unplugged = slow.Begin();
         _ = unplugged.Wait();
@@ -523,7 +526,7 @@ internal static class MicrophoneTests
 
         var junk = new Situation();
         using ExamMicrophone wrong = junk.Make();
-        var told = new List<string>();
+        var told = new Told<string>();
         wrong.StoppedOnItsOwn += (_, why) => told.Add(why);
         _ = wrong.Begin().Wait();
         junk.Next(wrong);
@@ -553,7 +556,7 @@ internal static class MicrophoneTests
             var situation = new Situation();
             situation.Source.OpenFails = unchecked((int)result);
             using ExamMicrophone microphone = situation.Make();
-            var told = new List<string>();
+            var told = new Told<string>();
             microphone.StoppedOnItsOwn += (_, reason) => told.Add(reason);
             string? said = microphone.Begin().Wait();
             byte[] message = ExamWire.ListenFailed(_tenant, _device, Guid.NewGuid(), "span-1", said ?? "");
@@ -646,6 +649,32 @@ internal static class MicrophoneTests
             _ = exam.Controller.StartAsync(again, _ => true).GetAwaiter().GetResult();
             h.Expect(off && exam.Asked == 3 && !exam.Controller.SaysMayListen && exam.Controller.Listen(again.ExamSession, "span-2") == "the microphone was not granted for this exam", "an exam whose start ended before the child had answered, sent again: the child is asked, and the last exam's yes is never taken for this one's");
             h.Expect(exam.Controller.Listen(again.ExamSession, "span-3", null, Guid.NewGuid()) == "the exam running is another membership's", "and a listening asked under another membership than the exam's own is refused, whatever the exam allows");
+        }
+
+        using (var exam = new Exam(opening: false))
+        {
+            // The next room's exam starts while a driver still holds the microphone the last one's opened: the last exam's end and its room's
+            // release, sent again, say so until Windows has let go, and the next exam is not touched by either.
+            Guid left = exam.Situation.Membership!.Id, next = Guid.NewGuid(), nextRoom = Guid.NewGuid();
+            string[] stops = [ExamController.MicStop, ExamController.CameraStop, ExamController.CameraIndicatorClear];
+            _ = exam.Controller.Listen(exam.Session, "span-1");
+            exam.Situation.Source.HoldClose = new ManualResetEventSlim();
+            _ = exam.Controller.StopForRelease();
+            _ = exam.Controller.StartAsync(new ExamStart(next, nextRoom, [ExamController.CameraIndicatorShow], false), _ => true).GetAwaiter().GetResult();
+            EffectOutcome stuck = exam.Controller.End(exam.Session, stops);
+            h.Expect(exam.Microphone.IsOn && !exam.Controller.StopLeftOver(left) && stuck.Failed.Select(failed => failed.Effect).SequenceEqual([ExamController.MicStop, ExamController.CameraIndicatorClear]) && stuck.Applied.SequenceEqual([ExamController.CameraStop]), "the next room's exam started while a driver still holds the last one's microphone: neither the last exam's end nor its room's release is confirmed");
+            h.Expect(exam.Controller.StopLeftOver(Guid.NewGuid()) && exam.Controller.End(Guid.NewGuid(), stops).Failed.Count == 0, "a release of a room, or an end of an exam, that left nothing on is");
+
+            // A teacher presses Listen in the next exam while the driver still holds: that listening opens as soon as it lets go, so there is
+            // never a moment at which nothing is open, and what the last exam left on has gone all the same.
+            ManualResetEventSlim holding = exam.Situation.Source.HoldClose;
+            Task<string?> pressed = Task.Run(() => exam.Controller.Listen(next, "span-2"));
+            bool waited = Eventually.Reaches(() => exam.Microphone.Openings, 2) && !pressed.Wait(TimeSpan.FromMilliseconds(200)) && !exam.Controller.StopLeftOver(left);
+            exam.Situation.Source.HoldClose = null;
+            holding.Set();
+            bool heard = pressed.Wait(TimeSpan.FromSeconds(10)) && pressed.Result is null && exam.Microphone.IsOn;
+            h.Expect(waited && heard && exam.Controller.StopLeftOver(left) && exam.Controller.End(exam.Session, stops).Failed.Count == 0, "once Windows has let go both are, though a teacher who was waiting for that listens in the next exam from the same moment");
+            h.Expect(exam.Microphone.IsOn && exam.Controller.Active == next && exam.Notice.IsShowing && exam.Situation.Source.Misuse.Count == 0, "and that listening, that exam and its notice go on");
         }
 
         using (var exam = new Exam(opening: false))
@@ -955,6 +984,31 @@ internal static class MicrophoneTests
         string? late = LiveVideoTests.Until(relay, "releaseAck");
         h.Expect(late is not null && !late.Contains("\"failed\":[{", StringComparison.Ordinal) && built.HeldExam == theirs && notice.IsShowing && built.MayListen, "the same release once more, during the next room's own exam: confirmed, and that exam goes on");
 
+        // That exam's own room released while the driver holds on again, and the exam of the room after it started before it lets go: the
+        // release is owed until it has, whichever exam is running by then.
+        Guid further = Guid.NewGuid(), newest = Guid.NewGuid();
+        relay.Send(Under(elsewhere, Listen(theirs, "span-9")));
+        _ = Sound(relay);
+        keeping = new ManualResetEventSlim();
+        source.HoldClose = keeping;
+        owing = Under(elsewhere, $$"""{"type":"release","membershipId":"{{_member:D}}","releasedAt":"2026-12-04T06:05:00.000Z","reason":"proctor","effects":["CAPTURE_STOP","INDICATOR_CLEAR"]}""");
+        relay.Send(owing);
+        _ = LiveVideoTests.Until(relay, "releaseAck");
+        relay.Send(Under(further, admit));
+        _ = LiveVideoTests.Until(relay, "admitAck");
+        relay.Send(Under(further, Begin(newest)));
+        _ = LiveVideoTests.Until(relay, "examStartAck");
+        bool replaced = built.HeldExam == newest && microphone.IsOn;
+        relay.Send(owing);
+        string? unconfirmed = LiveVideoTests.Until(relay, "releaseAck");
+        source.HoldClose = null;
+        keeping.Set();
+        bool letGo = Off(microphone);
+        relay.Send(owing);
+        string? confirmed = LiveVideoTests.Until(relay, "releaseAck");
+        h.Expect(replaced && unconfirmed is not null && unconfirmed.Contains("\"effect\":\"CAPTURE_STOP\"", StringComparison.Ordinal), "a room's release sent again once the next room's exam has started, the microphone still not let go: not confirmed");
+        h.Expect(letGo && confirmed is not null && !confirmed.Contains("\"failed\":[{", StringComparison.Ordinal) && built.HeldExam == newest && notice.IsShowing, "and once Windows has let go it is, with the next room's exam going on");
+
         stop.Cancel();
         h.Expect(running.Wait(TimeSpan.FromSeconds(10)) && ui.Faults == 0 && source.Misuse.Count == 0, "and the link ends when the agent stops, the device never misused: " + string.Join(", ", source.Misuse));
         lock (said)
@@ -1175,7 +1229,7 @@ internal static class MicrophoneTests
 
         public (bool MayListen, string Line) SaidWhileAsked { get; set; }
 
-        public List<(Guid Exam, string Span, string Why)> Failures { get; } = [];
+        public Told<(Guid Exam, string Span, string Why)> Failures { get; } = new();
 
         public void Dispose()
         {
