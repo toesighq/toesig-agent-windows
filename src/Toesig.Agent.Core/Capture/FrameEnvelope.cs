@@ -6,7 +6,7 @@ namespace Toesig.Agent.Core.Capture;
 
 /// <summary>
 /// The binary envelope a frame travels in, as the schema copy's <c>$frame</c> describes it and the protocol package lays it out: 76
-/// bytes, big-endian, then the payload, a still's JPEG or a live video picture (W35-S12). Every frame names its membership, so the relay
+/// bytes, big-endian, then the payload: a still's JPEG, a live video picture (W35-S12) or a chunk of sound (W57). Every frame names its membership, so the relay
 /// checks the boundary before it reads a byte of the picture (ADR-0006). A payload over the copy's limit for its stream is refused here,
 /// never sent to be refused there.
 /// </summary>
@@ -40,13 +40,13 @@ public static class FrameEnvelope
 
     /// <summary>
     /// The envelope of a frame of <paramref name="kind"/> and its payload, or null when the membership has been released, the payload is
-    /// empty or larger than that stream's limit or a field is out of range.
+    /// empty or larger than that stream's limit, a field is out of range or the kind has no stream of its own.
     /// </summary>
     public static byte[]? Encode(FrameKind kind, FrameIdentity identity, int displayIndex, uint sequence, long capturedAtMs, bool isKeyframe, byte changeScore, ReadOnlySpan<byte> payload)
     {
         ArgumentNullException.ThrowIfNull(identity);
         if (!identity.Membership.IsActive || payload.IsEmpty || payload.Length > MaximumPayloadBytesFor(kind) || displayIndex is < 0 or >= MaximumDisplays || capturedAtMs < 0
-            || !ProtocolSchema.Embedded.StreamKinds.TryGetValue(kind switch { FrameKind.Video => "video", FrameKind.Camera => "camera", _ => "screen" }, out byte stream))
+            || StreamOf(kind) is not { } name || !ProtocolSchema.Embedded.StreamKinds.TryGetValue(name, out byte stream))
         {
             return null;
         }
@@ -72,6 +72,17 @@ public static class FrameEnvelope
         return frame;
     }
 
+    // The copy's name for the stream of a kind, or none for a kind nobody gave one: that makes no frame, and is never sent as the screen,
+    // which everybody who watches the room is given and a flag keeps (W57-S2-AC1).
+    private static string? StreamOf(FrameKind kind) => kind switch
+    {
+        FrameKind.Screen => "screen",
+        FrameKind.Video => "video",
+        FrameKind.Camera => "camera",
+        FrameKind.Audio => "audio",
+        _ => null,
+    };
+
     // The protocol version the copy was taken at, as the header's two bytes.
     private static (byte Major, byte Minor) Version()
     {
@@ -80,12 +91,13 @@ public static class FrameEnvelope
     }
 }
 
-/// <summary>The streams this agent sends: the screen's stills, live video (W35-S12) and Exam Mode's camera (W35-S11). The microphone's is not built.</summary>
+/// <summary>The streams this agent sends: the screen's stills, live video (W35-S12), and Exam Mode's camera (W35-S11) and microphone (W57).</summary>
 public enum FrameKind
 {
     Screen,
     Video,
     Camera,
+    Audio,
 }
 
 /// <summary>Who a frame belongs to: the tenant, the device and the membership that authorises it, which must still be held.</summary>
