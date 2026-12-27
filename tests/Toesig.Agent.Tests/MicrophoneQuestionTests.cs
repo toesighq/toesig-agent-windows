@@ -87,6 +87,7 @@ internal static class MicrophoneQuestionTests
     {
         Rows(h);
         Listed(h);
+        Short(h);
         Largest(h);
         Hello(h);
         Record(h);
@@ -135,7 +136,7 @@ internal static class MicrophoneQuestionTests
                 if (!yes)
                 {
                     h.Expect(drawn is not null && drawn.Title == row.Title && drawn.Sentences.SequenceEqual(row.Sentences) && drawn.Read.Contains((row.Title, System.Windows.Forms.AccessibleRole.Dialog)), $"{row.What}: \"{row.Title}\", and every sentence of it");
-                    h.Expect(drawn is not null && drawn.Buttons.SequenceEqual(new[] { row.Refuse, row.Allow }.OfType<string>()) && drawn.Focused == row.Refuse && ExamQuestionTests.Laid(drawn, scrolled: false) && ExamQuestionTests.Inked(ui, question.Handle), $"with {(row.Allow is null ? "one button and nothing to allow" : $"\"{row.Allow}\" and \"{row.Refuse}\", which has the keyboard")}, every sentence whole on this screen");
+                    h.Expect(drawn is not null && drawn.Buttons.SequenceEqual(new[] { row.Refuse, row.Allow }.OfType<string>()) && drawn.Focused == row.Refuse && ExamQuestionTests.Laid(drawn, scrolled: drawn.Scrolls) && (!drawn.Scrolls || drawn.Area.Height < Roomy) && ExamQuestionTests.Inked(ui, question.Handle), $"with {(row.Allow is null ? "one button and nothing to allow" : $"\"{row.Allow}\" and \"{row.Refuse}\", which has the keyboard")}, {(drawn is { Scrolls: true } ? $"the words scrolling above them on a screen with only {drawn.Area.Height} to give" : "every sentence whole on this screen")}");
                 }
 
                 question.Press(yes ? row.Allow! : row.Refuse!);
@@ -198,6 +199,30 @@ internal static class MicrophoneQuestionTests
 #else
         h.Expect(WindowsExamMode.MicrophoneList(out string? here) is >= 0 || here is { Length: > 0 }, "the list the agent asks counts this computer's microphones, or says why it cannot");
 #endif
+    }
+
+    // What a screen has to give, from top to bottom at normal size, for every one of the questions to be whole at once. A laptop's 768 has less.
+    private const int Roomy = 800;
+
+    // The four with Windows' own setting in them are longer than a screen of 768 is tall. GitHub's own computer has such a screen, and so have
+    // many families' laptops: there the words scroll and the buttons do not, and every other question is whole.
+    private static void Short(Harness h)
+    {
+        h.Section("the questions at normal size on a laptop's 1366 by 768: whole, but for the four that name Windows' setting, whose words scroll above whole buttons (W57-S1-AC2)");
+
+        using var ui = new InterfaceThread();
+        foreach (Row row in _rows.Where(row => row.Title is not null))
+        {
+            using var question = Question(ui, row, _ => { }, () => new Rectangle(0, 0, 1366, 720));
+            Task<ExamGrant?> asked = question.AskAsync(new ExamQuestion(Setting(row.Camera), Setting(row.Microphone), ScanRequired: true), CancellationToken.None);
+            QuestionDrawing? drawn = ExamQuestionTests.Drawn(question);
+            bool longest = row.Camera == Has.Refused || row.Microphone == Has.Refused;
+            h.Expect(drawn is not null && drawn.Scrolls == longest && drawn.Area.Contains(drawn.Bounds) && ExamQuestionTests.Laid(drawn, scrolled: longest) && (!longest || drawn.Body.Height >= 20 * drawn.Line), $"{row.What}: {(longest ? "its words scroll, twenty lines or more in sight at once" : "whole")} ({drawn?.Bounds}, words {drawn?.Body.Height} high, a line {drawn?.Line})");
+            question.Dispose();
+            _ = asked.Wait(TimeSpan.FromSeconds(5));
+        }
+
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
     }
 
     private static void Largest(Harness h)
@@ -608,8 +633,8 @@ internal static class MicrophoneQuestionTests
     private static string Owed(Guid examSession) => Begin(examSession).Replace("\"CAMERA_INDICATOR_SHOW\",", "", StringComparison.Ordinal);
 #endif
 
-    private static WindowsExamQuestion Question(InterfaceThread ui, Row row, Action<string> log) =>
-        new(ui, () => _ridge, Cameras(row.Camera == Has.None ? 0 : 1), () => Typefaces.ForProcess(_ => { }), Settings(100), null, TimeSpan.Zero, log, Lister(row.Microphone == Has.None ? 0 : 1), () => row.Microphone == Has.NoEncoder ? "it has no AAC encoder" : null);
+    private static WindowsExamQuestion Question(InterfaceThread ui, Row row, Action<string> log, Func<Rectangle>? area = null) =>
+        new(ui, () => _ridge, Cameras(row.Camera == Has.None ? 0 : 1), () => Typefaces.ForProcess(_ => { }), Settings(100), area, TimeSpan.Zero, log, Lister(row.Microphone == Has.None ? 0 : 1), () => row.Microphone == Has.NoEncoder ? "it has no AAC encoder" : null);
 
     private static PrivacyState Setting(Has has) => has == Has.Refused ? PrivacyState.BlockedForDesktopApps : PrivacyState.Allowed;
 
