@@ -35,10 +35,11 @@ jobs:
         run: dotnet run --project tools/aac-probe --configuration Release
 
       - name: The agent's own encoder, given silence, and the microphones there are
-        run: dotnet run --project tools/listen-check --configuration Release
+        run: dotnet run --project tools/listen-check --configuration Debug
 
+      # A development build, since a release build of the agent has no tone in it.
       - name: The tone through the agent's own encoder
-        run: dotnet run --project tools/listen-check --configuration Release -- --tone "${{ runner.temp }}/tone.json"
+        run: dotnet run --project tools/listen-check --configuration Debug -- --tone "${{ runner.temp }}/tone.json"
 
       # The tone's own frames, so they can be read by the protocol package's reader as well as by this program's.
       - name: The tone's frames

@@ -59,6 +59,9 @@ internal sealed class StandInMicrophones
     /// <summary>Held until it is set: a driver that does not let go.</summary>
     public ManualResetEventSlim? HoldClose { get; set; }
 
+    /// <summary>Set once a close that is held has begun.</summary>
+    public ManualResetEventSlim Closing { get; } = new();
+
     public IMicrophoneSource Make() => new One(this);
 
     private InvalidOperationException Wrong(string what)
@@ -135,7 +138,12 @@ internal sealed class StandInMicrophones
             }
 
             Own("closed");
-            all.HoldClose?.Wait();
+            if (all.HoldClose is { } hold)
+            {
+                all.Closing.Set();
+                hold.Wait();
+            }
+
             _closed = true;
             if (_running)
             {
@@ -194,6 +202,9 @@ internal sealed class StandInEncoder : ISoundEncoder
             }
         }
     }
+
+    /// <summary>Whether it was let go of.</summary>
+    public bool Disposed => _disposed;
 
     public void Dispose() => _disposed = true;
 }

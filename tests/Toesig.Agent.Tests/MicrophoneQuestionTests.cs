@@ -394,6 +394,28 @@ internal static class MicrophoneQuestionTests
             _ = willing.Start(now, given: false);
             var refused = new Agent(folder, PrivacyState.BlockedForApps, PrivacyState.BlockedForDesktopApps);
             h.Expect(refused.Start(now, given: true) is { Grant: { Camera: GrantState.Unavailable, Mic: GrantState.Unavailable, CameraDetail: CameraCopy.Refused, MicDetail: MicrophoneCopy.Refused } } && !refused.Camera, "a yes on record still opens nothing that Windows' own settings refuse now");
+            var half = new Agent(folder, PrivacyState.Allowed, PrivacyState.BlockedForDesktopApps);
+            h.Expect(half.Start(now, given: true) is { Grant: { Camera: GrantState.Granted, Mic: GrantState.Unavailable, MicDetail: MicrophoneCopy.Refused } } && half.Camera && !half.Controller.SaysMayListen, "the microphone alone refused by Windows: the camera carries on, and nothing says that a teacher can listen");
+
+            // Released in the moment the child answers: the release forgets first, and the answer is written after it.
+            willing.Controller.ForgetAnswers();
+            var late = new Agent(folder) { Answer = new(GrantState.Granted, GrantState.Granted) };
+            late.WhileAsked = () =>
+            {
+                _ = late.Controller.StopForRelease();
+                late.Controller.ForgetAnswers();
+            };
+            h.Expect(late.Start(Guid.NewGuid(), given: false) is { ReportGrant: true } && late.Asked == 1 && !late.Camera && !File.Exists(Path.Combine(folder, ExamAnswers.FileName)), "an answer given as the student is released is reported and not kept");
+
+            // A power cut while a record was being written, and one that could not take its name.
+            string unfinished = Path.Combine(folder, ExamAnswers.FileName + ".new");
+            File.WriteAllText(unfinished, "{");
+            var records = new ExamAnswers(folder, TimeProvider.System);
+            records.DropOld();
+            bool removed = !File.Exists(unfinished);
+            _ = Directory.CreateDirectory(Path.Combine(folder, ExamAnswers.FileName));
+            records.Keep(new ExamAnswer(Guid.NewGuid(), GrantState.Granted, GrantState.Granted));
+            h.Expect(removed && !File.Exists(unfinished), "a record the power left unfinished goes as the agent starts, and one that could not be written leaves nothing behind");
         }
         finally
         {
@@ -604,6 +626,8 @@ internal static class MicrophoneQuestionTests
 
         public int Asked { get; private set; }
 
+        public Action? WhileAsked { get; set; }
+
         public bool Camera { get; private set; }
 
         public string? Notice { get; private set; }
@@ -623,6 +647,7 @@ internal static class MicrophoneQuestionTests
         public Task<ExamGrant?> AskAsync(ExamQuestion question, CancellationToken takenDown)
         {
             Asked++;
+            WhileAsked?.Invoke();
             return Task.FromResult(Answer);
         }
 

@@ -110,12 +110,19 @@ public sealed unsafe class WasapiMicrophone : IMicrophoneSource
     {
         ArgumentNullException.ThrowIfNull(heard);
         ObjectDisposedException.ThrowIf(_capture == IntPtr.Zero, this);
+        return Drain(_capture, ref _silence, heard);
+    }
+
+    // Every packet waiting, each given back before the next is taken, and never more than Windows' own buffer holds: a driver that always has
+    // another packet would otherwise keep its reader here, where a stop is not seen. What is left is the next turn's.
+    internal static int Drain(IntPtr capture, ref short[] silence, SoundHeard heard)
+    {
         int packets = 0;
-        while (true)
+        for (long taking = 0; taking < SoundFrames.SampleRate; packets++)
         {
             byte* data;
             uint frames, flags;
-            int taken = ((delegate* unmanaged[Stdcall]<IntPtr, byte**, uint*, uint*, ulong*, ulong*, int>)Com.Slot(_capture, 3))(_capture, &data, &frames, &flags, null, null);
+            int taken = ((delegate* unmanaged[Stdcall]<IntPtr, byte**, uint*, uint*, ulong*, ulong*, int>)Com.Slot(capture, 3))(capture, &data, &frames, &flags, null, null);
             if (taken < 0)
             {
                 throw new MicrophoneFailedException(MicrophoneCopy.For(taken));
@@ -126,18 +133,18 @@ public sealed unsafe class WasapiMicrophone : IMicrophoneSource
                 return packets;
             }
 
-            packets++;
+            taking += frames;
             try
             {
                 // A packet marked silent is silence, whatever its memory still holds from before.
                 if ((flags & Silent) != 0)
                 {
-                    if (_silence.Length < frames)
+                    if (silence.Length < frames)
                     {
-                        _silence = new short[frames];
+                        silence = new short[frames];
                     }
 
-                    heard(_silence.AsSpan(0, (int)frames));
+                    heard(silence.AsSpan(0, (int)frames));
                 }
                 else
                 {
@@ -146,7 +153,7 @@ public sealed unsafe class WasapiMicrophone : IMicrophoneSource
             }
             finally
             {
-                taken = ((delegate* unmanaged[Stdcall]<IntPtr, uint, int>)Com.Slot(_capture, 4))(_capture, frames);
+                taken = ((delegate* unmanaged[Stdcall]<IntPtr, uint, int>)Com.Slot(capture, 4))(capture, frames);
             }
 
             if (taken < 0)
@@ -154,6 +161,8 @@ public sealed unsafe class WasapiMicrophone : IMicrophoneSource
                 throw new MicrophoneFailedException(MicrophoneCopy.For(taken));
             }
         }
+
+        return packets;
     }
 
     public void Close()

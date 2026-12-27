@@ -233,6 +233,7 @@ internal static partial class WorkflowTests
             ("persist-credentials: false", "persist-credentials: true", "checkout keeping credentials"),
             ("runs-on: windows-11-arm", "runs-on: windows-2025", "another runner, whose answer would be about no family's Windows"),
             ("-- --tone", "-- --real --tone", "a command that opens a microphone"),
+            ("--configuration Debug -- --tone", "--configuration Release -- --tone", "a release build, which has no tone in it and does not build"),
             ("        run: Get-Content -LiteralPath", "        run: ${{ secrets.ANY }} | Get-Content -LiteralPath", "a secret"),
             ("    timeout-minutes: 15\n", "    timeout-minutes: 15\n    continue-on-error: true\n", "a job that carries on after it fails"),
         ];
@@ -364,8 +365,8 @@ internal static partial class WorkflowTests
     [
         "Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, OSArchitecture",
         "dotnet run --project tools/aac-probe --configuration Release",
-        "dotnet run --project tools/listen-check --configuration Release",
-        "dotnet run --project tools/listen-check --configuration Release -- --tone \"${{ runner.temp }}/tone.json\"",
+        "dotnet run --project tools/listen-check --configuration Debug",
+        "dotnet run --project tools/listen-check --configuration Debug -- --tone \"${{ runner.temp }}/tone.json\"",
         "Get-Content -LiteralPath \"${{ runner.temp }}/tone.json\"",
     ];
 

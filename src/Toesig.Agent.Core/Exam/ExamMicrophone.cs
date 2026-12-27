@@ -138,7 +138,7 @@ public sealed class ExamMicrophone : IExamMicrophone, IDisposable
     {
         lock (_gate)
         {
-            if (_openings.Count > 0 && !_openings[^1].Asked)
+            if (_openings.Count > 0 && !_openings[^1].Over)
             {
                 return _openings[^1];
             }
@@ -239,8 +239,13 @@ public sealed class ExamMicrophone : IExamMicrophone, IDisposable
         private int _sending;
         private int _lost;
 
+        private volatile bool _closing;
+
         /// <summary>Whether it has been asked to stop.</summary>
         public bool Asked => _asked.Task.IsCompleted;
+
+        /// <summary>Whether it hears nothing more: asked to stop, or stopped by itself, whether or not Windows has let the microphone go.</summary>
+        public bool Over => Asked || _closing;
 
         /// <summary>Done once Windows has let the microphone go, or it was never opened.</summary>
         public Task LetGoOf => _letGo.Task;
@@ -291,6 +296,9 @@ public sealed class ExamMicrophone : IExamMicrophone, IDisposable
 
             // Asked to stop is never stopping by itself, whatever else went wrong meanwhile.
             why = Asked ? null : why;
+
+            // Said before Windows is waited for: a teacher who presses Listen meanwhile is given an opening of their own, never this one.
+            _closing = true;
             Guarded(() => source?.Close(), "letting the microphone go");
             Guarded(() => encoder?.Dispose(), "letting the encoder go");
             lock (microphone._gate)

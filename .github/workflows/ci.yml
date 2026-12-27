@@ -159,6 +159,13 @@ jobs:
       - name: Build the development configuration
         run: dotnet build Toesig.Agent.slnx --no-restore --configuration Debug
 
+      # The two programs a person starts by hand, and Windows 11's own workflow (windows-11-sound.yml), in the configurations they are run in,
+      # so a change to the agent that breaks one is found here and not on the day it is needed. Built only: neither is run.
+      - name: Build the tools
+        run: |
+          dotnet build tools/aac-probe --configuration Release
+          dotnet build tools/listen-check --configuration Debug
+
       - name: Test the development configuration
         env:
           TOESIG_PACKAGES: ${{ runner.temp }}/package

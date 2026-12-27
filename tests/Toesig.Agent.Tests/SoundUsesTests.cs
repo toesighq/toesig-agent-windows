@@ -34,16 +34,18 @@ internal static class SoundUsesTests
         ]),
 
         // Windows' packet handed over as it is, or silence of the program's own where Windows marks it silent, and given back.
-        ("WasapiMicrophone.cs", "heard|data|_silence",
+        ("WasapiMicrophone.cs", "heard|data|_silence|silence",
         [
             "private short[] _silence = [];",
             "public int Read(SoundHeard heard)",
+            "return Drain(_capture, ref _silence, heard);",
+            "internal static int Drain(IntPtr capture, ref short[] silence, SoundHeard heard)",
             "ArgumentNullException.ThrowIfNull(heard);",
             "byte* data;",
-            "int taken = ((delegate* unmanaged[Stdcall]<IntPtr, byte**, uint*, uint*, ulong*, ulong*, int>)Com.Slot(_capture, 3))(_capture, &data, &frames, &flags, null, null);",
-            "if (_silence.Length < frames)",
-            "_silence = new short[frames];",
-            "heard(_silence.AsSpan(0, (int)frames));",
+            "int taken = ((delegate* unmanaged[Stdcall]<IntPtr, byte**, uint*, uint*, ulong*, ulong*, int>)Com.Slot(capture, 3))(capture, &data, &frames, &flags, null, null);",
+            "if (silence.Length < frames)",
+            "silence = new short[frames];",
+            "heard(silence.AsSpan(0, (int)frames));",
             "heard(new ReadOnlySpan<short>(data, (int)frames));",
         ]),
 
@@ -135,7 +137,7 @@ internal static class SoundUsesTests
         {
             ("ExamMicrophone.cs", "NoticeSight sight = microphone.Sight();", "microphone._log($\"{heard.Max()}\");"),
             ("ExamMicrophone.cs", "Send(identity, chunk);", "System.IO.File.AppendAllBytes(\"kept\", chunk);"),
-            ("WasapiMicrophone.cs", "packets++;", "short first = *(short*)data;"),
+            ("WasapiMicrophone.cs", "taking += frames;", "short first = *(short*)data;"),
             ("MediaFoundationAac.cs", "if (samples.IsEmpty)", "Loudest = Math.Max(Loudest, samples[0]);"),
             ("SoundFrames.cs", "int length = SoundFrames.First(made, out _);", "Kept.Add(made.ToArray());"),
         })

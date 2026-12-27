@@ -1001,7 +1001,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
             string? problem = !_connection.Connected ? "the connection the span was asked on has gone"
                 : !StillHeld(membership) ? "this computer holds no such membership"
                 : _effects.Admitted is { Scope: CaptureScope.StudyWindows } admitted && admitted.Membership == membership ? StudyRoomNotHeard
-                : _exam.Listen(session, span, asked);
+                : _exam.Listen(session, span, asked, membership);
             if (problem is not null)
             {
                 ListeningFailed(session, span, problem);

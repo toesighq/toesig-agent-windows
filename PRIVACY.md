@@ -110,8 +110,8 @@ All of it for the signed-in Windows user only, in that user's own folders and se
 - A small log, held to a few megabytes, which says what the program did, such as when it connected and the name of any
   application a block list closed, and why it stopped. It holds no pictures of the screen and no chat messages.
 - In an exam, the student's own answer about the camera and the microphone, with the exam's number and the time, so that a program
-  that starts again in the middle of that exam does not ask again and a no stays a no. It is deleted when the exam or the room ends,
-  or after a day.
+  that starts again in the middle of that exam does not ask again and a no stays a no. It is deleted when the exam or the room ends;
+  one left behind, by a computer switched off for example, counts for nothing after a day and is deleted when the program next starts.
 - Three small records of its own: an update that failed, so it is not tried again at once, and whether this computer's graphics
   hardware can make live video and Windows can make sound for a teacher. While an update is being checked, its download too, removed
   when the check ends; one a shutdown or a sign-out interrupts stays in the user's temporary folder (`%TEMP%\toesig-updates`), which

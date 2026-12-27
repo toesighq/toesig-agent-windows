@@ -32,6 +32,9 @@ public sealed class ExamAnswers(string folder, TimeProvider time, Action<string>
     private readonly Lock _gate = new();
     private readonly string _path = System.IO.Path.Combine(folder ?? throw new ArgumentNullException(nameof(folder)), FileName);
 
+    // Where a record is written before it takes its name; one the power left there is removed as the agent starts.
+    private string Unfinished => _path + ".new";
+
     /// <summary>What the child answered for <paramref name="exam"/> on this computer, or null when there is no record of it.</summary>
     public ExamAnswer? Read(Guid exam)
     {
@@ -61,18 +64,18 @@ public sealed class ExamAnswers(string folder, TimeProvider time, Action<string>
             try
             {
                 _ = Directory.CreateDirectory(folder);
-                string whole = _path + ".new";
-                using (var file = new FileStream(whole, FileMode.Create, FileAccess.Write, FileShare.None, 512, FileOptions.WriteThrough))
+                using (var file = new FileStream(Unfinished, FileMode.Create, FileAccess.Write, FileShare.None, 512, FileOptions.WriteThrough))
                 {
                     file.Write(body.GetBuffer(), 0, (int)body.Length);
                     file.Flush(flushToDisk: true);
                 }
 
-                File.Move(whole, _path, overwrite: true);
+                File.Move(Unfinished, _path, overwrite: true);
             }
             catch (Exception problem) when (problem is IOException or UnauthorizedAccessException)
             {
                 log?.Invoke($"the exam's answer could not be kept on this computer ({problem.GetType().Name}): if Toesig starts again in this exam, the student is asked again or nothing of the microphone is opened");
+                Delete(Unfinished);
             }
         }
     }
@@ -84,16 +87,17 @@ public sealed class ExamAnswers(string folder, TimeProvider time, Action<string>
         {
             if (exam is null || Current()?.Exam == exam)
             {
-                Delete();
+                Delete(_path);
             }
         }
     }
 
-    /// <summary>Deletes a record that no longer counts, as the agent starts, so none is kept because nobody asked for it.</summary>
+    /// <summary>Deletes a record that no longer counts or was never finished, as the agent starts, so none is kept because nobody asked for it.</summary>
     public void DropOld()
     {
         lock (_gate)
         {
+            Delete(Unfinished);
             _ = Current();
         }
     }
@@ -126,15 +130,15 @@ public sealed class ExamAnswers(string folder, TimeProvider time, Action<string>
             return null;
         }
 
-        Delete();
+        Delete(_path);
         return null;
     }
 
-    private void Delete()
+    private void Delete(string path)
     {
         try
         {
-            File.Delete(_path);
+            File.Delete(path);
         }
         catch (DirectoryNotFoundException)
         {

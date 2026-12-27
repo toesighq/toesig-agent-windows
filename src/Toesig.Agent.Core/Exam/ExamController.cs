@@ -281,7 +281,9 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
 
             _active = start;
             _examHeld = true;
-            grant = sameExam ? _grant : null;
+
+            // Never the last exam's under this one's name: a start that ends before its own grant would leave it to be found there.
+            _grant = grant = sameExam ? _grant : null;
 
             // A new exam says nothing of a camera or of listening until its own grant: what the last exam allowed is not this one's, so the
             // icon and both devices' gates read them as off, and a notice still drawn for the exam this one replaces is drawn again saying
@@ -355,7 +357,12 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
             {
                 // Ended, released, cancelled or overtaken by the next exam's start while the student was being asked: nothing is opened for it.
                 // The student's answer, if they gave one, is still reported, as the Mac reports it: the proctor needs it even when every
-                // effect failed.
+                // effect failed. It is not kept: whatever ended the exam may have forgotten the answer before the child's was written.
+                if (askNow)
+                {
+                    answers?.Forget(start.ExamSession);
+                }
+
                 if (_active?.ExamSession == start.ExamSession && !camera.IsOn && !microphone.IsOn)
                 {
                     _active = null;
@@ -456,9 +463,10 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
     /// <summary>
     /// A listening span starts: the microphone opened only if it may be, and never for a span already stopped. Null once it is open, else why
     /// not. Its opening is begun under this controller's locks and waited for outside them, five seconds at the most, so nothing that stops
-    /// it waits for a driver (W57-S3-AC2).
+    /// it waits for a driver (W57-S3-AC2). <paramref name="membership"/> is the one the span was asked under: an exam is listened in under its
+    /// own membership and no other.
     /// </summary>
-    public string? Listen(Guid examSession, string span, long? connection = null)
+    public string? Listen(Guid examSession, string span, long? connection = null, Guid? membership = null)
     {
         ArgumentNullException.ThrowIfNull(span);
 
@@ -473,9 +481,19 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                 return "no exam is running under that session";
             }
 
-            if (_asking is not null || _grant?.Mic != GrantState.Granted)
+            if (membership is { } named && named != _active.Membership)
             {
-                return _grant?.Mic == GrantState.Granted ? "the student is still being asked" : "the microphone was not granted for this exam";
+                return "the exam running is another membership's";
+            }
+
+            if (_asking is not null)
+            {
+                return "the student is still being asked";
+            }
+
+            if (_grant?.Mic != GrantState.Granted)
+            {
+                return "the microphone was not granted for this exam";
             }
 
             lock (_listeningGate)
