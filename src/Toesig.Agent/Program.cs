@@ -7,6 +7,7 @@ using Toesig.Agent.Core.Configuration;
 using Toesig.Agent.Core.Connection;
 using Toesig.Agent.Core.Diagnostics;
 using Toesig.Agent.Core.Enrolment;
+using Toesig.Agent.Core.Exam.Windows;
 using Toesig.Agent.Core.Extension;
 using Toesig.Agent.Core.Findings;
 using Toesig.Agent.Core.Inventory;
@@ -170,6 +171,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
     private WindowsChatPanel? _chatPanel;
     private WindowsExamNotice? _examNotice;
     private Toesig.Agent.Core.Exam.ExamCamera? _examCamera;
+    private Toesig.Agent.Core.Exam.ExamMicrophone? _examMicrophone;
     private WindowsExamQuestion? _examQuestion;
     private readonly CancellationTokenSource _themeStop = new();
     private HttpMessageInvoker? _themeHttp;
@@ -376,9 +378,9 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
 
     // Exam mode (W35-S11): Windows' own privacy settings read and the exam notice drawn as the Mac's (ADR-0091). The camera is the one this
     // computer lists first (ADR-0092), its frames sent through the session under the membership it holds; the question asks the student about
-    // it, and a computer with no camera is never asked (ADR-0094). The microphone is not built: it says so, and the grant reports it
-    // unavailable. No still is taken or sent while the screen's lock says locked (W50-S7, D168). Made where the tests make it, so they drive
-    // this wiring.
+    // it, and a computer with no camera is never asked (ADR-0094). The microphone is this computer's own, open only while a teacher listens
+    // (W57). No still is taken, and nothing of either is sent, while the screen's lock says locked (W50-S7, D168). Made where the tests make
+    // it, so they drive this wiring.
     private Toesig.Agent.Core.Exam.ExamController Exam(ThemeCache theme, RelayConnection connection, Action<string> log, IScreenLock screenLock)
     {
         Toesig.Agent.Core.Exam.PrivacySettings privacy = Toesig.Agent.Core.Exam.PrivacySettings.ForThisUser();
@@ -387,9 +389,10 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             _ui!,
             theme.Read,
             () => (privacy.Camera(), privacy.Microphone()),
-            WindowsExamMode.SessionCamera(Toesig.Agent.Core.Exam.Windows.MediaFoundationCamera.ForThisComputer(), () => _session, connection, TimeProvider.System, log, screenLock),
+            WindowsExamMode.SessionCamera(MediaFoundationCamera.ForThisComputer(), () => _session, connection, TimeProvider.System, log, screenLock),
             _examQuestion,
-            log);
+            log,
+            notice => _examMicrophone = WindowsExamMode.SessionMicrophone(ThisComputersMicrophone.Make, MediaFoundationAac.Open, privacy.Microphone, () => _session, connection, TimeProvider.System, log, screenLock)(notice));
         return controller;
     }
 
@@ -573,6 +576,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         _withdrawalNotice?.Dispose();
         _examQuestion?.Dispose();
         _examCamera?.Dispose();
+        _examMicrophone?.Dispose();
         _examNotice?.Dispose();
         _source?.Dispose();
         _indicator?.Dispose();

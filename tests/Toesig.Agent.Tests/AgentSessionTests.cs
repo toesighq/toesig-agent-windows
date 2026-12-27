@@ -440,7 +440,7 @@ internal static class AgentSessionTests
         {
             var connection = new RelayConnection(where, store, "0.1.0", null, relay.Connect, null) { ScreenPermission = () => "granted" };
             var indicator = new RecordingIndicator();
-            var exam = new Toesig.Agent.Core.Exam.ExamController(new QuietNotice(), new StalledDevice(), new StalledDevice(), new NoAsk(), () => (Toesig.Agent.Core.Exam.PrivacyState.Allowed, Toesig.Agent.Core.Exam.PrivacyState.Allowed), () => null);
+            var exam = new Toesig.Agent.Core.Exam.ExamController(new QuietNotice(), new StalledDevice(), new FakeMicrophone(), new NoAsk(), () => (Toesig.Agent.Core.Exam.PrivacyState.Allowed, Toesig.Agent.Core.Exam.PrivacyState.Allowed), () => null);
             using var session = new AgentSession(connection, where.Tenant, indicator, sink => new CaptureService(new QuietSource(), () => displays, sink, where.Tenant, () => connection.Device ?? Guid.Empty, TimeProvider.System, TimeSpan.FromHours(1)), _ => { }, exam: exam);
             using var stop = new CancellationTokenSource();
             Task<RelayResult> running = connection.RunAsync(stop.Token);

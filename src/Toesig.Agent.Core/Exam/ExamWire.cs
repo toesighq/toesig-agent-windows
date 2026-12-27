@@ -103,7 +103,7 @@ public static class ExamWire
 /// effect that needs one is reported failed with its reason, never acknowledged, and the grant is reported as the computer's: unavailable.
 /// Standing in as a notice or a camera too, as the tests use it, it shows and opens nothing and says so.
 /// </summary>
-public sealed class NotYetBuilt : IExamNotice, IExamDevice, IExamAsk
+public sealed class NotYetBuilt : IExamNotice, IExamDevice, IExamMicrophone, IMicrophoneOpening, IExamAsk
 {
     private const string Why = "exam mode's microphone and the question asking the student are not built into this Windows agent yet";
 
@@ -118,6 +118,22 @@ public sealed class NotYetBuilt : IExamNotice, IExamDevice, IExamAsk
     public string? Open() => Why;
 
     public void Close()
+    {
+    }
+
+    public event Action<IMicrophoneOpening, string>? StoppedOnItsOwn
+    {
+        add { }
+        remove { }
+    }
+
+    public string? Refuses() => Why;
+
+    public IMicrophoneOpening Begin() => this;
+
+    public string? Wait() => Why;
+
+    public void AskToStop()
     {
     }
 

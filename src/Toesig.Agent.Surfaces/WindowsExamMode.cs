@@ -9,8 +9,9 @@ namespace Toesig.Agent.Surfaces;
 /// Exam mode as the agent builds it (W35-S11): the controller with the exam notice drawn as the Mac's (ADR-0091). With it go the camera when
 /// one is given (ADR-0092), told when it stops itself so the notice is drawn again saying it is off and the relay is told why (ADR-0093,
 /// through the session that holds the controller), and the question asking the student what
-/// they allow when one is given (ADR-0094; the agent gives WindowsExamQuestion, a test may give its own). The microphone is not built, and
-/// says so. The agent and its tests both make it here, so the tests drive the wiring the agent runs (the senior review of W35-S11).
+/// they allow when one is given (ADR-0094; the agent gives WindowsExamQuestion, a test may give its own), and the microphone a teacher may
+/// listen through when one is given (W57), told when it stops itself. The agent and its tests both make it here, so the tests drive the
+/// wiring the agent runs (the senior review of W35-S11).
 /// </summary>
 public static class WindowsExamMode
 {
@@ -21,7 +22,9 @@ public static class WindowsExamMode
     /// <param name="camera">Makes the camera, given what the notice allows; none when there is no camera.</param>
     /// <param name="ask">The question asking the student what they allow; none, and the grant is the computer's, unavailable.</param>
     /// <param name="log">The agent's log, for a question that could not be taken down.</param>
-    public static (ExamController Controller, WindowsExamNotice Notice, ExamCamera? Camera) Make(InterfaceThread ui, Func<ThemeTokens?> theme, Func<(PrivacyState Camera, PrivacyState Microphone)> privacy, Func<Func<NoticeSight>, ExamCamera>? camera = null, IExamAsk? ask = null, Action<string>? log = null)
+    /// <param name="microphone">Makes the microphone, given what the notice allows; none when there is none to open. The one who gives it
+    /// disposes of it.</param>
+    public static (ExamController Controller, WindowsExamNotice Notice, ExamCamera? Camera) Make(InterfaceThread ui, Func<ThemeTokens?> theme, Func<(PrivacyState Camera, PrivacyState Microphone)> privacy, Func<Func<NoticeSight>, ExamCamera>? camera = null, IExamAsk? ask = null, Action<string>? log = null, Func<Func<NoticeSight>, ExamMicrophone>? microphone = null)
     {
         ArgumentNullException.ThrowIfNull(theme);
         var none = new NotYetBuilt();
@@ -31,10 +34,18 @@ public static class WindowsExamMode
         // is on; while it is drawn but not seen, nothing goes and the camera waits; taken away, or saying the camera is off, the camera stops.
         ExamController? controller = null;
         ExamCamera? made = camera?.Invoke(() => controller is { SaysCameraOn: true } ? notice.Sight() : NoticeSight.Gone);
-        controller = new ExamController(notice, (IExamDevice?)made ?? none, none, ask ?? none, privacy, () => theme()?.DisplayName, log);
+
+        // The microphone's gate likewise (W57-S3-AC1): the notice on the screen, seen and saying that a teacher can listen.
+        ExamMicrophone? hears = microphone?.Invoke(() => controller is { SaysMayListen: true } ? notice.Sight() : NoticeSight.Gone);
+        controller = new ExamController(notice, (IExamDevice?)made ?? none, (IExamMicrophone?)hears ?? none, ask ?? none, privacy, () => theme()?.DisplayName, log);
         if (made is not null)
         {
             made.StoppedOnItsOwn += controller.CameraStopped;
+        }
+
+        if (hears is not null)
+        {
+            hears.StoppedOnItsOwn += controller.MicrophoneStopped;
         }
 
         return (controller, notice, made);
@@ -50,6 +61,17 @@ public static class WindowsExamMode
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(connection);
         return notice => new ExamCamera(source, notice, () => session()?.Held, session, connection.Tenant, () => connection.Device, time, log, screenLock);
+    }
+
+    /// <summary>
+    /// The microphone of an agent's session (W57-S3): what it hears framed as sound under the membership the session holds and handed to the
+    /// session, as this computer's device. The agent and its tests make it here with their own source, so they share everything else.
+    /// </summary>
+    public static Func<Func<NoticeSight>, ExamMicrophone> SessionMicrophone(Func<IMicrophoneSource> source, SoundEncoderMaker encoder, Func<PrivacyState> privacy, Func<AgentSession?> session, RelayConnection connection, TimeProvider time, Action<string> log, Core.Capture.IScreenLock? screenLock = null)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(connection);
+        return notice => new ExamMicrophone(source, encoder, notice, () => session()?.Held, session, connection.Tenant, () => connection.Device, privacy, time, log, screenLock);
     }
 
     /// <summary>How many cameras this computer lists through Media Foundation, opening none, or why they cannot be listed: what the agent's

@@ -2,7 +2,7 @@ using Toesig.Agent.Core.Membership;
 
 namespace Toesig.Agent.Core.Exam;
 
-/// <summary>The exam notice on the student's screen, which is also the camera's indicator (W35-S11-AC2, as the Mac's).</summary>
+/// <summary>The exam notice on the student's screen, which is also the camera's and the microphone's indicator (W35-S11-AC2, as the Mac's).</summary>
 public interface IExamNotice
 {
     bool IsShowing { get; }
@@ -14,7 +14,7 @@ public interface IExamNotice
     string? Clear();
 }
 
-/// <summary>A device the exam may open, the camera or the microphone. Closing is safe from any thread and when it is already closed.</summary>
+/// <summary>The exam's camera, as its controller drives it. Closing is safe from any thread and when it is already closed.</summary>
 public interface IExamDevice
 {
     bool IsOn { get; }
@@ -53,9 +53,11 @@ public sealed record ExamStarted(ExamGrant Grant, bool ReportGrant, EffectOutcom
 /// the camera will not open. The microphone opens only for a listening span, never with the exam, and never for a span already stopped. An
 /// exam's end stops what it names before it is confirmed; a release stops everything at once, whatever else is happening; a lost connection
 /// stops the microphone. Nothing is recorded on the computer. Its state is guarded, so a release or a stop is never kept waiting by a
-/// question on the student's screen.
+/// question on the student's screen. What may stop a listening waits for nothing at all (W57-S3-AC2): the spans, the exams over and the
+/// connection are under a small lock of their own, held only for as long as it takes to write them down and to ask the microphone to stop,
+/// and an opening begins only under it, so whatever ends a listening either comes first and is seen, or finds the opening and stops it.
 /// </summary>
-public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExamDevice microphone, IExamAsk ask, Func<(PrivacyState Camera, PrivacyState Microphone)> privacy, Func<string?> school, Action<string>? log = null)
+public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExamMicrophone microphone, IExamAsk ask, Func<(PrivacyState Camera, PrivacyState Microphone)> privacy, Func<string?> school, Action<string>? log = null)
 {
     public const string CameraIndicatorShow = "CAMERA_INDICATOR_SHOW";
     public const string CameraStart = "CAMERA_START";
@@ -66,7 +68,16 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
     private static readonly string[] _known = [CameraIndicatorShow, CameraStart, CameraStop, MicStop, CameraIndicatorClear];
 
     private readonly Lock _gate = new();
+
+    // What ends a listening, under a lock of its own, taken alone or inside the gate and never the other way round, and never held while
+    // anything is waited for: the spans stopped, the exams whose end has arrived, the newest exam whose start has, which connection this is,
+    // and the listening under way.
+    private readonly Lock _listeningGate = new();
     private readonly HashSet<string> _stoppedSpans = new(StringComparer.Ordinal);
+    private readonly HashSet<Guid> _over = [];
+    private Guid? _newestToHear;
+    private long _connection;
+    private (Guid Exam, string Span, IMicrophoneOpening Opening)? _listening;
     private ExamStart? _active;
     private ExamGrant? _grant;
     // What the notice says the exam allows, read by the camera's own gate without the controller's lock (ADR-0092 decision 4).
@@ -150,6 +161,16 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
     /// </summary>
     public void NextExamArrived(Guid examSession)
     {
+        // First, and waiting for nothing: a teacher who listens in the last exam does not go on into the next one's question.
+        lock (_listeningGate)
+        {
+            _newestToHear = examSession;
+            if (_listening is { } listening && listening.Exam != examSession)
+            {
+                Silence();
+            }
+        }
+
         Guid? earlier;
         lock (_gate)
         {
@@ -161,6 +182,37 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
         {
             CancelAsk(over);
         }
+    }
+
+    /// <summary>
+    /// The end of <paramref name="examSession"/> has arrived (W57-S3-AC2): its microphone is asked to stop now, on the relay's receive path,
+    /// and never opened for it again, and its question is taken down; the end itself is applied in its turn, behind whatever the exam's work
+    /// is doing, an opening of that microphone included. Safe from any thread.
+    /// </summary>
+    public void EndArrived(Guid examSession)
+    {
+        lock (_listeningGate)
+        {
+            if (_over.Count >= 64)
+            {
+                _over.Clear();
+            }
+
+            _ = _over.Add(examSession);
+            if (_listening?.Exam == examSession)
+            {
+                Silence();
+            }
+        }
+
+        CancelAsk(examSession);
+    }
+
+    // The microphone asked to stop and its listening forgotten, waiting for nothing. Called holding the listening's gate.
+    private void Silence()
+    {
+        _listening = null;
+        microphone.AskToStop();
     }
 
     // Whether no other exam's start has arrived since this one's. Called holding the gate.
@@ -179,6 +231,15 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
     /// exam's lock for as long as its driver takes.
     /// </summary>
     public bool CameraMayBeOn => _examHeld && SaysCameraOn;
+
+    /// <summary>
+    /// Whether a teacher may listen: an exam is held and its notice says so. The microphone opens, and stays open, only while it does
+    /// (W57-S3-AC1), and the notification-area icon says no less (W57-S4-AC2). Read without a lock, as the camera's is.
+    /// </summary>
+    public bool SaysMayListen => _examHeld && StudentExamCopy.HasMicrophone(_allowance);
+
+    /// <summary>Whether the microphone is open now, or not yet let go: for the icon's menu alone, read without a lock.</summary>
+    public bool MicrophoneIsOpen => microphone.IsOn;
 
     /// <summary>
     /// Starts the exam the relay named: nothing unless <paramref name="stillHeld"/> says its membership is held, asked before the student is
@@ -210,7 +271,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
             {
                 // A new exam replaces the last, whose end never came: what the last opened is closed first, so nothing it opened goes on
                 // under the new exam's notice (the security review of the camera).
-                microphone.Close();
+                CloseMicrophone();
                 camera.Close();
             }
 
@@ -218,10 +279,10 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
             _examHeld = true;
             grant = sameExam ? _grant : null;
 
-            // A new exam says nothing of a camera until its own grant: what the last exam allowed is not this one's, so the icon and the
-            // camera's gate read the camera as off, and a notice still drawn for the exam this one replaces is drawn again saying so (both
-            // reviews of W44's own diff; R4-3).
-            if (!sameExam && StudentExamCopy.HasCamera(_allowance))
+            // A new exam says nothing of a camera or of listening until its own grant: what the last exam allowed is not this one's, so the
+            // icon and both devices' gates read them as off, and a notice still drawn for the exam this one replaces is drawn again saying
+            // so (both reviews of W44's own diff; R4-3; since W57 for an exam that allowed a microphone alone as well).
+            if (!sameExam && _allowance != ExamAllowance.Neither)
             {
                 _allowance = ExamAllowance.Neither;
                 if (notice.IsShowing)
@@ -306,7 +367,8 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
 
     /// <summary>
     /// The exam's end: what it names is stopped before it is confirmed. An end for another exam than the one running is acknowledged and
-    /// changes nothing. The exam is forgotten once its camera is off, and its microphone closed with it.
+    /// changes nothing. Its microphone is closed first, named or not, since nobody may listen in an exam that is over; the exam is forgotten
+    /// once Windows has let both devices go, so an end sent again finds what is still on (W57-S3-AC2).
     /// </summary>
     public EffectOutcome End(Guid examSession, IReadOnlyList<string> effects)
     {
@@ -318,10 +380,10 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                 return new EffectOutcome([.. effects.Where(_known.Contains)], [.. effects.Where(effect => !_known.Contains(effect)).Select(effect => new FailedEffect(effect, Unknown(effect)))]);
             }
 
+            CloseMicrophone();
             EffectOutcome outcome = Apply(effects, _grant ?? new ExamGrant(GrantState.NotRequested, GrantState.NotRequested), () => true, ending: true);
-            if (!camera.IsOn)
+            if (!camera.IsOn && !microphone.IsOn)
             {
-                microphone.Close();
                 _active = null;
                 _examHeld = false;
                 _allowance = ExamAllowance.Neither;
@@ -341,37 +403,124 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
         }
     }
 
-    /// <summary>A listening span starts: the microphone opened only if it may be, and never for a span already stopped. Null when it is on, else why not.</summary>
-    public string? Listen(Guid examSession, string span)
+    /// <summary>
+    /// The connection this computer is on, counted: read as a listening span arrives and given to <see cref="Listen"/> with it, so a span
+    /// asked on a connection that has gone since opens nothing, whatever connection there is by then.
+    /// </summary>
+    public long Connection
     {
-        lock (_gate)
+        get
         {
-            if (_stoppedSpans.Contains(span))
+            lock (_listeningGate)
             {
-                return "the listening span had already been stopped";
+                return _connection;
             }
-
-            if (!(_active?.ExamSession == examSession && _asking is null && _grant?.Mic == GrantState.Granted))
-            {
-                return _active?.ExamSession != examSession ? "no exam is running under that session"
-                    : _grant?.Mic == GrantState.Granted ? "the student is still being asked"
-                    : "the microphone was not granted for this exam";
-            }
-
-            // The microphone never opens without the notice on the screen saying a teacher can listen (the security review of W35-S11).
-            if (!microphone.IsOn && !notice.IsShowing)
-            {
-                return "the exam notice is not on the screen, so the microphone is not opened";
-            }
-
-            return microphone.IsOn ? null : microphone.Open();
         }
     }
 
-    /// <summary>A listening span stops, whatever its reason: the microphone closed at once, and the span never opened again. Safe from any thread.</summary>
+    /// <summary>
+    /// A listening span starts: the microphone opened only if it may be, and never for a span already stopped. Null once it is open, else why
+    /// not. Its opening is begun under this controller's locks and waited for outside them, five seconds at the most, so nothing that stops
+    /// it waits for a driver (W57-S3-AC2).
+    /// </summary>
+    public string? Listen(Guid examSession, string span, long? connection = null)
+    {
+        ArgumentNullException.ThrowIfNull(span);
+
+        // Asked before the lock is taken, since both may ask the interface: why the microphone itself would refuse, and whether the notice
+        // shows at all. The microphone's own door asks again, with nothing between its answer and the device.
+        string? refused = microphone.Refuses() ?? (notice.IsShowing ? null : MicrophoneCopy.NoticeUnseen);
+        IMicrophoneOpening opening;
+        lock (_gate)
+        {
+            if (_active?.ExamSession != examSession)
+            {
+                return "no exam is running under that session";
+            }
+
+            if (_asking is not null || _grant?.Mic != GrantState.Granted)
+            {
+                return _grant?.Mic == GrantState.Granted ? "the student is still being asked" : "the microphone was not granted for this exam";
+            }
+
+            lock (_listeningGate)
+            {
+                if (_stoppedSpans.Contains(span))
+                {
+                    return MicrophoneCopy.Stopped;
+                }
+
+                if (_over.Contains(examSession) || (_newestToHear is { } newest && newest != examSession))
+                {
+                    return "the exam is over";
+                }
+
+                if (connection is { } asked && asked != _connection)
+                {
+                    return "the connection the span was asked on has gone";
+                }
+
+                // The microphone never opens without the notice on the screen saying a teacher can listen (the security review of W35-S11).
+                if (refused is not null)
+                {
+                    return refused;
+                }
+
+                opening = microphone.Begin();
+                _listening = (examSession, span, opening);
+            }
+        }
+
+        string? why = opening.Wait();
+        if (why is not null)
+        {
+            lock (_listeningGate)
+            {
+                if (ReferenceEquals(_listening?.Opening, opening))
+                {
+                    _listening = null;
+                }
+            }
+        }
+
+        return why;
+    }
+
+    /// <summary>
+    /// Raised, holding nothing, when an open microphone stopped by itself while a teacher listened: the exam, the span and why, for the relay
+    /// to be told once (W57-S3-AC4). Nothing stands to be told again on the next connection: a span dies with its own.
+    /// </summary>
+    public event Action<Guid, string, string>? ListeningFailed;
+
+    /// <summary>
+    /// The microphone stopped by itself: the listening it was opened for is over, and said. Nothing if that listening was ended meanwhile. The
+    /// notice stays as it is, since the teacher may press Listen again and it may work.
+    /// </summary>
+    public void MicrophoneStopped(IMicrophoneOpening opening, string why)
+    {
+        Guid exam;
+        string span;
+        lock (_listeningGate)
+        {
+            if (_listening is not { } listening || !ReferenceEquals(listening.Opening, opening))
+            {
+                return;
+            }
+
+            (exam, span, _) = listening;
+            _listening = null;
+        }
+
+        ListeningFailed?.Invoke(exam, span, why);
+    }
+
+    /// <summary>
+    /// A listening span stops, whatever its reason: the microphone asked to stop at once, and the span never opened again. Waits for nothing,
+    /// so it is safe on the relay's receive path whatever a driver is doing.
+    /// </summary>
     public void StopListening(string? span)
     {
-        lock (_gate)
+        lock (_listeningGate)
         {
             if (span is not null)
             {
@@ -383,16 +532,33 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                 _ = _stoppedSpans.Add(span);
             }
 
-            microphone.Close();
+            Silence();
         }
     }
 
-    /// <summary>A lost connection: the microphone stops at once (a disconnected agent has no one listening); the camera and the exam carry on, as on the Mac.</summary>
-    public void ConnectionLost() => microphone.Close();
+    /// <summary>
+    /// A lost connection: the microphone stops at once (a disconnected agent has no one listening), also one still opening, and no span asked
+    /// on that connection opens it again; the camera and the exam carry on, as on the Mac.
+    /// </summary>
+    public void ConnectionLost()
+    {
+        lock (_listeningGate)
+        {
+            _connection++;
+            Silence();
+        }
+    }
 
     /// <summary>A release (CLAUDE.md section 8): the question taken down, the microphone and the camera stopped and the notice cleared, at once. True when all of it went.</summary>
     public bool StopForRelease()
     {
+        // The microphone first, asked before anything here waits for a lock, the interface or a driver; and once more inside the gate, since
+        // an opening may have begun in between.
+        lock (_listeningGate)
+        {
+            Silence();
+        }
+
         CancelAsk();
         lock (_gate)
         {
@@ -400,7 +566,12 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
             // Cleared whether or not the release then stops everything: a start already queued for the released membership is held off by
             // its own check that the membership is still held, and nothing is asked or opened for it.
             _newest = null;
-            microphone.Close();
+            lock (_listeningGate)
+            {
+                _newestToHear = null;
+            }
+
+            CloseMicrophone();
             camera.Close();
             string? notCleared = camera.IsOn || microphone.IsOn ? "a device is still on" : notice.Clear();
             bool stopped = !camera.IsOn && !microphone.IsOn && notCleared is null && !notice.IsShowing;
@@ -524,8 +695,8 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                     CameraIndicatorShow => notice.Show(StudentExamCopy.Notice(school(), _allowance)),
                     CameraStart => ending ? "an exam's end never opens the camera" : stillHeld() ? StartCamera(grant) : "the membership was released, so the camera was not opened",
                     CameraStop => Stopped(camera),
-                    MicStop => Stopped(microphone),
-                    CameraIndicatorClear => camera.IsOn ? "the camera is still on, so its notice stays" : Cleared(),
+                    MicStop => MicrophoneStopped(),
+                    CameraIndicatorClear => camera.IsOn ? "the camera is still on, so its notice stays" : microphone.IsOn ? "the microphone is still on, so its notice stays" : Cleared(),
                     _ => Unknown(effect),
                 };
             }
@@ -645,6 +816,23 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
     {
         device.Close();
         return device.IsOn ? "it did not stop" : null;
+    }
+
+    // The listening over, and Windows given a moment to let the microphone go. Called holding the gate, under which alone an opening begins.
+    private void CloseMicrophone()
+    {
+        lock (_listeningGate)
+        {
+            Silence();
+        }
+
+        microphone.Close();
+    }
+
+    private string? MicrophoneStopped()
+    {
+        CloseMicrophone();
+        return microphone.IsOn ? "it did not stop" : null;
     }
 
     // Cleared, or why not: a clear that could not say it worked is never taken as one that did.

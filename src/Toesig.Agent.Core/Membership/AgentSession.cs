@@ -154,6 +154,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
         if (exam is not null)
         {
             exam.CameraStoppedItself += CameraStoppedItself;
+            exam.ListeningFailed += ListeningFailed;
             connection.NewConnection += TellStandingStop;
         }
 
@@ -182,6 +183,12 @@ public sealed class AgentSession : IFrameSink, IDisposable
     /// <summary>Whether an exam's camera may be on (it is, or its notice says it is), for the notification-area icon (W35-S18-AC6's review, R7-1).</summary>
     public bool CameraMayBeOn => _exam?.CameraMayBeOn ?? false;
 
+    /// <summary>Whether a teacher may listen in the exam held, as its notice says, for the notification-area icon (W57-S4).</summary>
+    public bool MayListen => _exam?.SaysMayListen ?? false;
+
+    /// <summary>Whether the exam's microphone is open now, for the icon's menu (W57-S4).</summary>
+    public bool MicrophoneIsOpen => _exam?.MicrophoneIsOpen ?? false;
+
     /// <summary>The capture service, which the beat asks whether the screen is locked or capture is interrupted.</summary>
     public CaptureService Capture => _capture;
 
@@ -209,6 +216,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
         if (_exam is not null)
         {
             _exam.CameraStoppedItself -= CameraStoppedItself;
+            _exam.ListeningFailed -= ListeningFailed;
             _connection.NewConnection -= TellStandingStop;
         }
 
@@ -963,8 +971,9 @@ public sealed class AgentSession : IFrameSink, IDisposable
 
         string[] effects = Effects(body);
 
-        // That exam's question, if it is still on the screen, taken down at once; the end itself waits its turn behind the start.
-        _exam.CancelAsk(session);
+        // That exam's microphone asked to stop and its question, if it is still on the screen, taken down at once; the end itself waits its
+        // turn behind the start, or behind a microphone that is still opening (W57-S3-AC2).
+        _exam.EndArrived(session);
         Queue(() =>
         {
             SendExam(ExamWire.EndAck(_tenant, device, session, _exam.End(session, effects)), "ExamEndAck", "the exam's end acknowledgement");
@@ -980,18 +989,36 @@ public sealed class AgentSession : IFrameSink, IDisposable
             return;
         }
 
+        // Counted as it arrives: by its turn the connection it was asked on may have gone, and another come.
+        long asked = _exam.Connection;
         Queue(() =>
         {
-            // Never on a connection that has gone: a span from it is over, and nobody is listening.
+            // Never on a connection that has gone: a span from it is over, and nobody is there to hear. Nor in a study room, whatever a
+            // server asks, as live video is refused there: an exam, and so a listening, is an assessment room's alone.
             string? problem = !_connection.Connected ? "the connection the span was asked on has gone"
-                : StillHeld(membership) ? _exam.Listen(session, span) : "this computer holds no such membership";
+                : !StillHeld(membership) ? "this computer holds no such membership"
+                : _effects.Admitted is { Scope: CaptureScope.StudyWindows } admitted && admitted.Membership == membership ? StudyRoomNotHeard
+                : _exam.Listen(session, span, asked);
             if (problem is not null)
             {
-                SendExam(ExamWire.ListenFailed(_tenant, device, session, span, problem), "ListenFailed", "the listening span's failure");
+                ListeningFailed(session, span, problem);
             }
 
             return Task.CompletedTask;
         });
+    }
+
+    /// <summary>What the relay is told when a teacher asks to listen in a study room.</summary>
+    public const string StudyRoomNotHeard = "nobody listens in a study room, which captures its study windows only";
+
+    // A listening span the computer could not open, or whose microphone stopped by itself: told once, naming the span, so one that has
+    // ended meanwhile is never taken for the next (W57-S3-AC4).
+    private void ListeningFailed(Guid examSession, string span, string why)
+    {
+        if (_connection.Device is { } device && device != Guid.Empty)
+        {
+            SendExam(ExamWire.ListenFailed(_tenant, device, examSession, span, why), "ListenFailed", "the listening span's failure");
+        }
     }
 
     // The camera stopped itself under a notice that said it was on: told in its turn behind the exam work before it, and only if the

@@ -75,9 +75,16 @@ public static class MicrophoneCopy
     public const string Locked = "the screen is locked, so the microphone is not opened";
     public const string NoticeUnseen = "the exam notice cannot be seen, so the microphone is not opened";
     public const string NoticeGone = "the exam notice was taken off the screen, so the microphone was closed";
+    public const string NotHeld = "this computer holds no membership for it, so the microphone is not open";
+    public const string NotEnrolled = "this computer is not enrolled, so the microphone was not opened";
+    public const string Stopped = "the listening span had already been stopped";
+    public const string Unreadable = "this Windows made sound that cannot be read";
 
     /// <summary>The exam's grant: the list of microphones could not be read.</summary>
     public static string NotListed(string? why) => $"this computer's microphones could not be listed: {why ?? "no reason was given"}";
+
+    /// <summary>A failure nobody foresaw, by the kind of error it was.</summary>
+    public static string Failed(string kind) => $"the microphone failed ({kind})";
 
     /// <summary>What Windows' answer <paramref name="result"/> means, from the list, and the number alone when it is none of them.</summary>
     public static string For(int result) => unchecked((uint)result) switch

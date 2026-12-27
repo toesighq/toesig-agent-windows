@@ -46,6 +46,12 @@ public static class DevelopmentHooks
     /// <summary>The two browser hooks' names, for the log line that says no browser is connected: a development build's alone.</summary>
     public static string? BrowserHookNames => "TOESIG_TEST_BROWSER_REGISTRY and TOESIG_TEST_BROWSER_HOSTS";
 
+    /// <summary>
+    /// What exam mode takes for a microphone (W57, D298): "tone", the program's own, or "real", the computer's. Unset, it lists none and
+    /// opens none, whatever is plugged in.
+    /// </summary>
+    public static string? Microphone => Read("TOESIG_TEST_MICROPHONE");
+
     /// <summary>Whether the test planted a crash in this program ("agent" or "supervisor").</summary>
     public static bool CrashIn(string program) => Read("TOESIG_TEST_CRASH") == program;
 

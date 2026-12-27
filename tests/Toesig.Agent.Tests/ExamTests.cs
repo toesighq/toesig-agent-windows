@@ -169,7 +169,7 @@ internal static class ExamTests
         granted.ConnectionLost();
         h.Expect(!ears.Mic.IsOn && ears.Camera.IsOn, "a lost connection closes the microphone; the camera and the exam carry on");
         _ = ears.Notice.Clear();
-        h.Expect(granted.Listen(_session, "span-3") is { } unseen && unseen.Contains("notice is not on the screen", StringComparison.Ordinal) && !ears.Mic.IsOn, "with the exam notice off the screen, the microphone is not opened: a teacher never listens unannounced");
+        h.Expect(granted.Listen(_session, "span-3") is { } unseen && unseen == "the exam notice cannot be seen, so the microphone is not opened" && !ears.Mic.IsOn, "with the exam notice off the screen, the microphone is not opened: a teacher never listens unannounced");
     }
 
     private static void Ending(Harness h)
@@ -457,7 +457,7 @@ internal static class ExamTests
 
         public FakeDevice Camera { get; }
 
-        public FakeDevice Mic { get; }
+        public FakeMicrophone Mic { get; }
 
         public FakeAsk Ask { get; }
 
@@ -465,7 +465,7 @@ internal static class ExamTests
         {
             Notice = new FakeNotice(this);
             Camera = new FakeDevice(this, "camera");
-            Mic = new FakeDevice(this, "microphone");
+            Mic = new FakeMicrophone(Events);
             Ask = new FakeAsk(this);
         }
 
