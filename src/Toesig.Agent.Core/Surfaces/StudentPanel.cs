@@ -34,9 +34,13 @@ public enum PanelState
 /// The exam's camera is on, or the exam's notice says it is: the menu never says less than the notice does (the independent review before
 /// the first release to a family, W35-S18-AC6, R7-1).
 /// </param>
+/// <param name="MayListen">
+/// A teacher may listen: an exam is held and its notice says so, whether or not anybody is listening (W57-S4-AC2).
+/// </param>
+/// <param name="MicrophoneOn">The microphone is open now, or Windows has not let it go yet.</param>
 /// <param name="WithoutToesig">The supported browsers open for a minute with no Toesig extension in them, by the names a family knows.</param>
 /// <param name="PrivateWindowsOff">The browsers with Toesig whose private windows it may not run in, by the names a family knows.</param>
-public sealed record PanelSituation(bool Connected, Admission? Membership = null, string? CaptureGap = null, bool Capturing = false, string? Teacher = null, bool Away = false, bool CameraOn = false, IReadOnlyList<string>? WithoutToesig = null, IReadOnlyList<string>? PrivateWindowsOff = null);
+public sealed record PanelSituation(bool Connected, Admission? Membership = null, string? CaptureGap = null, bool Capturing = false, string? Teacher = null, bool Away = false, bool CameraOn = false, IReadOnlyList<string>? WithoutToesig = null, IReadOnlyList<string>? PrivateWindowsOff = null, bool MayListen = false, bool MicrophoneOn = false);
 
 /// <summary>The icon's menu as words, built from the situation: one layout, three states.</summary>
 public sealed record PanelContent(
@@ -77,7 +81,8 @@ public sealed record PanelContent(
 /// The student's notification-area icon and its menu, as words (W35-S6-AC4, as W15-S11 on macOS): the counterpart of the Mac's menu bar
 /// item, so that between events a student can always ask "am I being watched right now, and what can they see?" Every word is decided
 /// from the agent's real state, read when it is drawn. The heading always describes what may be captured and never less: a room never
-/// says nothing is watched, and an exam's camera on is said as the Mac says it, with the microphone off, since this agent has none.
+/// says nothing is watched, an exam's camera on is said as the Mac says it, a microphone that is open is said to be on, and one that a
+/// teacher may open is said to be, whether or not anybody is listening (W57-S4).
 /// _(Corrected 2026-12-15: this said the Windows agent had no exam, camera or teacher's name, which stopped being true when exam mode's
 /// camera was built, so a student whose camera was on read that it was off; the independent review, W35-S18-AC6, R7-1.)_
 /// </summary>
@@ -90,8 +95,9 @@ public static class StudentPanel
     public static PanelContent Build(ThemeTokens? theme, PanelSituation situation, int unreadMessages = 0)
     {
         ArgumentNullException.ThrowIfNull(situation);
-        // A camera on is a room too, whatever else is known: the menu never says everything is off while it is on.
-        PanelState state = situation.Membership is not null || situation.Capturing || situation.CameraOn ? PanelState.InRoom
+        // A camera on is a room too, whatever else is known, and so is a microphone a teacher may open: the menu never says everything is off
+        // while it is on, or could be at any moment.
+        PanelState state = situation.Membership is not null || situation.Capturing || situation.CameraOn || situation.MayListen || situation.MicrophoneOn ? PanelState.InRoom
             : !situation.Connected ? PanelState.NotConnected
             : PanelState.NotInRoom;
         Admission? membership = situation.Membership;
@@ -100,13 +106,17 @@ public static class StudentPanel
 
         string teacher = state == PanelState.InRoom ? IndicatorContent.Clean(situation.Teacher) ?? StudentPanelCopy.YourTeacher : StudentPanelCopy.YourTeacher;
         bool study = membership?.Scope == CaptureScope.StudyWindows;
-        bool camera = state == PanelState.InRoom && situation.CameraOn;
+        bool camera = situation.CameraOn;
+        bool mayListen = situation.MayListen || situation.MicrophoneOn;
         (string heading, string body) = state switch
         {
             PanelState.NotConnected => (StudentPanelCopy.NotConnectedHeading, StudentPanelCopy.NotConnectedBody),
             PanelState.NotInRoom => (StudentPanelCopy.NotInRoomHeading, StudentPanelCopy.NotInRoomBody),
-            _ when camera && study => (StudentPanelCopy.StudyExamHeading, StudentPanelCopy.StudyExamBody(teacher)),
-            _ when camera => (StudentPanelCopy.ExamHeading, StudentPanelCopy.ExamBody(teacher)),
+            _ when situation.MicrophoneOn => (camera ? StudentPanelCopy.ListeningHeading : StudentPanelCopy.ListeningNoCameraHeading, StudentPanelCopy.ListeningBody(teacher)),
+            _ when camera && study => (StudentPanelCopy.StudyExamHeading, StudentPanelCopy.StudyExamBody(teacher, mayListen)),
+            _ when camera => (StudentPanelCopy.ExamHeading, StudentPanelCopy.ExamBody(teacher, mayListen)),
+            _ when mayListen && study => (StudentPanelCopy.StudyHeading, StudentPanelCopy.StudyMicrophoneBody(teacher)),
+            _ when mayListen => (StudentPanelCopy.AssessmentHeading, StudentPanelCopy.MicrophoneBody(teacher)),
             _ when study => (StudentPanelCopy.StudyHeading, StudentPanelCopy.StudyBody(teacher)),
             _ => (StudentPanelCopy.AssessmentHeading, StudentPanelCopy.AssessmentBody(teacher)),
         };
@@ -123,7 +133,7 @@ public static class StudentPanel
         bool teacherSees = situation.Connected && membership is not null;
         string? browsers = situation.WithoutToesig is { Count: > 0 } missing ? StudentPanelCopy.BrowsersWithoutToesig(missing, teacherSees) : null;
         string? privately = situation.PrivateWindowsOff is { Count: > 0 } off ? StudentPanelCopy.PrivateWindowsNotAllowed(off, teacherSees) : null;
-        return new PanelContent(state, Capped(school), notice, Capped(roomLine), heading, body, gap, connection, away is null ? null : Capped(away), watching is null ? null : Capped(watching), chat, StudentPanelCopy.StatusLabel(state, study, situation.Connected, camera), Math.Max(0, unreadMessages))
+        return new PanelContent(state, Capped(school), notice, Capped(roomLine), heading, body, gap, connection, away is null ? null : Capped(away), watching is null ? null : Capped(watching), chat, StudentPanelCopy.StatusLabel(state, study, situation.Connected, camera, mayListen), Math.Max(0, unreadMessages))
         {
             BrowserLine = browsers,
             PrivateWindowsLine = privately,
@@ -177,27 +187,56 @@ public static class StudentPanelCopy
     public const string StudyExamHeading = "Your schoolwork and camera are being watched";
 
     /// <summary>
-    /// An exam's camera on: the Mac's words (examBody) with the microphone's second sentence taken out, since this agent has no microphone
-    /// and so never turns one on (ADR-0088), as the exam's question takes the microphone out of the Mac's words (ADR-0094).
+    /// An exam's camera on: the Mac's words (examBody) where a teacher may listen, and with the microphone's second sentence taken out
+    /// where they may not, since it then never turns on.
     /// </summary>
-    public static string ExamBody(string teacher) =>
-        $"{teacher} can see everything on this screen and the picture from your camera. Your microphone is off.";
+    public static string ExamBody(string teacher, bool mayListen = false) =>
+        $"{teacher} can see everything on this screen and the picture from your camera. {MicrophoneOff(mayListen)}";
 
     /// <summary>An exam's camera on in a study room: the schoolwork, the tabs and the camera, and what cannot be seen.</summary>
-    public static string StudyExamBody(string teacher) =>
-        $"{teacher} can see your schoolwork, the browser tabs you have open and the picture from your camera. They cannot see the rest of your screen. Your microphone is off.";
+    public static string StudyExamBody(string teacher, bool mayListen = false) =>
+        $"{teacher} can see your schoolwork, the browser tabs you have open and the picture from your camera. They cannot see the rest of your screen. {MicrophoneOff(mayListen)}";
 
-    /// <summary>What Narrator reads from the icon, and its tooltip, per state: in a study room, the schoolwork, as the menu says.</summary>
-    public static string StatusLabel(PanelState state, bool study = false, bool connected = true, bool camera = false) => state switch
+    /// <summary>An exam that allows a microphone and no camera, while nobody listens (W57-S4-AC2).</summary>
+    public static string MicrophoneBody(string teacher) =>
+        $"{teacher} can see everything on this screen, including other apps. Your camera is off. {MicrophoneOff(mayListen: true)}";
+
+    /// <summary>The same in a study room, which sees the schoolwork and not the whole desktop.</summary>
+    public static string StudyMicrophoneBody(string teacher) =>
+        $"{teacher} can see your schoolwork and the browser tabs you have open. They cannot see the rest of your screen. Your camera is off. {MicrophoneOff(mayListen: true)}";
+
+    /// <summary>
+    /// The microphone open, beside the camera: the Mac's words (listeningHeading). Said only while it is, from the device itself; the
+    /// notice and the icon's label never say it, since they would then tell a child when nobody is listening (ADR-0028).
+    /// </summary>
+    public const string ListeningHeading = "Your screen, camera and microphone are on";
+
+    /// <summary>The microphone open with no camera on.</summary>
+    public const string ListeningNoCameraHeading = "Your screen and microphone are on";
+
+    /// <summary>The Mac's words (listeningBody).</summary>
+    public static string ListeningBody(string teacher) => $"{teacher} can hear this room right now.";
+
+    private static string MicrophoneOff(bool mayListen) => mayListen ? "Your microphone is off. It turns on only while they are listening, and this will say so." : "Your microphone is off.";
+
+    /// <summary>
+    /// What Narrator reads from the icon, and its tooltip, per state: in a study room, the schoolwork, as the menu says; and for the whole
+    /// of an exam that allows it, that a teacher can listen, the same whether or not anybody is (W57-S4-AC1).
+    /// </summary>
+    public static string StatusLabel(PanelState state, bool study = false, bool connected = true, bool camera = false, bool mayListen = false) => state switch
     {
         PanelState.NotInRoom => "Toesig - connected, not in a room",
         PanelState.InRoom when !connected => "Toesig - in a room, reconnecting to your school",
-        PanelState.InRoom when camera && study => "Toesig - in an exam, your schoolwork and camera are being watched",
-        PanelState.InRoom when camera => "Toesig - in an exam, your screen and camera are being watched",
+        PanelState.InRoom when camera && study => $"Toesig - in an exam, your schoolwork and camera are being watched{CanListen(mayListen)}",
+        PanelState.InRoom when camera => $"Toesig - in an exam, your screen and camera are being watched{CanListen(mayListen)}",
+        PanelState.InRoom when mayListen && study => $"Toesig - in an exam, your schoolwork is being watched{CanListen(mayListen)}",
+        PanelState.InRoom when mayListen => $"Toesig - in an exam, your screen is being watched{CanListen(mayListen)}",
         PanelState.InRoom when study => "Toesig - in a room, your schoolwork is being watched",
         PanelState.InRoom => "Toesig - in a room, your screen is being watched",
         _ => "Toesig - not connected to your school",
     };
+
+    private static string CanListen(bool mayListen) => mayListen ? " and your teacher can listen" : "";
 
     /// <summary>In a room with the connection lost: capture goes on, nothing is sent, and sending resumes by itself when it reconnects.</summary>
     public const string Reconnecting =

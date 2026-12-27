@@ -1,6 +1,6 @@
 # Privacy policy: Toesig Agent for Windows
 
-Effective 9 December 2026. Published by Toesig (Pty) Ltd, a company registered in South Africa (2026/959034/07), Cape Town.
+Effective 27 December 2026. Published by Toesig (Pty) Ltd, a company registered in South Africa (2026/959034/07), Cape Town.
 
 This policy covers the program in this repository, the Toesig Agent for Windows: the small program a family installs on their
 child's Windows computer so that the child's school can supervise study at home. It is written from what the program's code
@@ -78,15 +78,25 @@ the notice they accepted.
   asked, such as a picture, enhanced screen view or the room's rules.
 
 **Only in an exam a teacher has started**, after the student has been asked (or, when the program starts again inside that exam, on
-the school's server's word that the student already allowed it): pictures from the camera, with a notice on the
-screen. This Windows version does not use the microphone.
+the school's server's word that the student already allowed the camera), and with a notice on the screen for the whole of the exam:
+
+- pictures from the camera, if the student allowed it;
+- sound from the microphone, if the student allowed it, and only while a teacher has pressed Listen for that student. It is what the
+  room sounds like: other people in it, and conversations elsewhere in the home, can be heard. The microphone is opened when the
+  teacher starts to listen and closed when they stop, when the connection is lost and when the exam or the room ends. Nothing is sent
+  while the screen is locked. Windows shows a microphone of its own beside the clock while it is open. A microphone is never opened
+  on the school's server's word alone: only on the student's own answer, given on this computer for that exam. The school's server
+  holds the last five minutes of an exam in its memory, sound included, and keeps them as a recording only if the teacher flags a
+  moment.
 
 ## What it never does
 
 - It never captures anything outside a room a teacher admitted the student to, and it never watches another Windows user's
   account on the same computer.
 - It never records the screen or the camera on the computer: pictures go to the school's server and are not written to disk.
-- It never records keystrokes, opens the student's files or uses the microphone.
+- It never records sound on the computer, never works out what was said and never opens the microphone outside an exam, or in one
+  while nobody listens.
+- It never records keystrokes or opens the student's files.
 - It never locks the computer or takes it away from the child. The only thing it closes is an application the school's block
   list names, during a room, and it asks that application to close as its own close button would.
 
@@ -99,9 +109,13 @@ All of it for the signed-in Windows user only, in that user's own folders and se
 - The school's name, colours and logo, so that the bar on the screen can show them offline.
 - A small log, held to a few megabytes, which says what the program did, such as when it connected and the name of any
   application a block list closed, and why it stopped. It holds no pictures of the screen and no chat messages.
-- Two small records of its own: an update that failed, so it is not tried again at once, and whether this computer's graphics
-  hardware can make live video. While an update is being checked, its download too, removed when the check ends; one a shutdown or a
-  sign-out interrupts stays in the user's temporary folder (`%TEMP%\toesig-updates`), which nothing removes yet.
+- In an exam, the student's own answer about the camera and the microphone, with the exam's number and the time, so that a program
+  that starts again in the middle of that exam does not ask again and a no stays a no. It is deleted when the exam or the room ends,
+  or after a day.
+- Three small records of its own: an update that failed, so it is not tried again at once, and whether this computer's graphics
+  hardware can make live video and Windows can make sound for a teacher. While an update is being checked, its download too, removed
+  when the check ends; one a shutdown or a sign-out interrupts stays in the user's temporary folder (`%TEMP%\toesig-updates`), which
+  nothing removes yet.
 - In Windows' settings for that user: the entry that starts it at sign-in, its entry in Settings > Apps and its registration with
   the browsers Toesig supports, so that Toesig's browser extension can reach it: one entry under each of Chrome's, Chromium's, Edge's
   and Mozilla's settings, each naming a small file in Toesig's own folder. These are written whether or not those browsers are
@@ -113,7 +127,7 @@ Uninstalling removes all of it with the program, but for such a download, and sa
 
 What the school's Toesig server keeps, such as footage a teacher has chosen to preserve and the record of what happened in a
 room, it keeps for the periods the school sets, and then deletes automatically. Every time someone opens a student's screen or
-camera, that is recorded for the school's administrators to see.
+camera, or listens, that is recorded for the school's administrators to see.
 
 ## The choices a family has
 
@@ -121,9 +135,8 @@ camera, that is recorded for the school's administrators to see.
   starts and put back within a second when another program closes, hides or moves it, though a full-screen program or a window kept
   above it can cover it. An icon in the notification
   area says at any time whether the computer is supervised.
-- **The camera.** It is used only in an exam, after the student has been asked (and again without asking if the program starts
-  again during that exam), and only if Windows' own privacy settings allow
-  it. The program never changes those settings.
+- **The camera and the microphone.** Each is used only in an exam, after the student has been asked (and again without asking if the
+  program starts again during that exam), and only if Windows' own privacy settings allow it. The student can say no, and turning either off in Windows' settings refuses it too. The program never changes those settings.
 - **Withdrawing consent.** A parent can withdraw consent through the school. The program then stops, says so on the screen and
   no longer starts when the student signs in. If Windows will not let it remove its own startup entry, it may start again but
   watches nothing, and the notice on the screen says how to remove it.

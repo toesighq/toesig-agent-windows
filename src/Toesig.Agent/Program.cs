@@ -368,8 +368,8 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         _status = new WindowsStatusIcon(
             _ui,
             () => session.Admitted is var admitted && admitted is not null
-                ? new PanelSituation(connection.Connected, admitted, session.Capture.Gap, session.Capture.IsRunning, chat.Teacher, chat.Away, session.CameraMayBeOn, gaps.Missing, gaps.PrivateWindowsOff)
-                : new PanelSituation(connection.Connected, null, null, session.Capture.IsRunning, CameraOn: session.CameraMayBeOn, WithoutToesig: gaps.Missing, PrivateWindowsOff: gaps.PrivateWindowsOff),
+                ? new PanelSituation(connection.Connected, admitted, session.Capture.Gap, session.Capture.IsRunning, chat.Teacher, chat.Away, session.CameraMayBeOn, gaps.Missing, gaps.PrivateWindowsOff, session.MayListen, session.MicrophoneIsOpen)
+                : new PanelSituation(connection.Connected, null, null, session.Capture.IsRunning, CameraOn: session.CameraMayBeOn, WithoutToesig: gaps.Missing, PrivateWindowsOff: gaps.PrivateWindowsOff, MayListen: session.MayListen, MicrophoneOn: session.MicrophoneIsOpen),
             theme.Read,
             () => chat.UnreadCount,
             () =>

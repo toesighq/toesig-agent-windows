@@ -32,6 +32,7 @@ internal static class StudentPanelTests
         BrowserLines(h);
         Admitted(h);
         Honesty(h);
+        Listening(h);
         Icon(h);
     }
 
@@ -87,8 +88,8 @@ internal static class StudentPanelTests
 
         // @ac(W44-S2-AC1) The exam's camera (the independent review before the first release to a family, W35-S18-AC6, R7-1): every room's words ended "Your
         // camera and microphone are off", so a student whose camera was on for an exam was told it was off. While the camera is on, or the
-        // exam's notice says it is, the menu says the camera is watched, in the Mac's words with the microphone's second sentence taken out,
-        // since this agent has no microphone (ADR-0088).
+        // exam's notice says it is, the menu says the camera is watched, in the Mac's words with the microphone's second sentence taken out
+        // where a teacher may not listen.
         PanelContent exam = StudentPanel.Build(_school, new PanelSituation(true, assessment, CameraOn: true));
         h.Expect(exam is { State: PanelState.InRoom, Heading: "Your screen and camera are being watched" } && exam.Body == "Your teacher can see everything on this screen and the picture from your camera. Your microphone is off.", "an exam's camera on: the screen and the camera are said to be watched, and the microphone off");
         h.Expect(!exam.Lines.Any(l => l.Contains("camera and microphone are off", StringComparison.Ordinal) || l.Contains("camera are off", StringComparison.Ordinal)), "and nothing in the menu says the camera is off while it is on");
@@ -100,6 +101,7 @@ internal static class StudentPanelTests
         h.Expect(watched.Heading == "Your screen is being watched" && watched.Body.Contains("camera and microphone are off", StringComparison.Ordinal), "and with the camera off the room says so, as before");
         string program = File.ReadAllText(Path.Combine(Repository.Root(), "src", "Toesig.Agent", "Program.cs"));
         h.Expect(System.Text.RegularExpressions.Regex.Count(program, @"session\.CameraMayBeOn") == 2, "and the agent gives the icon the exam's camera in a room and out of one (its wiring, checked as text; the camera test over the wire shows the session's answer)");
+        h.Expect(System.Text.RegularExpressions.Regex.Count(program, @"session\.MayListen") == 2 && System.Text.RegularExpressions.Regex.Count(program, @"session\.MicrophoneIsOpen") == 2, "and whether a teacher may listen and whether the microphone is open, in a room and out of one, the same way");
     }
 
     // @ac(W50-S4-AC1) @ac(W50-S3-AC3) The family's two lines about browsers, the Mac's own (StudentPanelCopy.browsersWithoutToesig and
@@ -206,7 +208,7 @@ internal static class StudentPanelTests
             words.AddRange([StudentPanelCopy.BrowsersWithoutToesig(["Firefox", "Opera"], inRoom), StudentPanelCopy.PrivateWindowsNotAllowed(["Chrome", "Firefox"], inRoom)]);
         }
         var room = new Admission(Guid.NewGuid(), CaptureScope.StudyWindows, "Grade 9", "Ms Dube");
-        foreach (PanelSituation situation in new[] { new PanelSituation(false), new PanelSituation(true), new PanelSituation(true, room, "no_study_window"), new PanelSituation(false, room), new PanelSituation(true, room, Teacher: "Ms Dube", Away: true), new PanelSituation(true, room, CameraOn: true), new PanelSituation(true, room with { Scope = CaptureScope.FullDesktop }, CameraOn: true) })
+        foreach (PanelSituation situation in (PanelSituation[])[new PanelSituation(false), new PanelSituation(true), new PanelSituation(true, room, "no_study_window"), new PanelSituation(false, room), new PanelSituation(true, room, Teacher: "Ms Dube", Away: true), new PanelSituation(true, room, CameraOn: true), new PanelSituation(true, room with { Scope = CaptureScope.FullDesktop }, CameraOn: true), .. EveryExam().Select(row => row.Situation)])
         {
             words.AddRange(StudentPanel.Build(_school, situation, 2).Lines);
             words.AddRange(StudentPanel.Build(null, situation).Lines);
@@ -235,6 +237,68 @@ internal static class StudentPanelTests
         // has sent its list of applications in every room since W35-S13, and the gap lines now say it, as the Mac's do.
         string[] gapLines = [.. _gaps.Select(StudentPanelCopy.CaptureGapLine)];
         h.Expect(words.Where(w => w.Contains("applications", StringComparison.Ordinal)).All(gapLines.Contains), "and only the lines said in a room with no picture say that applications are seen, which in a room the agent sends");
+    }
+
+    private static readonly CaptureScope?[] _scopes = [CaptureScope.FullDesktop, CaptureScope.StudyWindows, null];
+    private static readonly bool[] _either = [true, false];
+    private static readonly (bool May, bool On)[] _microphones = [(false, false), (true, false), (true, true), (false, true)];
+
+    // Every combination of a camera, a microphone a teacher may open and one that is open, in each kind of room, connected and not, and with
+    // no room named, as while a release is still letting go.
+    private static IEnumerable<(PanelSituation Situation, string What)> EveryExam() =>
+        from scope in _scopes
+        from connected in _either
+        from camera in _either
+        from microphone in _microphones
+        select (
+            new PanelSituation(connected, scope is { } seen ? new Admission(Guid.NewGuid(), seen, "Grade 9", null) : null, CameraOn: camera, MayListen: microphone.May, MicrophoneOn: microphone.On),
+            $"{scope?.ToString() ?? "no room"}, {(connected ? "connected" : "reconnecting")}, camera {(camera ? "on" : "off")}, a teacher {(microphone.May ? "may" : "may not")} listen, microphone {(microphone.On ? "open" : "shut")}");
+
+    /// <summary>@ac(W57-S4-AC1) @ac(W57-S4-AC2) What the menu and the label say of the microphone.</summary>
+    private static void Listening(Harness h)
+    {
+        h.Section("the microphone in the icon's menu: said to be on while it is open, and that a teacher may listen for the whole of an exam that allows it; the label the same whether or not anybody listens (W57-S4-AC1, AC2)");
+
+        var assessment = new Admission(Guid.NewGuid(), CaptureScope.FullDesktop, "Grade 9 Mathematics", null);
+        PanelContent Said(bool camera, bool may, bool on, string? teacher = null) => StudentPanel.Build(_school, new PanelSituation(true, assessment, Teacher: teacher, CameraOn: camera, MayListen: may, MicrophoneOn: on));
+
+        PanelContent both = Said(camera: true, may: true, on: false, "Ms Dube");
+        h.Expect(both.Heading == "Your screen and camera are being watched" && both.Body == "Ms Dube can see everything on this screen and the picture from your camera. Your microphone is off. It turns on only while they are listening, and this will say so.", "both allowed and nobody listening: the Mac's words");
+        PanelContent bothOn = Said(camera: true, may: true, on: true, "Ms Dube");
+        h.Expect(bothOn.Heading == "Your screen, camera and microphone are on" && bothOn.Body == "Ms Dube can hear this room right now.", "and while a teacher listens, the Mac's words for that");
+        PanelContent alone = Said(camera: false, may: true, on: false);
+        h.Expect(alone.Heading == "Your screen is being watched" && alone.Body == "Your teacher can see everything on this screen, including other apps. Your camera is off. Your microphone is off. It turns on only while they are listening, and this will say so.", "the microphone alone, nobody listening: that it can turn on is said, and the camera is off");
+        PanelContent aloneOn = Said(camera: false, may: true, on: true);
+        h.Expect(aloneOn.Heading == "Your screen and microphone are on" && aloneOn.Body == "Your teacher can hear this room right now.", "and while a teacher listens");
+        h.Expect(alone.StatusLabel == "Toesig - in an exam, your screen is being watched and your teacher can listen" && both.StatusLabel == "Toesig - in an exam, your screen and camera are being watched and your teacher can listen", "the label says for the whole of the exam that the teacher can listen");
+        h.Expect(aloneOn.StatusLabel == alone.StatusLabel && bothOn.StatusLabel == both.StatusLabel, "and does not change when somebody starts or stops: a light that goes out would say when nobody is listening (ADR-0028)");
+        h.Expect(Said(camera: true, may: false, on: false).Body.EndsWith("Your microphone is off.", StringComparison.Ordinal), "where a teacher may not listen, the microphone is off and nothing says it could turn on");
+
+        List<string> wrong = [];
+        foreach ((PanelSituation situation, string what) in EveryExam())
+        {
+            PanelContent content = StudentPanel.Build(_school, situation);
+            string all = string.Join(" | ", content.Lines);
+            bool saysOff = Regex.IsMatch(all, "microphone (is|are)( all)? off", RegexOptions.IgnoreCase);
+            bool saysOn = Regex.IsMatch(all, "microphone (is|are) on", RegexOptions.IgnoreCase);
+            bool saysMay = all.Contains("It turns on only while they are listening", StringComparison.Ordinal) || saysOn;
+            bool nothing = all.Contains("Nothing is being watched", StringComparison.Ordinal);
+            bool cameraOff = Regex.IsMatch(all, "camera (and microphone are|is) off|camera and microphone are all off", RegexOptions.IgnoreCase);
+            if ((situation.MicrophoneOn && (saysOff || !saysOn)) || (!situation.MicrophoneOn && saysOn)
+                || (situation.MayListen && !saysMay) || (!situation.MayListen && !situation.MicrophoneOn && saysMay)
+                || ((situation.MayListen || situation.MicrophoneOn || situation.CameraOn) && nothing)
+                || (situation.CameraOn && cameraOff)
+                || (content.State == PanelState.InRoom && situation.Connected && (situation.MayListen || situation.MicrophoneOn) != content.StatusLabel.EndsWith("and your teacher can listen", StringComparison.Ordinal)))
+            {
+                wrong.Add($"{what}: {all}");
+            }
+        }
+
+        h.Expect(wrong.Count == 0, $"of every combination of a camera, a microphone and somebody listening, in each kind of room ({EveryExam().Count()}), none says the microphone is off while it is open, that only the screen is watched while a teacher may listen, or that nothing is" + (wrong.Count > 0 ? ": " + string.Join(" || ", wrong) : ""));
+        string[] labels = [.. EveryExam().Select(row => StudentPanel.Build(null, row.Situation).StatusLabel).Distinct()];
+        h.Expect(labels.All(label => label.Length <= 127), $"every label fits a tooltip of Windows', which holds 127 characters ({labels.Max(label => label.Length)} at the most)");
+        string busiest = StudentPanelCopy.Tooltip(both.StatusLabel, 9);
+        h.Expect(busiest.Length <= 127, $"and an exam room's still does with nine messages waiting beside it ({busiest.Length})");
     }
 
     private static void Icon(Harness h)

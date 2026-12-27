@@ -17,8 +17,13 @@ The rules the agent is built to keep:
   after release, not on a schedule and not because the computer happens to be connected.
 - **It shows a persistent indicator on the screen whenever it is capturing**, so the student always knows.
 - **It uses the camera only in an exam a teacher has started**, after the student has been told and has allowed it, and never otherwise
-  (an agent started again inside that exam opens it again on the school's server's word that the student allowed it). This
-  version does not use the microphone at all.
+  (an agent started again inside that exam opens it again on the student's own answer, kept for that exam, or, without one, on the
+  school's server's word that the student allowed it).
+- **It opens the microphone only while a teacher listens**, in an exam a teacher has started, after the student has been told that the
+  teacher can hear the room and has allowed it. A notice says for the whole of that exam that the teacher can listen. What is heard is
+  sent to the school's server for the teacher: nothing on the computer keeps it, writes it down or works out what was said, and
+  nothing is sent while the screen is locked. The server holds an exam's last five minutes in memory and keeps them only if the teacher
+  flags a moment. A student who says no is never listened to.
 - **It is installed by a parent**, who reads a plain-language disclosure and consents before anything is captured. It
   installs for one Windows user, needs no administrator rights and can be removed from Settings > Apps at any time.
 - **It never locks the computer or takes it away from the child**, and it does not act on the computer uninvited. The only
@@ -175,7 +180,8 @@ From the moment the agent starts, an icon in the notification area says whether 
 between lessons rather than only when something appears. Each state has its own shape: a ring struck through when Toesig cannot
 reach the school, an empty ring when it is connected and not in a room, a filled disc in a room. Opening it says, in plain words,
 which room, what the teacher can see and what they cannot (the camera and microphone are off, or, while an exam's camera is on, that
-the camera is watched too; a study room sees the schoolwork, not the rest of the screen), and who else is watching when the school names them. It is read from the agent each time, never kept: in a
+the camera is watched too; in an exam that allows the microphone, that it turns on only while the teacher listens, and while it is on,
+that the teacher can hear the room; a study room sees the schoolwork, not the rest of the screen), and who else is watching when the school names them. It is read from the agent each time, never kept: in a
 room it never says nothing is watched, even while the connection is lost, since capture resumes the moment it reconnects. It does not
 replace the bar.
 
