@@ -139,6 +139,15 @@ internal static class MicrophoneTests
         int sent = situation.Sink.Count;
         Thread.Sleep(50);
         h.Expect(situation.Sink.Count == sent && situation.Source.Misuse.Count == 0, "closed, nothing more goes");
+
+        // The teacher's stop arriving while a quarter of a second is being read: that sound is in hand, and is still not sent.
+        var between = new Situation();
+        using ExamMicrophone stopping = between.Make();
+        _ = stopping.Begin().Wait();
+        between.Next(stopping);
+        between.Source.WhileRead = stopping.AskToStop;
+        between.Next(stopping);
+        h.Expect(Off(stopping) && between.Sink.Count == 1 && between.Source.Misuse.Count == 0, "asked to stop while the sound is being read: what was read is not sent");
         h.Expect(situation.Said.SequenceEqual(["the exam microphone opened", "the exam microphone closed"]), "and the log says that it opened and that it closed, and names no device");
     }
 
@@ -471,6 +480,15 @@ internal static class MicrophoneTests
             h.Expect(Eventually.Reaches(() => exam.Failures.Count, 1) && exam.Failures.SequenceEqual([(exam.Session, "span-1", "the microphone was unplugged or switched off in Windows")]) && exam.Notice.Text == before, "unplugged: said once, naming the exam and its span, and the notice stays, since the teacher may press Listen again");
             exam.Situation.Source.ReadFails = null;
             h.Expect(exam.Controller.Listen(exam.Session, "span-2") is null && exam.Microphone.IsOn, "and once it is back the next span opens it");
+
+            // An opening that stopped by itself, its word arriving only after the teacher pressed Listen again.
+            exam.Controller.MicrophoneStopped(new Earlier(), "the microphone stopped giving sound");
+            h.Expect(exam.Failures.Count == 1 && exam.Microphone.IsOn, "an earlier opening's late word that it stopped is not taken for the listening that is open now");
+            exam.Situation.Source.ReadFails = unchecked((int)0x88890004);
+            exam.Situation.Next(exam.Microphone);
+            h.Expect(Eventually.Reaches(() => exam.Failures.Count, 2) && exam.Failures[1].Span == "span-2", "and that listening's own stop is still told, naming its own span");
+            exam.Situation.Source.ReadFails = null;
+            h.Expect(exam.Controller.Listen(exam.Session, "span-2b") is null, "heard again");
             exam.Controller.ConnectionLost();
             h.Expect(exam.Controller.Listen(exam.Session, "span-3", exam.Controller.Connection - 1) == "the connection the span was asked on has gone" && Off(exam.Microphone), "a span asked on a connection that has gone since opens nothing, though another is there by its turn");
             h.Expect(exam.Controller.Listen(exam.Session, "span-4", exam.Controller.Connection) is null, "and one asked on this connection does");
@@ -485,9 +503,15 @@ internal static class MicrophoneTests
             exam.Controller.NextExamArrived(next);
             h.Expect(exam.Controller.Listen(exam.Session, "span-2") == "the exam is over" && Off(exam.Microphone), "once another exam's start has arrived, a span of the last one opens nothing");
             exam.Answer = new ExamGrant(GrantState.Unavailable, GrantState.Refused);
-            exam.WhileAsked = () => exam.SaidWhileAsked = (exam.Controller.SaysMayListen, exam.Notice.Text!);
+            string? whileAsked = null;
+            exam.WhileAsked = () =>
+            {
+                exam.SaidWhileAsked = (exam.Controller.SaysMayListen, exam.Notice.Text!);
+                whileAsked = exam.Controller.Listen(next, "span-early") ?? "opened";
+            };
             _ = exam.Controller.StartAsync(new ExamStart(next, exam.Situation.Membership!.Id, [ExamController.CameraIndicatorShow], false), _ => true).GetAwaiter().GetResult();
             h.Expect(exam.SaidWhileAsked is (false, "Greenside High: this exam is running, and your camera and microphone are off"), "and while the child is asked about the next, nothing says that a teacher can listen: what the last exam allowed is not this one's (trap 4)");
+            h.Expect(whileAsked == "the student is still being asked" && exam.Situation.Source.Opens == 1, $"a teacher's Listen while the child is still being asked opens nothing, on the last exam's yes or any other ({whileAsked})");
             h.Expect(exam.Controller.Listen(next, "span-3") == "the microphone was not granted for this exam" && !exam.Controller.SaysMayListen, "refused there, it stays shut");
         }
     }
@@ -528,18 +552,20 @@ internal static class MicrophoneTests
 
         AgentSession? session = null;
         ExamMicrophone? hears = null;
+        Func<NoticeSight>? gate = null;
+        var answer = new ExamGrant(GrantState.Unavailable, GrantState.Granted, "this computer has no camera");
         var ridge = new ThemeTokens("Ridge High", "#1a4d8f", "#ffffff", false, 1, null, null);
         (ExamController exam, WindowsExamNotice made, _) = WindowsExamMode.Make(
             ui,
             () => ridge,
             () => (PrivacyState.Allowed, PrivacyState.Allowed),
-            ask: new Answering(() => new ExamGrant(GrantState.Unavailable, GrantState.Granted, "this computer has no camera"), null),
+            ask: new Answering(() => answer, null),
             log: Say,
             microphone: notice => hears = WindowsExamMode.SessionMicrophone(source.Make, (out string? why) =>
             {
                 why = null;
                 return new StandInEncoder();
-            }, () => PrivacyState.Allowed, () => session, connection, TimeProvider.System, Say, screen)(notice));
+            }, () => PrivacyState.Allowed, () => session, connection, TimeProvider.System, Say, screen)(gate = notice));
         using WindowsExamNotice notice = made;
         using ExamMicrophone microphone = hears ?? throw new InvalidOperationException("no microphone was made");
         DisplayInfo[] displays = [new(0, "display", 1920, 1080, true)];
@@ -604,7 +630,7 @@ internal static class MicrophoneTests
         relay.Send(Begin(second));
         h.Expect(Eventually.Reaches(() => relay.Connections, connections + 1) && Off(microphone) && notice.IsShowing, "the connection lost: the microphone closes, and the exam and its notice carry on");
         Volatile.Write(ref drop, false);
-        h.Expect(LiveVideoTests.Until(relay, "hello") is not null, "the agent connects again");
+        h.Expect(LiveVideoTests.Until(relay, "admitAck") is not null, "the agent connects again, and is in its room");
         h.Expect(Quiet(relay, null) && !microphone.IsOn, "and does not listen again by itself");
 
         relay.Send(Listen(second, "span-6"));
@@ -612,6 +638,26 @@ internal static class MicrophoneTests
         relay.Send($$"""{"type":"release","membershipId":"{{_member:D}}","releasedAt":"2026-12-04T05:40:00.000Z","reason":"proctor","effects":["CAPTURE_STOP","INDICATOR_CLEAR"]}""");
         string? released = LiveVideoTests.Until(relay, "releaseAck");
         h.Expect(released is not null && !released.Contains("\"failed\":[{", StringComparison.Ordinal) && !microphone.IsOn && source.Open == 0 && !built.MayListen, "a release while a teacher listens closes the microphone before it is acknowledged, with nothing failed");
+
+        // A study room, whatever a server asks there (an exam, and so a listening, is an assessment room's alone).
+        Guid studying = Guid.NewGuid(), third = Guid.NewGuid();
+        string Studying(string message) => message.Replace(_member.ToString("D"), studying.ToString("D"), StringComparison.Ordinal);
+        relay.Send(LiveVideoTests.Admit(studying).Replace("FULL_DESKTOP", "STUDY_WINDOWS", StringComparison.Ordinal));
+        h.Expect(LiveVideoTests.Until(relay, "admitAck") is not null, "admitted to a study room");
+        relay.Send(Studying(Begin(third)));
+        _ = LiveVideoTests.Until(relay, "examStartAck");
+        int opens = source.Opens;
+        relay.Send(Studying(Listen(third, "span-7")));
+        string? study = LiveVideoTests.Until(relay, "listenFailed");
+        h.Expect(study is not null && LiveVideoTests.Field(study, "detail") == AgentSession.StudyRoomNotHeard && source.Opens == opens && !microphone.IsOn, "listening asked for in a study room: refused, said, and nothing opened");
+
+        // The notice's own part in the door, as exam mode is assembled: drawn, and saying that both are off.
+        answer = new ExamGrant(GrantState.Unavailable, GrantState.Refused, "this computer has no camera");
+        relay.Send(Studying(Begin(Guid.NewGuid())));
+        _ = LiveVideoTests.Until(relay, "examStartAck");
+        h.Expect(notice.IsShowing && notice.Sight() != NoticeSight.Gone && gate!() == NoticeSight.Gone, "a notice that is drawn and does not say a teacher can listen allows the microphone nothing");
+        relay.Send(Studying($$"""{"type":"release","membershipId":"{{_member:D}}","releasedAt":"2026-12-04T05:50:00.000Z","reason":"proctor","effects":["CAPTURE_STOP","INDICATOR_CLEAR"]}"""));
+        h.Expect(LiveVideoTests.Until(relay, "releaseAck") is not null, "and released from it");
 
         stop.Cancel();
         h.Expect(running.Wait(TimeSpan.FromSeconds(10)) && ui.Faults == 0 && source.Misuse.Count == 0, "and the link ends when the agent stops, the device never misused: " + string.Join(", ", source.Misuse));
@@ -871,6 +917,12 @@ internal static class MicrophoneTests
             asked?.Invoke();
             return Task.FromResult<ExamGrant?>(answer());
         }
+    }
+
+    // An opening that is over, whose word that it stopped comes late.
+    private sealed class Earlier : IMicrophoneOpening
+    {
+        public string? Wait() => null;
     }
 
     // The screen's lock, for a test to turn.

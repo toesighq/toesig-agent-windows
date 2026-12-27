@@ -502,7 +502,7 @@ internal static class AgentSessionTests
     }
 
     // The server's withdrawal as withdrawalNotice.ts writes it, its steps for a Mac included; the school's name made up.
-    private static string Withdraw() =>
+    internal static string Withdraw() =>
         """{"type":"withdraw","headline":"Supervision has stopped on this computer","body":"Example School has recorded that consent to supervise this computer was withdrawn. Toesig has stopped watching the screen and will not start again.  Anything already collected is kept for the school's normal retention period and then deleted automatically.","howToRemove":"You can now remove Toesig from this computer: 1. Open Finder and go to Applications. 2. Drag Toesig to the Bin. 3. Empty the Bin. Nothing else needs uninstalling, and nothing is left running."}""";
 
     private static string Admit() =>

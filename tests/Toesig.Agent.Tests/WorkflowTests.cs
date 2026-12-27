@@ -13,7 +13,8 @@ namespace Toesig.Agent.Tests;
 /// its own rule alone; and the package built before the tests and given, with its version, to both test runs. No step may carry on after
 /// it fails. @ac(W35-S18-AC7) The packaged x64 agent itself, once built, run as a family runs it: a configuration it can use taken first,
 /// then a plain address and a trust anchor each refused by its own reason with its code for no usable configuration, from a Release start;
-/// the step kept in the workflow and those asks kept in its script.
+/// the step kept in the workflow and those asks kept in its script. @ac(W57-S2-AC2) The workflow that asks Windows 11's own encoder, started
+/// by hand alone on GitHub's Windows 11 runner, held to exactly the commands it runs, and no workflow here but the three that are known.
 /// </summary>
 internal static partial class WorkflowTests
 {
@@ -220,6 +221,30 @@ internal static partial class WorkflowTests
         List<string> problems = Problems(workflow);
         h.Expect(problems.Count == 0, problems.Count == 0 ? "ci.yml keeps every rule" : string.Join("; ", problems));
 
+        string sound = File.ReadAllText(Path.Combine(root, ".github", "workflows", "windows-11-sound.yml"));
+        List<string> soundProblems = SoundProblems(sound);
+        h.Expect(soundProblems.Count == 0, soundProblems.Count == 0 ? "windows-11-sound.yml keeps every rule: by hand alone, read-only, pinned and nothing but its commands (W57-S2-AC2)" : string.Join("; ", soundProblems));
+        (string Change, string Into, string Says)[] planted =
+        [
+            ("  workflow_dispatch:\n", "  workflow_dispatch:\n  push:\n", "one that a push starts"),
+            ("  workflow_dispatch:\n", "  schedule:\n    - cron: \"0 3 * * *\"\n", "one that a clock starts"),
+            ("contents: read", "contents: write", "a token that can write"),
+            ("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "actions/checkout@v7", "an action pinned to a tag"),
+            ("persist-credentials: false", "persist-credentials: true", "checkout keeping credentials"),
+            ("runs-on: windows-11-arm", "runs-on: windows-2025", "another runner, whose answer would be about no family's Windows"),
+            ("-- --tone", "-- --real --tone", "a command that opens a microphone"),
+            ("        run: Get-Content -LiteralPath", "        run: ${{ secrets.ANY }} | Get-Content -LiteralPath", "a secret"),
+            ("    timeout-minutes: 15\n", "    timeout-minutes: 15\n    continue-on-error: true\n", "a job that carries on after it fails"),
+        ];
+        foreach ((string change, string into, string says) in planted)
+        {
+            string unix = sound.Replace("\r\n", "\n", StringComparison.Ordinal);
+            h.Expect(unix.Contains(change, StringComparison.Ordinal) && SoundProblems(unix.Replace(change, into, StringComparison.Ordinal)).Count > 0, $"  and with {says} it is refused (planted)");
+        }
+
+        string[] workflows = [.. Directory.GetFiles(Path.Combine(root, ".github", "workflows")).Select(file => Path.GetFileName(file)).Order(StringComparer.Ordinal)];
+        h.Expect(workflows.SequenceEqual(["ci.yml", "release.yml", "windows-11-sound.yml"]), $"and there is no workflow but the three whose rules are held: {string.Join(", ", workflows)}");
+
         string[] dropped = DroppedAsks(File.ReadAllText(Path.Combine(root, "scripts", "check-release-agent.ps1")));
         h.Expect(dropped.Length == 0, dropped.Length == 0
             ? "the packaged agent's check still asks every refusal by its reason, its code and a Release start, after a positive control (W35-S18-AC7), and that the agent run from where it was unpacked registers nothing (W50-S1-AC4)"
@@ -332,6 +357,58 @@ internal static partial class WorkflowTests
         }
 
         return commands;
+    }
+
+    // What the Windows 11 workflow runs, all of it: the two tools, neither asked to open a microphone, and what says which Windows it was.
+    private static readonly string[] _soundCommands =
+    [
+        "Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, OSArchitecture",
+        "dotnet run --project tools/aac-probe --configuration Release",
+        "dotnet run --project tools/listen-check --configuration Release",
+        "dotnet run --project tools/listen-check --configuration Release -- --tone \"${{ runner.temp }}/tone.json\"",
+        "Get-Content -LiteralPath \"${{ runner.temp }}/tone.json\"",
+    ];
+
+    private static List<string> SoundProblems(string workflow)
+    {
+        var problems = new List<string>();
+        if (!Regex.IsMatch(workflow, @"^on:\s*\n\s+workflow_dispatch:\s*\n\s*\n\S", RegexOptions.Multiline))
+        {
+            problems.Add("something other than a person starts it");
+        }
+
+        if (!Regex.IsMatch(workflow, @"^permissions:\s*\n\s+contents:\s*read\s*$", RegexOptions.Multiline) || workflow.Contains(": write", StringComparison.Ordinal) || Regex.Count(workflow, "permissions:") != 1)
+        {
+            problems.Add("the token is not read-only");
+        }
+
+        MatchCollection uses = UsesLine().Matches(workflow);
+        if (!uses.Select(used => used.Groups["action"].Value).SequenceEqual(["actions/checkout", "actions/setup-dotnet"]) || uses.Any(used => !PinnedToCommit().IsMatch(used.Groups["ref"].Value)))
+        {
+            problems.Add("it uses an action other than the two it needs, or one not pinned to a full commit");
+        }
+
+        if (!workflow.Contains("persist-credentials: false", StringComparison.Ordinal))
+        {
+            problems.Add("checkout keeps its credentials");
+        }
+
+        if (!Regex.IsMatch(workflow, @"^\s*runs-on:\s*windows-11-arm\s*$", RegexOptions.Multiline))
+        {
+            problems.Add("the runner is not GitHub's Windows 11");
+        }
+
+        if (!Commands(workflow).SequenceEqual(_soundCommands))
+        {
+            problems.Add("it runs something other than its own five commands");
+        }
+
+        if (workflow.Contains("secrets.", StringComparison.Ordinal) || Regex.IsMatch(workflow, @"^\s*(-\s+)?(continue-on-error|if):", RegexOptions.Multiline))
+        {
+            problems.Add("it is given a secret, or a step may be skipped or may fail unseen");
+        }
+
+        return problems;
     }
 
     private static List<string> Problems(string workflow)

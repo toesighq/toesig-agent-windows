@@ -10,7 +10,10 @@ namespace Toesig.Agent.Core.Exam;
 public sealed class ToneMicrophone(TimeProvider time) : IMicrophoneSource
 {
     public const double Hertz = 468.75;
-    private const double Amplitude = 0.5;
+
+    // Windows' encoder gives a pure tone only what it needs: at this loudness that is the rate it is asked for, as speech takes, so a chunk of
+    // the tone is as large as a chunk of a room.
+    private const double Amplitude = 0.25;
 
     private Thread? _own;
     private bool _closed;

@@ -352,6 +352,18 @@ internal static class MicrophoneQuestionTests
                 h.Expect(second.Notice == StudentExamCopy.Notice("Greenside High", StudentExamCopy.Allowance(back.Grant)), "the notice saying what was answered");
             }
 
+            // As the server really sends it: the effects it is still owed and no others, which with no camera is the camera's start alone.
+            foreach ((string what, GrantState said, bool hears) in new[] { ("a yes", GrantState.Granted, true), ("a no", GrantState.Refused, false) })
+            {
+                Guid exam = Guid.NewGuid();
+                _ = new Agent(folder) { Answer = new(GrantState.Unavailable, said, CameraCopy.None) }.Start(exam, given: false);
+                var second = new Agent(folder) { Answer = new(GrantState.Granted, GrantState.Granted) };
+                ExamStarted? back = second.Owed(exam, given: false);
+                h.Expect(second.Asked == 0 && second.Notice == StudentExamCopy.Notice("Greenside High", hears ? ExamAllowance.MicOnly : ExamAllowance.Neither), $"{what} to the microphone alone, and a start that names the camera's start and not the notice: the notice is on the screen all the same, saying what was answered ({second.Notice})");
+                h.Expect((second.Controller.Listen(exam, "span-1") is null) == hears, $"and a teacher can{(hears ? "" : "not")} listen");
+                h.Expect(back is { Outcome: { Applied.Count: 0, Failed: [{ Effect: ExamController.CameraStart }] } }, "and only what the start named is reported");
+            }
+
             Guid lost = Guid.NewGuid();
             var word = new Agent(folder) { Answer = new(GrantState.Granted, GrantState.Granted) };
             ExamStarted? taken = word.Start(lost, given: true);
@@ -472,9 +484,11 @@ internal static class MicrophoneQuestionTests
         Agent(
             (question, built) =>
             {
-                relay.Send(Begin(exam));
+                relay.Send(Owed(exam));
                 string? grant = LiveVideoTests.Until(relay, "examGrant");
                 h.Expect(grant is not null && LiveVideoTests.Field(grant, "mic") == "GRANTED" && question.Shows == 0, "an agent that started again in that exam: nobody asked, and the answer told again");
+                string? again = LiveVideoTests.Until(relay, "examStartAck");
+                h.Expect(again is not null && !again.Contains("CAMERA_INDICATOR_SHOW", StringComparison.Ordinal), "the notice is drawn though the start did not name it, and only what it named is acknowledged");
                 relay.Send(Listen(exam, "span-2"));
                 h.Expect(Heard(relay), "and a teacher can listen");
                 relay.Send(Begin(refused));
@@ -489,13 +503,28 @@ internal static class MicrophoneQuestionTests
         Agent(
             (question, third) =>
             {
-                relay.Send(Begin(refused).Replace("\"grantAlreadyGiven\":false", "\"grantAlreadyGiven\":true", StringComparison.Ordinal));
+                relay.Send(Owed(refused).Replace("\"grantAlreadyGiven\":false", "\"grantAlreadyGiven\":true", StringComparison.Ordinal));
                 _ = LiveVideoTests.Until(relay, "examStartAck");
                 relay.Send(Listen(refused, "span-3"));
                 string? failed = LiveVideoTests.Until(relay, "listenFailed");
                 h.Expect(question.Shows == 0 && !third.MayListen && failed is not null && LiveVideoTests.Field(failed, "detail") == "the microphone was not granted for this exam", "after another restart the no is still a no, though the server says it was allowed");
             },
             last: true);
+
+        // A family's withdrawal while the exam runs: the link stops for good, and what the child answered goes with it.
+        Guid withdrawn = Guid.NewGuid();
+        Agent(
+            (question, built) =>
+            {
+                relay.Send(Begin(withdrawn));
+                _ = ExamQuestionTests.Drawn(question);
+                question.Press("Allow microphone");
+                _ = LiveVideoTests.Until(relay, "examStartAck");
+                bool kept = Eventually.Reaches(() => File.Exists(Path.Combine(folder, ExamAnswers.FileName)) ? 1 : 0, 1);
+                relay.Send(AgentSessionTests.Withdraw());
+                h.Expect(kept && Eventually.Reaches(() => File.Exists(Path.Combine(folder, ExamAnswers.FileName)) ? 0 : 1, 1) && Eventually.Reaches(() => built.MicrophoneIsOpen || built.MayListen ? 0 : 1, 1), "consent withdrawn: the child's answer is kept no longer, and nobody can listen");
+            },
+            last: false);
     }
 
     // Whether a chunk of sound reaches the relay, skipping the stills.
@@ -522,6 +551,10 @@ internal static class MicrophoneQuestionTests
 
     private static string Begin(Guid examSession) =>
         $$"""{"type":"examStart","examSessionId":"{{examSession:D}}","membershipId":"{{_member:D}}","startedAt":"2026-12-04T05:00:00.000Z","windowEndsAt":"2026-12-04T06:00:00.000Z","effects":["CAMERA_INDICATOR_SHOW","CAMERA_START"],"scanRequired":false,"grantAlreadyGiven":false}""";
+
+    // The start as the server sends it again to an agent that started again in the middle of the exam: only the effects it is still owed,
+    // which on a computer with no camera is the camera's start alone.
+    private static string Owed(Guid examSession) => Begin(examSession).Replace("\"CAMERA_INDICATOR_SHOW\",", "", StringComparison.Ordinal);
 #endif
 
     private static WindowsExamQuestion Question(InterfaceThread ui, Row row, Action<string> log) =>
@@ -579,8 +612,13 @@ internal static class MicrophoneQuestionTests
 
         bool IExamDevice.IsOn => Camera;
 
-        public ExamStarted? Start(Guid exam, bool given) =>
-            Controller.StartAsync(new ExamStart(exam, _held, [ExamController.CameraIndicatorShow, ExamController.CameraStart], given), id => id == _held).GetAwaiter().GetResult();
+        public ExamStarted? Start(Guid exam, bool given) => Start(exam, given, [ExamController.CameraIndicatorShow, ExamController.CameraStart]);
+
+        /// <summary>A start naming only what the server is still owed: on a computer with no camera, its start alone (pendingExamFor).</summary>
+        public ExamStarted? Owed(Guid exam, bool given) => Start(exam, given, [ExamController.CameraStart]);
+
+        private ExamStarted? Start(Guid exam, bool given, IReadOnlyList<string> effects) =>
+            Controller.StartAsync(new ExamStart(exam, _held, effects, given), id => id == _held).GetAwaiter().GetResult();
 
         public Task<ExamGrant?> AskAsync(ExamQuestion question, CancellationToken takenDown)
         {

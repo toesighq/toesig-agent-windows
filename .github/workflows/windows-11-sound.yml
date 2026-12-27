@@ -1,0 +1,45 @@
+name: Windows 11, the sound encoder
+
+# Started by hand and never by a push (W57, W35-S11-AC6): whether Windows 11's own AAC encoder takes the format the agent sends, and what it
+# makes of the program's own tone. The runner is a real Windows 11 on an Arm processor, so its answer is about that and about no Intel or AMD
+# computer, no edition without media features and no microphone, since it has none: the agent asks each family's computer for itself when it
+# starts. Nothing here opens a microphone or keeps a file.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+jobs:
+  sound:
+    name: Windows' own encoder, asked and heard
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Which Windows this is
+        run: Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, OSArchitecture
+
+      - name: The formats its encoder takes
+        run: dotnet run --project tools/aac-probe --configuration Release
+
+      - name: The agent's own encoder, given silence, and the microphones there are
+        run: dotnet run --project tools/listen-check --configuration Release
+
+      - name: The tone through the agent's own encoder
+        run: dotnet run --project tools/listen-check --configuration Release -- --tone "${{ runner.temp }}/tone.json"
+
+      # The tone's own frames, so they can be read by the protocol package's reader as well as by this program's.
+      - name: The tone's frames
+        run: Get-Content -LiteralPath "${{ runner.temp }}/tone.json"

@@ -47,6 +47,9 @@ internal sealed class StandInMicrophones
     /// <summary>An error no driver should give, thrown by the next read.</summary>
     public Exception? ReadThrows { get; set; }
 
+    /// <summary>Done as each read ends, on the microphone's own thread: what happens elsewhere while the sound is being read.</summary>
+    public Action? WhileRead { get; set; }
+
     /// <summary>Held until it is set: an opening that takes as long as the test wants, or for ever.</summary>
     public ManualResetEventSlim? HoldOpen { get; set; }
 
@@ -118,6 +121,7 @@ internal sealed class StandInMicrophones
                 heard(packet.AsSpan(0, Math.Min(left, packet.Length)));
             }
 
+            all.WhileRead?.Invoke();
             return packets;
         }
 

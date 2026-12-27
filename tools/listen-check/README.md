@@ -18,7 +18,7 @@ Windows 10, version 22H2 (build 19045), x64, 2026-12-27:
 
 | Question | Answer |
 | -------- | ------ |
-| Does Windows' encoder make AAC-LC, mono, 48 kHz, 96 kbps in ADTS frames | yes, each frame 199 to 525 bytes |
+| Does Windows' encoder make AAC-LC, mono, 48 kHz, 96 kbps in ADTS frames | yes, each frame 199 to 525 bytes for the first tone tried, 213 to 255 for the fixture's |
 | From opening to open | 68 and 86 ms |
 | Three seconds of sound | 144,000 and 148,800 samples, not silence, 138 and 143 whole frames |
 | From closing to closed | 5 ms, both times |

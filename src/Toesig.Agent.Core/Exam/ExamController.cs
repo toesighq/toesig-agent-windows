@@ -259,7 +259,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
 
         // What this child answered for this exam on this computer, before the agent started again; read before the lock, being a file.
         ExamAnswer? kept = answers?.Read(start.ExamSession);
-        bool askNow;
+        bool askNow, sameExam;
         ExamGrant? grant;
         lock (_gate)
         {
@@ -270,7 +270,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                 return Nothing(start, Overtaken);
             }
 
-            bool sameExam = _active?.ExamSession == start.ExamSession && _grant is not null;
+            sameExam = _active?.ExamSession == start.ExamSession && _grant is not null;
             if (!sameExam && _active is not null && (camera.IsOn || microphone.IsOn))
             {
                 // A new exam replaces the last, whose end never came: what the last opened is closed first, so nothing it opened goes on
@@ -372,8 +372,29 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
 
             _grant = grant;
             _allowance = StudentExamCopy.Allowance(grant);
-            return new ExamStarted(grant, !resumed, Apply(start.Effects, grant, () => stillHeld(start.Membership), ending: false));
+            return new ExamStarted(grant, !resumed, UnderItsNotice(start, grant, stillHeld, sameExam));
         }
+    }
+
+    // The start's effects, with the exam's notice on the screen before any other of them whether or not the start names it. A server names
+    // only what it is still owed, so to an agent that starts again in the middle of an exam on a computer with no camera it names the
+    // camera's start alone (W57's first look through the development stack): an exam went on with nothing on the screen saying so, and
+    // nobody could be heard under a notice that was not there. Only what the start names is reported. Called holding the gate.
+    private EffectOutcome UnderItsNotice(ExamStart start, ExamGrant grant, Func<Guid, bool> stillHeld, bool sameExam)
+    {
+        bool Held() => stillHeld(start.Membership);
+        if (start.Effects.Contains(CameraIndicatorShow) || (sameExam && notice.IsShowing))
+        {
+            return Apply(start.Effects, grant, Held, ending: false);
+        }
+
+        EffectOutcome outcome = Apply([CameraIndicatorShow, .. start.Effects], grant, Held, ending: false);
+        if (outcome.Failed.FirstOrDefault(failed => failed.Effect == CameraIndicatorShow) is { } unseen)
+        {
+            log?.Invoke($"the exam's notice, which its start did not name, could not be shown: {unseen.Detail}");
+        }
+
+        return new EffectOutcome([.. outcome.Applied.Where(effect => effect != CameraIndicatorShow)], [.. outcome.Failed.Where(failed => failed.Effect != CameraIndicatorShow)]);
     }
 
     /// <summary>
