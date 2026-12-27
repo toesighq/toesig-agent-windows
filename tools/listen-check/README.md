@@ -24,3 +24,11 @@ Windows 10, version 22H2 (build 19045), x64, 2026-12-27:
 | From closing to closed | 5 ms, both times |
 | The tone before, during and after | -48.0 dB each time: nothing was turned down |
 | The tone while the microphone was opened as a call | -66.0 dB |
+
+Windows 11 Enterprise, version 25H2 (build 26200), on an Arm processor, 2026-12-27 (the workflow `windows-11-sound.yml`, run
+52077452896; that computer has no microphone, so only the encoder was asked):
+
+| Question | Answer |
+| -------- | ------ |
+| Does Windows' encoder make AAC-LC, mono, 48 kHz, 96 kbps in ADTS frames | yes, and its frames of the tone (241 to 306 bytes) were taken by the server's own reader as well as by the agent's |
+| Opening, sound, closing and whether anything gets quieter | not asked: no microphone there |
