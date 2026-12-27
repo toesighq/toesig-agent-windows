@@ -158,7 +158,7 @@ public sealed unsafe class MediaFoundationAac : ISoundEncoder
             int listed = NativeMethods.MFTEnumEx(_encoders, InStep | SortedAndFiltered, &input, &output, &activates, &count);
             if (listed < 0 || count == 0)
             {
-                why = listed < 0 ? $"Windows would not list its AAC encoders (0x{listed:X8})" : "this Windows has no AAC encoder";
+                why = listed < 0 ? $"Windows would not list its AAC encoders (0x{listed:X8})" : "it has no AAC encoder";
                 return null;
             }
 

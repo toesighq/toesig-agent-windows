@@ -390,6 +390,9 @@ public sealed class AgentSession : IFrameSink, IDisposable
         // 2026-12-15 only the first was, so an admission whose capture failed kept its banner and its block list through a withdrawal (the
         // independent review, W35-S18-AC6, R2-2).
         Guid? holding = _effects.Held is { IsActive: true } still ? still.Id : _effects.Admitted?.Membership;
+
+        // What the child answered for an exam is kept no longer than consent is (W57-S1-AC4).
+        _exam?.ForgetAnswers();
         if (holding is { } id)
         {
             _log("a withdrawal arrived while a membership was still held or admitted, so it is let go on this computer before anything else");
@@ -1172,6 +1175,13 @@ public sealed class AgentSession : IFrameSink, IDisposable
         }
 
         Acknowledge(membership, MembershipAcks.Release, MembershipAcks.ReleaseProblem, "release", outcome);
+
+        // Released, so any exam is over: what the child answered for it is kept no longer (W57-S1-AC4). After the acknowledgement, since a
+        // file is nothing a release waits for.
+        if (forHeld)
+        {
+            _exam?.ForgetAnswers();
+        }
     }
 
     private void Configure(JsonElement body)

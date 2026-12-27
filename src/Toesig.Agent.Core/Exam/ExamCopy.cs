@@ -11,9 +11,21 @@ public enum GrantState
     Unavailable,
 }
 
-/// <summary>What the student and the computer allowed for one exam: the camera's state and the microphone's, and why when not granted.</summary>
-public sealed record ExamGrant(GrantState Camera, GrantState Mic, string? Detail = null)
+/// <summary>
+/// What the student and the computer allowed for one exam: the camera's state and the microphone's, and why for each one not granted. The
+/// two reasons are kept apart (W57-S1): the camera's failed start gives the camera's alone.
+/// </summary>
+public sealed record ExamGrant(GrantState Camera, GrantState Mic, string? CameraDetail = null, string? MicDetail = null)
 {
+    /// <summary>
+    /// The one reason the wire has room for: the camera's first, since the teacher's page shows it as the camera's, then the microphone's,
+    /// and one given for both said once. The wire holds it to the schema's length.
+    /// </summary>
+    public string? Detail => string.Join("; ", new[] { CameraDetail, MicDetail }.OfType<string>().Distinct(StringComparer.Ordinal)) is { Length: > 0 } both ? both : null;
+
+    /// <summary>One reason for both devices.</summary>
+    public static ExamGrant Neither(GrantState state, string why) => new(state, state, why, why);
+
     /// <summary>The wire's name for a state.</summary>
     public static string Wire(GrantState state) => state switch
     {
@@ -92,18 +104,56 @@ public static class StudentExamCopy
     public const string MicrophoneBlocked = "This computer would not allow the microphone. Your teacher has been told, and you can ask them what to do next.";
 }
 
+/// <summary>What a computer has of a device an exam uses, found out before a child is asked about it and opening nothing (W57-S1-AC1).</summary>
+public enum ExamDevice
+{
+    /// <summary>There is one, Windows' settings allow it and, for a microphone, this Windows can make its sound.</summary>
+    Usable,
+
+    /// <summary>There is one, and Windows' own privacy settings refuse it to this agent.</summary>
+    RefusedByWindows,
+
+    /// <summary>There is none, or none that could be used if the child said yes.</summary>
+    None,
+}
+
+/// <summary>One question as it is shown: its title, its sentences, the button that allows (none when there is nothing to allow) and the other.</summary>
+/// <param name="Title">The title, which Narrator reads as the window's name.</param>
+/// <param name="Sentences">Every sentence, in order, each a paragraph.</param>
+/// <param name="Allow">The button that allows, or null when Windows refuses what would be asked about and there is nothing to allow.</param>
+/// <param name="Refuse">The button that refuses, or closes the window when there is nothing to allow.</param>
+/// <param name="Camera">Whether a yes allows the camera.</param>
+/// <param name="Microphone">Whether a yes allows the microphone.</param>
+public sealed record ExamQuestionWords(string Title, IReadOnlyList<string> Sentences, string? Allow, string Refuse, bool Camera, bool Microphone);
+
 /// <summary>
-/// The question asking the student what they allow, on Windows (ADR-0094, the builder's words for the owner to confirm): the Mac's grant
-/// screen (StudentExamCopy's grant sentences) with the microphone taken out, since this agent has none to open; the day it has, the Mac's
-/// words replace these unchanged. Each sentence is shown, not summarised, and saying no is offered as the real choice it is.
+/// The question asking the student what they allow, on Windows (ADR-0094, W57's D293 and D294): the Mac's grant screen word for word where
+/// the computer has a camera and a microphone (StudentExamCopy's grant sentences), the same with the microphone taken out where it has only
+/// a camera, and in the builder's words, for the owner to confirm, where it has only a microphone. Each sentence is shown, not summarised,
+/// and saying no is offered as the real choice it is. A child is never asked about something the computer cannot do.
 /// </summary>
 public static class ExamQuestionCopy
 {
+    /// <summary>The title where the question is about the camera alone.</summary>
     public const string Title = "Your teacher needs your camera for this exam";
+
+    public const string BothTitle = "Your teacher needs your camera and microphone for this exam";
+
+    public const string MicrophoneTitle = "Your teacher needs your microphone for this exam";
 
     public const string Scope = "Installing Toesig let your school see your screen. Your camera is separate, and it is only used during an exam you have been started into.";
 
+    public const string BothScope = "Installing Toesig let your school see your screen. Your camera and microphone are separate, and they are only used during an exam you have been started into.";
+
+    public const string MicrophoneScope = "Installing Toesig let your school see your screen. Your microphone is separate, and it is only used during an exam you have been started into.";
+
     public const string OneSession = "This applies to this exam only. You will be asked again for the next one.";
+
+    /// <summary>What a microphone hears, where there is a camera as well: the room and not the desk (ADR-0028, W9-S5-AC10).</summary>
+    public const string BothReach = "Your teacher can hear the room you are in, including people the camera cannot see and conversations elsewhere in your home.";
+
+    /// <summary>The same where there is no camera: nobody is seen at all.</summary>
+    public const string MicrophoneReach = "Your teacher can hear the room you are in, including people they cannot see and conversations elsewhere in your home.";
 
     public const string ScanReach = "Before the paper opens you will be asked to move your camera around your workspace. Your teacher watches this live, and it shows your room and may show people in it.";
 
@@ -111,40 +161,50 @@ public static class ExamQuestionCopy
 
     public const string RefusalIsAllowed = "You can say no. Your teacher will be told, and you can talk to them about it.";
 
-    public const string BlockedByComputer = "This computer would not allow the camera. Your teacher has been told, and you can ask them what to do next.";
-
     public const string AllowButton = "Allow camera";
+
+    public const string BothAllowButton = "Allow camera and microphone";
+
+    public const string MicrophoneAllowButton = "Allow microphone";
 
     public const string RefuseButton = "Not now";
 
     public const string BlockedButton = "OK";
 
-    /// <summary>The grant's word for the microphone this agent does not have.</summary>
-    public const string MicrophoneNotBuilt = "the microphone is not built into this Windows agent yet";
-
-    /// <summary>The question's sentences in the Mac's order: the scan said before it happens when the exam asks for one, and, where Windows
-    /// refuses the camera, the sentence saying the computer would not allow it, then which of Windows' settings refuses it and where it is
-    /// turned on (<paramref name="explained"/>, PrivacySettings' words: W35-S11-AC3's explanation to the family).</summary>
-    public static IReadOnlyList<string> Clauses(bool scanRequired, bool blocked, string? explained = null)
+    /// <summary>
+    /// The question for what this computer has, or null when nobody is asked because it has neither device. Where Windows refuses the
+    /// camera nothing is asked and the child reads that, as on the Mac; where it refuses the microphone the question is about the camera
+    /// alone, or, with no camera, nothing is asked. A refusal by Windows is always said with which of its settings it is and where it is
+    /// turned on (<paramref name="cameraRefused"/> and <paramref name="microphoneRefused"/>, PrivacySettings' words: W35-S11-AC3).
+    /// </summary>
+    public static ExamQuestionWords? For(ExamDevice camera, ExamDevice microphone, bool scanRequired, string? cameraRefused = null, string? microphoneRefused = null)
     {
-        var clauses = new List<string> { Scope, OneSession };
-        if (scanRequired)
+        IEnumerable<string> scan = scanRequired && camera != ExamDevice.None ? [ScanReach] : [];
+        IEnumerable<string> cameraAlone = [Scope, OneSession, .. scan, Recording, RefusalIsAllowed];
+        IEnumerable<string> microphoneAlone = [MicrophoneScope, OneSession, MicrophoneReach, Recording, RefusalIsAllowed];
+        return (camera, microphone) switch
         {
-            clauses.Add(ScanReach);
-        }
-
-        clauses.Add(Recording);
-        clauses.Add(RefusalIsAllowed);
-        if (blocked)
-        {
-            clauses.Add(BlockedByComputer);
-            if (explained is not null)
-            {
-                clauses.Add(explained);
-            }
-        }
-
-        return clauses;
+            (ExamDevice.Usable, ExamDevice.Usable) => new(BothTitle, [BothScope, OneSession, BothReach, .. scan, Recording, RefusalIsAllowed], BothAllowButton, RefuseButton, true, true),
+            (ExamDevice.Usable, ExamDevice.RefusedByWindows) => new(Title, [.. cameraAlone, StudentExamCopy.MicrophoneBlocked, .. Said(microphoneRefused)], AllowButton, RefuseButton, true, false),
+            (ExamDevice.Usable, _) => new(Title, [.. cameraAlone], AllowButton, RefuseButton, true, false),
+            (ExamDevice.RefusedByWindows, _) => new(Title, [.. cameraAlone, StudentExamCopy.CameraBlocked, .. Said(cameraRefused)], null, BlockedButton, false, false),
+            (_, ExamDevice.Usable) => new(MicrophoneTitle, [.. microphoneAlone], MicrophoneAllowButton, RefuseButton, false, true),
+            (_, ExamDevice.RefusedByWindows) => new(MicrophoneTitle, [.. microphoneAlone, StudentExamCopy.MicrophoneBlocked, .. Said(microphoneRefused)], null, BlockedButton, false, false),
+            _ => null,
+        };
     }
+
+    private static string[] Said(string? words) => words is null ? [] : [words];
 }
 
+/// <summary>Why the exam's grant says a camera is unavailable, for the proctor and the trail; the microphone's are MicrophoneCopy's.</summary>
+public static class CameraCopy
+{
+    public const string None = "this computer has no camera";
+    public const string Refused = "Windows' privacy settings refuse the camera to this agent";
+
+    /// <summary>The computer had none when the child was asked, by the agent's own record of that exam.</summary>
+    public const string NoneThen = "this computer had no camera when the student was asked";
+
+    public static string NotListed(string? why) => $"this computer's cameras could not be listed: {why ?? "no reason was given"}";
+}

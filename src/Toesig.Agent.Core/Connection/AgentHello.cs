@@ -36,7 +36,15 @@ public static class AgentHello
     /// middle of an exam only what is still owed, rather than the whole exam again, and stands down an exam it no longer has; null when
     /// the agent holds none, which the relay reads as an agent that started again holding nothing.
     /// </summary>
-    public static byte[] Build(Guid tenant, Guid device, string agentVersion, string distributionTier, string screenPermission, Guid? activeMembership, string signatureStatus, bool liveVideo, Guid? activeExam)
+    public static byte[] Build(Guid tenant, Guid device, string agentVersion, string distributionTier, string screenPermission, Guid? activeMembership, string signatureStatus, bool liveVideo, Guid? activeExam) =>
+        Build(tenant, device, agentVersion, distributionTier, screenPermission, activeMembership, signatureStatus, liveVideo, activeExam, examMicrophone: false);
+
+    /// <summary>
+    /// The hello saying as well whether this agent can let a teacher listen in an exam (W57-S1, W56-S11): <paramref name="examMicrophone"/>
+    /// when this Windows can make the sound, whatever is plugged in, since the relay reads the list from a hello and at no other time. The
+    /// list is written when there is anything in it, each word for a reason of its own.
+    /// </summary>
+    public static byte[] Build(Guid tenant, Guid device, string agentVersion, string distributionTier, string screenPermission, Guid? activeMembership, string signatureStatus, bool liveVideo, Guid? activeExam, bool examMicrophone)
     {
         signatureStatus = signatureStatus is "valid" or "mismatch" or "unsigned" ? signatureStatus : "unknown";
         using var body = new MemoryStream();
@@ -69,10 +77,19 @@ public static class AgentHello
 
             writer.WriteString("screenPermission", screenPermission);
             writer.WriteString("distributionTier", distributionTier);
-            if (liveVideo)
+            if (liveVideo || examMicrophone)
             {
                 writer.WriteStartArray("capabilities");
-                writer.WriteStringValue("liveVideo");
+                if (liveVideo)
+                {
+                    writer.WriteStringValue("liveVideo");
+                }
+
+                if (examMicrophone)
+                {
+                    writer.WriteStringValue("examMicrophone");
+                }
+
                 writer.WriteEndArray();
             }
 

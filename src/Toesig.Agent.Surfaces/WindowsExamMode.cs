@@ -24,7 +24,9 @@ public static class WindowsExamMode
     /// <param name="log">The agent's log, for a question that could not be taken down.</param>
     /// <param name="microphone">Makes the microphone, given what the notice allows; none when there is none to open. The one who gives it
     /// disposes of it.</param>
-    public static (ExamController Controller, WindowsExamNotice Notice, ExamCamera? Camera) Make(InterfaceThread ui, Func<ThemeTokens?> theme, Func<(PrivacyState Camera, PrivacyState Microphone)> privacy, Func<Func<NoticeSight>, ExamCamera>? camera = null, IExamAsk? ask = null, Action<string>? log = null, Func<Func<NoticeSight>, ExamMicrophone>? microphone = null)
+    /// <param name="answers">Where the child's answer is kept for the exam it was given in; none, and an agent that starts again asks as for
+    /// a new exam or follows the server's word about the camera.</param>
+    public static (ExamController Controller, WindowsExamNotice Notice, ExamCamera? Camera) Make(InterfaceThread ui, Func<ThemeTokens?> theme, Func<(PrivacyState Camera, PrivacyState Microphone)> privacy, Func<Func<NoticeSight>, ExamCamera>? camera = null, IExamAsk? ask = null, Action<string>? log = null, Func<Func<NoticeSight>, ExamMicrophone>? microphone = null, ExamAnswers? answers = null)
     {
         ArgumentNullException.ThrowIfNull(theme);
         var none = new NotYetBuilt();
@@ -37,7 +39,7 @@ public static class WindowsExamMode
 
         // The microphone's gate likewise (W57-S3-AC1): the notice on the screen, seen and saying that a teacher can listen.
         ExamMicrophone? hears = microphone?.Invoke(() => controller is { SaysMayListen: true } ? notice.Sight() : NoticeSight.Gone);
-        controller = new ExamController(notice, (IExamDevice?)made ?? none, (IExamMicrophone?)hears ?? none, ask ?? none, privacy, () => theme()?.DisplayName, log);
+        controller = new ExamController(notice, (IExamDevice?)made ?? none, (IExamMicrophone?)hears ?? none, ask ?? none, privacy, () => theme()?.DisplayName, log, answers);
         if (made is not null)
         {
             made.StoppedOnItsOwn += controller.CameraStopped;
@@ -77,6 +79,9 @@ public static class WindowsExamMode
     /// <summary>How many cameras this computer lists through Media Foundation, opening none, or why they cannot be listed: what the agent's
     /// question asks before the child is asked (ADR-0094 decision 2).</summary>
     public static readonly CameraLister CameraList = CountOf(Core.Exam.Windows.MediaFoundationCamera.Cameras);
+
+    /// <summary>How many microphones this computer lists, opening none, or why they cannot be listed (W57-S1-AC1).</summary>
+    public static readonly MicrophoneLister MicrophoneList = Core.Exam.Windows.ThisComputersMicrophone.Count;
 
     /// <summary>A list of cameras' names counted, and the reason one cannot be given passed on, for the question to give the proctor.</summary>
     internal static CameraLister CountOf(CameraNames names)

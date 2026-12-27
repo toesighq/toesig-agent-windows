@@ -10,15 +10,19 @@ namespace Toesig.Agent.Surfaces;
 /// <summary>How many cameras Windows lists, opening none; null, with why, when they cannot be listed.</summary>
 public delegate int? CameraLister(out string? why);
 
+/// <summary>How many microphones Windows lists, opening none; null, with why, when they cannot be listed.</summary>
+public delegate int? MicrophoneLister(out string? why);
+
 /// <summary>
 /// The question asking the student what they allow for an exam, on Windows (W35-S11, ADR-0094, as the Mac's grant screen): the one place in
-/// the agent where a child is asked rather than told, and where the answer may be no. Asked about the camera alone until this agent has a
-/// microphone, in the Mac's words with the microphone taken out (ExamQuestionCopy). The computer is asked before the child is: one with no
-/// camera is not asked, and one whose Windows settings refuse the camera is told so, and which setting, with one button. A window of the
+/// the agent where a child is asked rather than told, and where the answer may be no. Asked about what this computer has and Windows allows
+/// (W57-S1): the camera and the microphone, either alone, or nothing at all, in ExamQuestionCopy's words. The computer is asked before the
+/// child is, opening nothing: one with neither device is not asked, and one whose Windows settings refuse what would be asked about is told
+/// so, and which setting, with one button. A window of the
 /// agent's own, laid out as the Mac's alert in the design the setup window uses, above other windows so it is seen over an exam paper.
 /// Consent is given, never inferred: the window never takes the keyboard from whatever the student is typing in and Narrator is told it is
-/// there; nothing answers it in the first second after it appears or the student comes back to it; the arrow keys never move to "Allow
-/// camera"; Escape, "Not now" and the student's own close refuse; a close for any other reason answers nothing. An exam's end or a release
+/// there; nothing answers it in the first second after it appears or the student comes back to it; the arrow keys never move to the button
+/// that allows; Escape, "Not now" and the student's own close refuse; a close for any other reason answers nothing. An exam's end or a release
 /// takes it down, answered by nobody, even before it is drawn.
 /// </summary>
 public sealed class WindowsExamQuestion : IExamAsk, IDisposable
@@ -29,6 +33,8 @@ public sealed class WindowsExamQuestion : IExamAsk, IDisposable
     private readonly InterfaceThread _ui;
     private readonly Func<ThemeTokens?> _theme;
     private readonly CameraLister _cameras;
+    private readonly MicrophoneLister _microphones;
+    private readonly Func<string?> _noSound;
     private readonly Func<Typefaces?> _faces;
     private readonly IndicatorSettings _settings;
     private readonly Func<Rectangle>? _workingArea;
@@ -44,18 +50,24 @@ public sealed class WindowsExamQuestion : IExamAsk, IDisposable
     /// <param name="ui">The interface thread the question is drawn on.</param>
     /// <param name="theme">The school's branding, read when the question is drawn.</param>
     /// <param name="cameras">How many cameras Windows lists, opening none.</param>
+    /// <param name="microphones">How many microphones Windows lists, opening none.</param>
+    /// <param name="noSound">Why this Windows cannot make a microphone's sound, or null when it can: what the hello said, so nobody is asked
+    /// about a microphone on a connection whose hello offered none.</param>
     /// <param name="log">The agent's log: why a question was not shown or could not be taken down, and the faces it loads.</param>
-    public WindowsExamQuestion(InterfaceThread ui, Func<ThemeTokens?> theme, CameraLister cameras, Action<string>? log = null)
-        : this(ui, theme, cameras, () => Typefaces.ForProcess(log ?? (_ => { })), IndicatorSettings.Windows, null, Settling, log)
+    public WindowsExamQuestion(InterfaceThread ui, Func<ThemeTokens?> theme, CameraLister cameras, MicrophoneLister microphones, Func<string?> noSound, Action<string>? log = null)
+        : this(ui, theme, cameras, () => Typefaces.ForProcess(log ?? (_ => { })), IndicatorSettings.Windows, null, Settling, log, microphones ?? throw new ArgumentNullException(nameof(microphones)), noSound ?? throw new ArgumentNullException(nameof(noSound)))
     {
     }
 
-    /// <summary>The question with its faces, the student's settings, the display's working area and its settling time given, for the tests.</summary>
-    internal WindowsExamQuestion(InterfaceThread ui, Func<ThemeTokens?> theme, CameraLister cameras, Func<Typefaces?> faces, IndicatorSettings settings, Func<Rectangle>? workingArea = null, TimeSpan? settle = null, Action<string>? log = null)
+    /// <summary>The question with its faces, the student's settings, the display's working area and its settling time given, for the tests; on a
+    /// computer with no microphone unless a list of them is given.</summary>
+    internal WindowsExamQuestion(InterfaceThread ui, Func<ThemeTokens?> theme, CameraLister cameras, Func<Typefaces?> faces, IndicatorSettings settings, Func<Rectangle>? workingArea = null, TimeSpan? settle = null, Action<string>? log = null, MicrophoneLister? microphones = null, Func<string?>? noSound = null)
     {
         _ui = ui ?? throw new ArgumentNullException(nameof(ui));
         _theme = theme ?? throw new ArgumentNullException(nameof(theme));
         _cameras = cameras ?? throw new ArgumentNullException(nameof(cameras));
+        _microphones = microphones ?? NoMicrophone;
+        _noSound = noSound ?? (() => null);
         _faces = faces ?? throw new ArgumentNullException(nameof(faces));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _workingArea = workingArea;
@@ -71,9 +83,9 @@ public sealed class WindowsExamQuestion : IExamAsk, IDisposable
     }
 
     /// <summary>
-    /// The student's answer: the camera granted or refused, the microphone unavailable since this agent has none; the computer's
-    /// unavailable when it has no camera or Windows refuses it; null when the question could not be drawn, or when <paramref name="takenDown"/>
-    /// took it down before it was answered, which also keeps it from ever being drawn.
+    /// The student's answer for what they were asked about, granted or refused, and unavailable, with why, for a device this computer does
+    /// not have, Windows refuses or cannot be used; null when the question could not be drawn, or when <paramref name="takenDown"/> took it
+    /// down before it was answered, which also keeps it from ever being drawn.
     /// </summary>
     public async Task<ExamGrant?> AskAsync(ExamQuestion question, CancellationToken takenDown)
     {
@@ -83,41 +95,93 @@ public sealed class WindowsExamQuestion : IExamAsk, IDisposable
             return null;
         }
 
-        // The computer is asked before the child is: a student on a computer with no camera is never asked about one.
-        int? cameras;
-        string? why;
-        try
-        {
-            cameras = _cameras(out why);
-        }
-#pragma warning disable CA1031 // A list of cameras that cannot be read is said so, never a question about a camera that may not exist.
-        catch (Exception problem)
-#pragma warning restore CA1031
-        {
-            (cameras, why) = (null, $"the list failed ({problem.GetType().Name})");
-        }
-
+        // The computer is asked before the child is: a student is never asked about a device this computer does not have or cannot use.
+        (ExamDevice camera, string? noCamera) = Camera(question.Camera);
         if (takenDown.IsCancellationRequested)
         {
             return null;
         }
 
-        if (cameras is not > 0)
+        (ExamDevice microphone, string? noMicrophone) = Microphone(question.Microphone);
+        if (takenDown.IsCancellationRequested)
         {
-            string detail = cameras is null ? $"this computer's cameras could not be listed: {why ?? "no reason was given"}" : "this computer has no camera";
-            _log($"the exam's question was not shown: {detail}");
-            return new ExamGrant(GrantState.Unavailable, GrantState.Unavailable, detail);
+            return null;
         }
 
-        bool blocked = question.Camera != PrivacyState.Allowed;
-        Answer? answer = await Show(question, blocked, takenDown).ConfigureAwait(false);
-        return answer switch
+        ExamQuestionWords? words = ExamQuestionCopy.For(camera, microphone, question.ScanRequired, PrivacySettings.Explained(question.Camera, "camera"), PrivacySettings.Explained(question.Microphone, "microphone"));
+        if (words is null)
         {
-            null or Answer.TakenDown => null,
-            _ when blocked => new ExamGrant(GrantState.Unavailable, GrantState.Unavailable, "Windows' privacy settings refuse the camera to this agent"),
-            Answer.Allowed => new ExamGrant(GrantState.Granted, GrantState.Unavailable, ExamQuestionCopy.MicrophoneNotBuilt),
-            _ => new ExamGrant(GrantState.Refused, GrantState.Unavailable, ExamQuestionCopy.MicrophoneNotBuilt),
-        };
+            var nothing = new ExamGrant(GrantState.Unavailable, GrantState.Unavailable, noCamera, noMicrophone);
+            _log($"the exam's question was not shown: {nothing.Detail}");
+            return nothing;
+        }
+
+        Answer? answer = await Show(words, takenDown).ConfigureAwait(false);
+        if (answer is null or Answer.TakenDown)
+        {
+            return null;
+        }
+
+        // Only what the question asked about has the student's answer; the rest is the computer's.
+        GrantState said = answer == Answer.Allowed ? GrantState.Granted : GrantState.Refused;
+        return new ExamGrant(
+            words.Camera ? said : GrantState.Unavailable,
+            words.Microphone ? said : GrantState.Unavailable,
+            words.Camera ? null : noCamera,
+            words.Microphone ? null : noMicrophone ?? MicrophoneCopy.NotAsked);
+    }
+
+    // What this computer has of a camera, and why there is none to use. Opens none.
+    private (ExamDevice Camera, string? Why) Camera(PrivacyState windows)
+    {
+        int? listed;
+        string? why;
+        try
+        {
+            listed = _cameras(out why);
+        }
+#pragma warning disable CA1031 // A list of cameras that cannot be read is said so, never a question about a camera that may not exist.
+        catch (Exception problem)
+#pragma warning restore CA1031
+        {
+            (listed, why) = (null, $"the list failed ({problem.GetType().Name})");
+        }
+
+        return listed is not > 0 ? (ExamDevice.None, listed is null ? CameraCopy.NotListed(why) : CameraCopy.None)
+            : windows != PrivacyState.Allowed ? (ExamDevice.RefusedByWindows, CameraCopy.Refused)
+            : (ExamDevice.Usable, null);
+    }
+
+    // What this computer has of a microphone, and why there is none to use. Opens none, and does not look for one it could not use.
+    private (ExamDevice Microphone, string? Why) Microphone(PrivacyState windows)
+    {
+        if (_noSound() is { } silent)
+        {
+            return (ExamDevice.None, MicrophoneCopy.NoSound(silent));
+        }
+
+        int? listed;
+        string? why;
+        try
+        {
+            listed = _microphones(out why);
+        }
+#pragma warning disable CA1031 // As for the cameras: said so, never a question about a microphone that may not exist.
+        catch (Exception problem)
+#pragma warning restore CA1031
+        {
+            (listed, why) = (null, $"the list failed ({problem.GetType().Name})");
+        }
+
+        return listed is not > 0 ? (ExamDevice.None, listed is null ? MicrophoneCopy.NotListed(why) : MicrophoneCopy.None)
+            : windows != PrivacyState.Allowed ? (ExamDevice.RefusedByWindows, MicrophoneCopy.Refused)
+            : (ExamDevice.Usable, null);
+    }
+
+    private static int? NoMicrophone(out string? why)
+    {
+        why = null;
+        return 0;
     }
 
     public void Dispose()
@@ -150,7 +214,7 @@ public sealed class WindowsExamQuestion : IExamAsk, IDisposable
 
     // The question drawn, and the student's answer once given; null when it was never drawn. A draw that comes after its asker stopped
     // waiting is never drawn late, and one whose exam was taken down first is never drawn at all.
-    private async Task<Answer?> Show(ExamQuestion question, bool blocked, CancellationToken takenDown)
+    private async Task<Answer?> Show(ExamQuestionWords words, CancellationToken takenDown)
     {
         var answered = new TaskCompletionSource<Answer?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var turn = new Turn();
@@ -185,8 +249,7 @@ public sealed class WindowsExamQuestion : IExamAsk, IDisposable
             {
                 bool highContrast = _settings.HighContrast();
                 SetupTheme theme = SetupTheme.For(SetupStep.Done, _theme, highContrast);
-                string? explained = blocked ? PrivacySettings.Explained(question.Camera, "camera") : null;
-                form = new QuestionForm(_faces(), SetupColours.For(highContrast), theme, Math.Clamp(_settings.TextScale(), 100, 225), question.ScanRequired, blocked, explained, _workingArea, _settle, answer =>
+                form = new QuestionForm(_faces(), SetupColours.For(highContrast), theme, Math.Clamp(_settings.TextScale(), 100, 225), words, _workingArea, _settle, answer =>
                 {
                     if (ReferenceEquals(_form, form))
                     {
@@ -286,7 +349,7 @@ public sealed class WindowsExamQuestion : IExamAsk, IDisposable
         private readonly ToesigButton _allow;
         private readonly ToesigButton _refuse;
 
-        // Whether "Allow camera" is offered, held here: a control asked whether it is visible says no while its window is not yet shown,
+        // Whether the button that allows is offered, held here: a control asked whether it is visible says no while its window is not yet shown,
         // which is when the window is first laid out.
         private readonly bool _offersAllow;
         private Font _titleFace;
@@ -296,14 +359,14 @@ public sealed class WindowsExamQuestion : IExamAsk, IDisposable
         private bool _placed;
         private bool _finished;
 
-        public QuestionForm(Typefaces? faces, SetupColours colours, SetupTheme theme, int percent, bool scanRequired, bool blocked, string? explained, Func<Rectangle>? workingArea, TimeSpan settle, Action<Answer> answered)
+        public QuestionForm(Typefaces? faces, SetupColours colours, SetupTheme theme, int percent, ExamQuestionWords words, Func<Rectangle>? workingArea, TimeSpan settle, Action<Answer> answered)
         {
             _answered = answered;
             _workingArea = workingArea;
             _faces = faces;
             _percent = percent;
             _settle = settle;
-            _offersAllow = !blocked;
+            _offersAllow = words.Allow is not null;
             AutoScaleMode = AutoScaleMode.None;
 
             // The computer's own scale, which a window has before Windows makes it, and which Windows Forms' text drawing counts points in.
@@ -319,25 +382,25 @@ public sealed class WindowsExamQuestion : IExamAsk, IDisposable
             BackColor = colours.Ground;
             ForeColor = colours.Ink;
             AccessibleRole = AccessibleRole.Dialog;
-            AccessibleName = ExamQuestionCopy.Title;
+            AccessibleName = words.Title;
 
             _body = new Column { BackColor = colours.Ground };
-            _title = Words(ExamQuestionCopy.Title, _titleFace, colours.Ink, colours.Ground);
+            _title = Words(words.Title, _titleFace, colours.Ink, colours.Ground);
             _body.Controls.Add(_title);
-            foreach (string sentence in ExamQuestionCopy.Clauses(scanRequired, blocked, explained))
+            foreach (string sentence in words.Sentences)
             {
-                WrappedText words = Words(sentence, _bodyFace, colours.Muted, colours.Ground);
-                _sentences.Add(words);
-                _body.Controls.Add(words);
+                WrappedText paragraph = Words(sentence, _bodyFace, colours.Muted, colours.Ground);
+                _sentences.Add(paragraph);
+                _body.Controls.Add(paragraph);
             }
 
-            _allow = new ToesigButton(ButtonKind.Primary, theme, _buttonFace, colours) { Text = ExamQuestionCopy.AllowButton, TabIndex = 1, Visible = _offersAllow };
-            _refuse = new ToesigButton(ButtonKind.Secondary, theme, _buttonFace, colours) { Text = blocked ? ExamQuestionCopy.BlockedButton : ExamQuestionCopy.RefuseButton, TabIndex = 0 };
+            _allow = new ToesigButton(ButtonKind.Primary, theme, _buttonFace, colours) { Text = words.Allow ?? "", TabIndex = 1, Visible = _offersAllow };
+            _refuse = new ToesigButton(ButtonKind.Secondary, theme, _buttonFace, colours) { Text = words.Refuse, TabIndex = 0 };
             _allow.Click += (_, _) => Pressed(Answer.Allowed);
             _refuse.Click += (_, _) => Pressed(Answer.Refused);
             Controls.AddRange([_body, _refuse, _allow]);
 
-            // Escape presses "Not now"; nothing presses "Allow camera" for the student (ADR-0094 decision 4).
+            // Escape presses "Not now"; nothing presses the button that allows for the student (ADR-0094 decision 4).
             CancelButton = _refuse;
             AcceptButton = null;
         }
@@ -462,7 +525,7 @@ public sealed class WindowsExamQuestion : IExamAsk, IDisposable
 
         protected override bool ProcessDialogKey(Keys keyData)
         {
-            // The arrow keys never move the keyboard to "Allow camera", as a key pressed for another window could: Up, Down, Page Up, Page Down,
+            // The arrow keys never move the keyboard to the button that allows, as a key pressed for another window could: Up, Down, Page Up, Page Down,
             // Home and End scroll the words when they scroll, and Left and Right do nothing. Tab moves between the buttons.
             if ((keyData & (Keys.Alt | Keys.Control)) == Keys.None)
             {

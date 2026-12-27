@@ -216,7 +216,8 @@ internal static class StudentPanelTests
         words.Add(WindowsIndicatorDescription());
 
         // The exam's notice and its question, as the Mac's check covers its grant screen (the senior review of the question).
-        words.AddRange([.. Constants(typeof(StudentExamCopy)), .. Constants(typeof(ExamQuestionCopy)), .. ExamQuestionCopy.Clauses(scanRequired: true, blocked: true)]);
+        words.AddRange([.. Constants(typeof(StudentExamCopy)), .. Constants(typeof(ExamQuestionCopy))]);
+        words.AddRange(ExamQuestionTests.EveryQuestion().SelectMany(question => (string[])[question.Title, .. question.Sentences, question.Allow ?? "", question.Refuse]));
         foreach (ExamAllowance allowance in Enum.GetValues<ExamAllowance>())
         {
             words.Add(StudentExamCopy.Notice("Ridge High", allowance));

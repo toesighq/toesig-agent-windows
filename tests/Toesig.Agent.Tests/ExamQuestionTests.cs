@@ -58,16 +58,27 @@ internal static class ExamQuestionTests
     {
         h.Section("the question in the Mac's words with the microphone taken out, every sentence shown, saying no offered as a real choice (W35-S11-AC1, ADR-0094 decision 1)");
 
-        h.Expect(ExamQuestionCopy.Clauses(scanRequired: false, blocked: false).SequenceEqual([ExamQuestionCopy.Scope, ExamQuestionCopy.OneSession, ExamQuestionCopy.Recording, ExamQuestionCopy.RefusalIsAllowed]), "what the camera is for, that it is for this exam only, what is recorded and that saying no is allowed, in the Mac's order");
-        h.Expect(ExamQuestionCopy.Clauses(scanRequired: true, blocked: false)[2] == ExamQuestionCopy.ScanReach, "an exam that scans the room says so before it happens, where the Mac says it (W9-S2-AC3c)");
-        h.Expect(ExamQuestionCopy.Clauses(scanRequired: false, blocked: true)[^1] == ExamQuestionCopy.BlockedByComputer, "where Windows refuses the camera, the Mac's sentence saying the computer would not allow it comes last");
+        h.Expect(CameraAlone(scan: false).Sentences.SequenceEqual([ExamQuestionCopy.Scope, ExamQuestionCopy.OneSession, ExamQuestionCopy.Recording, ExamQuestionCopy.RefusalIsAllowed]), "what the camera is for, that it is for this exam only, what is recorded and that saying no is allowed, in the Mac's order");
+        h.Expect(CameraAlone(scan: true).Sentences[2] == ExamQuestionCopy.ScanReach, "an exam that scans the room says so before it happens, where the Mac says it (W9-S2-AC3c)");
+        ExamQuestionWords refusedAlone = ExamQuestionCopy.For(ExamDevice.RefusedByWindows, ExamDevice.None, scanRequired: true)!;
+        h.Expect(refusedAlone.Sentences[^1] == StudentExamCopy.CameraBlocked, "where Windows refuses the camera, the Mac's sentence saying the computer would not allow it comes last");
         string explained = PrivacySettings.Explained(PrivacyState.BlockedForDesktopApps, "camera")!;
-        IReadOnlyList<string> told = ExamQuestionCopy.Clauses(scanRequired: false, blocked: true, explained);
-        h.Expect(told[^2] == ExamQuestionCopy.BlockedByComputer && told[^1] == explained, "followed by which of Windows' settings refuses it and where it is turned on (W35-S11-AC3, explained to the family)");
-        string[] all = [ExamQuestionCopy.Title, .. ExamQuestionCopy.Clauses(true, true), ExamQuestionCopy.AllowButton, ExamQuestionCopy.RefuseButton, .. new[] { PrivacyState.BlockedForApps, PrivacyState.BlockedForDesktopApps, PrivacyState.BlockedForDevice, PrivacyState.BlockedByPolicy }.Select(state => PrivacySettings.Explained(state, "camera")!)];
-        h.Expect(!all.Any(words => words.Contains("microphone", StringComparison.OrdinalIgnoreCase)), "and not a word about a microphone, since this agent has none to open: no child is asked for something nobody can use (ADR-0091, ADR-0094)");
+        IReadOnlyList<string> told = ExamQuestionCopy.For(ExamDevice.RefusedByWindows, ExamDevice.None, scanRequired: false, explained)!.Sentences;
+        h.Expect(told[^2] == StudentExamCopy.CameraBlocked && told[^1] == explained, "followed by which of Windows' settings refuses it and where it is turned on (W35-S11-AC3, explained to the family)");
+        string[] all = [ExamQuestionCopy.Title, .. refusedAlone.Sentences, ExamQuestionCopy.AllowButton, ExamQuestionCopy.RefuseButton, .. new[] { PrivacyState.BlockedForApps, PrivacyState.BlockedForDesktopApps, PrivacyState.BlockedForDevice, PrivacyState.BlockedByPolicy }.Select(state => PrivacySettings.Explained(state, "camera")!)];
+        h.Expect(!all.Any(words => words.Contains("microphone", StringComparison.OrdinalIgnoreCase)), "and not a word about a microphone on a computer that has none: no child is asked for something nobody can use (ADR-0091, ADR-0094)");
         h.Expect(ExamQuestionCopy.Title == "Your teacher needs your camera for this exam" && ExamQuestionCopy.AllowButton == "Allow camera" && ExamQuestionCopy.RefuseButton == "Not now", "titled for the camera, with the Mac's two buttons named for it");
     }
+
+    /// <summary>Every question a child can be shown, with a scan and Windows' settings explained, for the checks that read every word.</summary>
+    internal static IEnumerable<ExamQuestionWords> EveryQuestion() =>
+        from camera in Enum.GetValues<ExamDevice>()
+        from microphone in Enum.GetValues<ExamDevice>()
+        from question in new[] { ExamQuestionCopy.For(camera, microphone, scanRequired: true, PrivacySettings.Explained(PrivacyState.BlockedForDesktopApps, "camera"), PrivacySettings.Explained(PrivacyState.BlockedForDesktopApps, "microphone")) }.OfType<ExamQuestionWords>()
+        select question;
+
+    // The question where there is a camera and no microphone.
+    private static ExamQuestionWords CameraAlone(bool scan) => ExamQuestionCopy.For(ExamDevice.Usable, ExamDevice.None, scan)!;
 
     private static void Machine(Harness h)
     {
@@ -85,7 +96,7 @@ internal static class ExamQuestionTests
             using var question = Question(ui, cameras);
             Task<ExamGrant?> asked = question.AskAsync(_asked, CancellationToken.None);
             ExamGrant? grant = asked.Wait(TimeSpan.FromSeconds(5)) ? asked.Result : null;
-            h.Expect(grant == new ExamGrant(GrantState.Unavailable, GrantState.Unavailable, detail) && question.Drawing() is null, $"{what}: the camera reported as the computer's and unavailable, saying why; no question drawn");
+            h.Expect(grant == new ExamGrant(GrantState.Unavailable, GrantState.Unavailable, detail, MicrophoneCopy.None) && grant.Detail == $"{detail}; {MicrophoneCopy.None}" && question.Drawing() is null, $"{what}: the camera reported as the computer's and unavailable, saying why; no question drawn");
         }
 
         int listed = 0;
@@ -123,7 +134,7 @@ internal static class ExamQuestionTests
         using var question = Question(ui, Lister(1));
         Task<ExamGrant?> asked = question.AskAsync(new ExamQuestion(PrivacyState.Allowed, PrivacyState.Allowed, ScanRequired: true), CancellationToken.None);
         QuestionDrawing? drawn = Drawn(question);
-        h.Expect(drawn is not null && drawn.Title == ExamQuestionCopy.Title && drawn.Sentences.SequenceEqual(ExamQuestionCopy.Clauses(true, false)), "the title and every sentence, the scan's among them, in order");
+        h.Expect(drawn is not null && drawn.Title == ExamQuestionCopy.Title && drawn.Sentences.SequenceEqual(CameraAlone(scan: true).Sentences), "the title and every sentence, the scan's among them, in order");
         h.Expect(drawn is not null && drawn.Buttons.SequenceEqual([ExamQuestionCopy.RefuseButton, ExamQuestionCopy.AllowButton]) && drawn.Focused == ExamQuestionCopy.RefuseButton, "\"Not now\" then \"Allow camera\" at the foot, \"Not now\" holding the keyboard for when the student comes to it");
         h.Expect(drawn is not null && drawn.TopMost && drawn.Area.Contains(drawn.Bounds), "above other windows, so it is seen over an exam paper, and wholly inside the work area");
         h.Expect(drawn is not null && !drawn.Active, "shown without taking the keyboard from whatever the student is typing in: a key meant for another window never reaches it");
@@ -131,9 +142,9 @@ internal static class ExamQuestionTests
         h.Expect(Alive(ui, question.Handle), "every part of it drawn in a face still alive: a face equal to one a part already has is never disposed of under it");
         h.Expect(Inked(ui, question.Handle), "the title and each sentence drawn as the layout measured them, by Windows' own text drawing: their words end where it ends them, never a band left empty under them nor a line cut off");
         h.Expect(drawn is not null && Laid(drawn, scrolled: false), "laid out as the Mac's alert: the title, each sentence whole below the last with none scrolled away, then \"Not now\" and \"Allow camera\" side by side at the foot, \"Allow camera\" on the right, all inside the window");
-        h.Expect(drawn is not null && drawn.Read.Contains((ExamQuestionCopy.Title, AccessibleRole.Dialog)) && ExamQuestionCopy.Clauses(true, false).All(sentence => drawn.Read.Contains((sentence, AccessibleRole.StaticText))), "Narrator reads it as a dialog named for its title, and each sentence as its words");
+        h.Expect(drawn is not null && drawn.Read.Contains((ExamQuestionCopy.Title, AccessibleRole.Dialog)) && CameraAlone(scan: true).Sentences.All(sentence => drawn.Read.Contains((sentence, AccessibleRole.StaticText))), "Narrator reads it as a dialog named for its title, and each sentence as its words");
         question.Press(ExamQuestionCopy.AllowButton);
-        h.Expect(asked.Wait(TimeSpan.FromSeconds(5)) && asked.Result == new ExamGrant(GrantState.Granted, GrantState.Unavailable, ExamQuestionCopy.MicrophoneNotBuilt) && question.Drawing() is null, "\"Allow camera\" pressed: the camera granted and the question gone; the microphone unavailable, since this agent has none");
+        h.Expect(asked.Wait(TimeSpan.FromSeconds(5)) && asked.Result == new ExamGrant(GrantState.Granted, GrantState.Unavailable, null, MicrophoneCopy.None) && question.Drawing() is null, "\"Allow camera\" pressed: the camera granted and the question gone; the microphone unavailable, since this computer has none");
         h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
     }
 
@@ -178,7 +189,7 @@ internal static class ExamQuestionTests
 
         using var ui = new InterfaceThread();
         using var question = Question(ui, Lister(1));
-        var refused = new ExamGrant(GrantState.Refused, GrantState.Unavailable, ExamQuestionCopy.MicrophoneNotBuilt);
+        var refused = new ExamGrant(GrantState.Refused, GrantState.Unavailable, null, MicrophoneCopy.None);
         foreach ((string what, Action<IntPtr> answer) in new (string, Action<IntPtr>)[]
         {
             ("\"Not now\" pressed", _ => question.Press(ExamQuestionCopy.RefuseButton)),
@@ -223,7 +234,7 @@ internal static class ExamQuestionTests
 
         Task<ExamGrant?> blocked = question.AskAsync(new ExamQuestion(PrivacyState.BlockedForDesktopApps, PrivacyState.Allowed, false), CancellationToken.None);
         QuestionDrawing? told = Drawn(question);
-        h.Expect(told is not null && told.Buttons.SequenceEqual([ExamQuestionCopy.BlockedButton]) && Laid(told, scrolled: false) && told.Sentences[^2] == ExamQuestionCopy.BlockedByComputer && told.Sentences[^1] == PrivacySettings.Explained(PrivacyState.BlockedForDesktopApps, "camera"), "Windows refusing the camera: the student is told the computer would not allow it and which setting to turn on, with one button and nothing to allow");
+        h.Expect(told is not null && told.Buttons.SequenceEqual([ExamQuestionCopy.BlockedButton]) && Laid(told, scrolled: false) && told.Sentences[^2] == StudentExamCopy.CameraBlocked && told.Sentences[^1] == PrivacySettings.Explained(PrivacyState.BlockedForDesktopApps, "camera"), "Windows refusing the camera: the student is told the computer would not allow it and which setting to turn on, with one button and nothing to allow");
         question.Press(ExamQuestionCopy.BlockedButton);
         h.Expect(blocked.Wait(TimeSpan.FromSeconds(5)) && blocked.Result is { Camera: GrantState.Unavailable } said && said.Detail!.Contains("Windows", StringComparison.Ordinal), "and the camera is the computer's, unavailable, never the student's refusal");
 
@@ -479,7 +490,7 @@ internal static class ExamQuestionTests
         h.Expect(Drawn(question) is { Title: ExamQuestionCopy.Title }, "the relay's start: the question on the screen, asking about the camera");
         question.Press(ExamQuestionCopy.AllowButton);
         string? grant = LiveVideoTests.Until(relay, "examGrant");
-        h.Expect(grant is not null && LiveVideoTests.Field(grant, "camera") == "GRANTED" && LiveVideoTests.Field(grant, "mic") == "UNAVAILABLE" && LiveVideoTests.Field(grant, "detail") == ExamQuestionCopy.MicrophoneNotBuilt, "the student allows it: the grant says the camera is granted and the microphone unavailable, with why");
+        h.Expect(grant is not null && LiveVideoTests.Field(grant, "camera") == "GRANTED" && LiveVideoTests.Field(grant, "mic") == "UNAVAILABLE" && LiveVideoTests.Field(grant, "detail") == MicrophoneCopy.None, "the student allows it: the grant says the camera is granted and the microphone unavailable, with why");
         h.Expect(LiveVideoTests.Until(relay, "examStartAck") is not null && Eventually.Reaches(() => camera.IsOn ? 1 : 0, 1, TimeSpan.FromSeconds(5)) && notice.Drawing().Line == StudentExamCopy.Notice("Ridge High", ExamAllowance.CameraOnly), "and the camera opens, under the notice saying it is on");
         relay.Send(Finish(first));
         h.Expect(LiveVideoTests.Until(relay, "examEndAck") is not null && !camera.IsOn, "the exam's end closes it");
@@ -611,7 +622,7 @@ internal static class ExamQuestionTests
         new(ui, () => _ridge, cameras, () => Typefaces.ForProcess(_ => { }), new IndicatorSettings(() => false, () => 100), null, TimeSpan.Zero);
 
     // The question once it is on the screen, waiting a few seconds for it.
-    private static QuestionDrawing? Drawn(WindowsExamQuestion question)
+    internal static QuestionDrawing? Drawn(WindowsExamQuestion question)
     {
         QuestionDrawing? drawn = null;
         _ = Eventually.Reaches(() => (drawn = question.Drawing()) is not null ? 1 : 0, 1, TimeSpan.FromSeconds(5));
@@ -620,11 +631,11 @@ internal static class ExamQuestionTests
 
     // Never drawn: none seen in the second after, the time a late draw would take, and none counted, so one drawn and taken down at once is
     // caught too.
-    private static bool NeverDrawn(WindowsExamQuestion question, int shows) => !Eventually.Reaches(() => question.Drawing() is not null ? 1 : 0, 1, TimeSpan.FromSeconds(1)) && question.Shows == shows;
+    internal static bool NeverDrawn(WindowsExamQuestion question, int shows) => !Eventually.Reaches(() => question.Drawing() is not null ? 1 : 0, 1, TimeSpan.FromSeconds(1)) && question.Shows == shows;
 
     // Laid out as the Mac's alert: the words at the top and the buttons below them, side by side at the foot, the filled one last, all inside
     // the window; unscrolled, the title then every sentence whole below the last.
-    private static bool Laid(QuestionDrawing drawn, bool scrolled)
+    internal static bool Laid(QuestionDrawing drawn, bool scrolled)
     {
         var client = new Rectangle(Point.Empty, drawn.Client);
         IReadOnlyList<Rectangle> sentences = drawn.SentenceBounds, buttons = drawn.ButtonBounds;
@@ -638,7 +649,7 @@ internal static class ExamQuestionTests
 
     // Whether each block of the window's words is drawn as the layout measured it: its ink ends where Windows' own text drawing, which the
     // layout measures with, ends the same words in the same box, so its lines are the lines the layout counted.
-    private static bool Inked(InterfaceThread ui, IntPtr window) => ui.Run(() =>
+    internal static bool Inked(InterfaceThread ui, IntPtr window) => ui.Run(() =>
     {
         if (Control.FromHandle(window) is not Form form)
         {
@@ -680,7 +691,7 @@ internal static class ExamQuestionTests
 
     // Whether every part of the window is drawn in a face that is still alive: a face disposed of under a part that still draws with it
     // cannot say how tall it is.
-    private static bool Alive(InterfaceThread ui, IntPtr window) => ui.Run(() =>
+    internal static bool Alive(InterfaceThread ui, IntPtr window) => ui.Run(() =>
     {
         if (Control.FromHandle(window) is not Form form)
         {

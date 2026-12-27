@@ -207,6 +207,12 @@ public sealed class RelayConnection
     public bool LiveVideo { get; set; }
 
     /// <summary>
+    /// Whether the hello says a teacher can listen in an exam (W57-S1, D293): only where this Windows has made the sound, asked once at the
+    /// agent's start, and whatever is plugged in. The same answer decides whether a child may be asked about a microphone at all.
+    /// </summary>
+    public bool ExamMicrophone { get; set; }
+
+    /// <summary>
     /// Whether the screen is locked by the agent's own reading (W50-S7-AC1) or capture is interrupted (W35-S5-AC8), asked at each beat: the
     /// beat then says <c>locked</c> instead of <c>active</c>. The session sets it.
     /// </summary>
@@ -547,7 +553,7 @@ public sealed class RelayConnection
                 break;
             case AcceptedMessage { Schema: "ServerHello" } greeting:
                 // The screen permission as the agent's hook reports it (ADR-0082 decision 7), unknown without one, and the membership held.
-                byte[] hello = AgentHello.Build(_where.Tenant, device, _agentVersion, Tier, Permission(), Held(), SignatureStatus, LiveVideo, HeldExam());
+                byte[] hello = AgentHello.Build(_where.Tenant, device, _agentVersion, Tier, Permission(), Held(), SignatureStatus, LiveVideo, HeldExam(), ExamMicrophone);
                 if (AgentHello.Problem(hello) is { } problem)
                 {
                     Say($"the agent's own hello does not meet the schema ({problem}), so it was not sent");

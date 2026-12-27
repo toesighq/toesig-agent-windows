@@ -65,6 +65,18 @@ public static class MicrophoneCopy
     /// <summary>The exam's grant: this Windows has no encoder for the sound, as an N edition without Microsoft's media features has none.</summary>
     public const string NoEncoder = "this Windows cannot make the sound (it has no AAC encoder)";
 
+    /// <summary>The exam's grant: this Windows cannot make the sound, and why, in the encoder's own words or its check's.</summary>
+    public static string NoSound(string why) => $"this Windows cannot make the sound ({why})";
+
+    /// <summary>The exam's grant: Windows refuses the camera, so nothing was asked, the microphone included.</summary>
+    public const string NotAsked = "the student was not asked about the microphone, because Windows refuses the camera";
+
+    /// <summary>The exam's grant after the agent started again: there was none to ask about, by its own record of that exam.</summary>
+    public const string NoneThen = "this computer had no microphone it could use when the student was asked";
+
+    /// <summary>The exam's grant after the agent started again with no record of the child's answer (W57-S1-AC4).</summary>
+    public const string NoRecord = "this computer kept no record of the student being asked about the microphone";
+
     public const string Gone = "this computer has no microphone now";
     public const string Refused = "Windows' privacy settings refuse the microphone to this agent";
     public const string InUse = "another program is using the microphone and will not share it";

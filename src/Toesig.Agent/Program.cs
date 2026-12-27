@@ -257,14 +257,22 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
 
         // Live video (W35-S12, ADR-0089): offered in the hello only once a hardware H.264 encoder has started on this computer, asked
         // now at a small size with no picture given to it; its frames come from the stills' own duplication of the main display.
+        string data = DevelopmentHooks.DataFolder ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Toesig");
+        string version = Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
         (int Width, int Height) checkAt = source.SizeFor(LiveVideoController.WidestPixels) ?? (1280, 720);
         string? noVideo = EncoderCheck.Run(
             () => MediaFoundationH264.Check(checkAt.Width, checkAt.Height),
-            Path.Combine(DevelopmentHooks.DataFolder ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Toesig"), "live-video-check"),
-            Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown",
+            Path.Combine(data, "live-video-check"),
+            version,
             ScreenLiveVideo.OpenPatience);
         log(noVideo is null ? "live video: a hardware H.264 encoder starts on this computer" : $"live video is not offered: {noVideo}");
         connection.LiveVideo = noVideo is null;
+
+        // The sound of an exam's microphone (W57-S1, D293): whether this Windows can make it, asked now with silence of the program's own and
+        // no microphone, under the same guards. The hello says it, and no child is asked about a microphone where it cannot.
+        string? noSound = EncoderCheck.Run(MediaFoundationAac.Check, Path.Combine(data, "exam-sound-check"), version, ScreenLiveVideo.OpenPatience, "Windows' own sound encoder");
+        log(noSound is null ? "a teacher can listen in an exam: this Windows makes the sound" : $"a teacher cannot listen in an exam on this computer: {noSound}");
+        connection.ExamMicrophone = noSound is null;
 
         // The screen's lock, the agent's own reading of its session and of the desktop that takes the input (W50-S7, D156, D168): one
         // reader, given to capture, live video and the exam camera, so nothing of the screen or the camera is sent while it says locked,
@@ -283,7 +291,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             TimeProvider.System,
             extensions,
             policy,
-            Exam(theme, connection, log, screenLock),
+            Exam(theme, connection, log, screenLock, noSound, data),
             sink => new ScreenLiveVideo(source, OpenEncoder(log), sink, connection.Tenant, () => connection.Device, TimeProvider.System, noVideo, log, screenLock));
         OpenExtensionChannel(extensions, _session, policy);
         StartUpdates(connection, _session);
@@ -377,14 +385,18 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
     }
 
     // Exam mode (W35-S11): Windows' own privacy settings read and the exam notice drawn as the Mac's (ADR-0091). The camera is the one this
-    // computer lists first (ADR-0092), its frames sent through the session under the membership it holds; the question asks the student about
-    // it, and a computer with no camera is never asked (ADR-0094). The microphone is this computer's own, open only while a teacher listens
-    // (W57). No still is taken, and nothing of either is sent, while the screen's lock says locked (W50-S7, D168). Made where the tests make
+    // computer lists first (ADR-0092), its frames sent through the session under the membership it holds. The microphone is this computer's
+    // own, open only while a teacher listens (W57). The question asks the student about whichever of the two there is, and a computer with
+    // neither is never asked (ADR-0094, W57-S1). No still is taken, and nothing of either is sent, while the screen's lock says locked (W50-S7, D168). Made where the tests make
     // it, so they drive this wiring.
-    private Toesig.Agent.Core.Exam.ExamController Exam(ThemeCache theme, RelayConnection connection, Action<string> log, IScreenLock screenLock)
+    private Toesig.Agent.Core.Exam.ExamController Exam(ThemeCache theme, RelayConnection connection, Action<string> log, IScreenLock screenLock, string? noSound, string data)
     {
         Toesig.Agent.Core.Exam.PrivacySettings privacy = Toesig.Agent.Core.Exam.PrivacySettings.ForThisUser();
-        _examQuestion = new WindowsExamQuestion(_ui!, theme.Read, WindowsExamMode.CameraList, log);
+        _examQuestion = new WindowsExamQuestion(_ui!, theme.Read, WindowsExamMode.CameraList, WindowsExamMode.MicrophoneList, () => noSound, log);
+
+        // What a child answers is kept for that exam alone (D297), and one from an exam long over is deleted now.
+        var answers = new Toesig.Agent.Core.Exam.ExamAnswers(data, TimeProvider.System, log);
+        answers.DropOld();
         (Toesig.Agent.Core.Exam.ExamController controller, _examNotice, _examCamera) = WindowsExamMode.Make(
             _ui!,
             theme.Read,
@@ -392,7 +404,8 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             WindowsExamMode.SessionCamera(MediaFoundationCamera.ForThisComputer(), () => _session, connection, TimeProvider.System, log, screenLock),
             _examQuestion,
             log,
-            notice => _examMicrophone = WindowsExamMode.SessionMicrophone(ThisComputersMicrophone.Make, MediaFoundationAac.Open, privacy.Microphone, () => _session, connection, TimeProvider.System, log, screenLock)(notice));
+            notice => _examMicrophone = WindowsExamMode.SessionMicrophone(ThisComputersMicrophone.Make, MediaFoundationAac.Open, privacy.Microphone, () => _session, connection, TimeProvider.System, log, screenLock)(notice),
+            answers);
         return controller;
     }
 

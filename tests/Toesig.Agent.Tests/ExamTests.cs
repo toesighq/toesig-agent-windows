@@ -92,8 +92,8 @@ internal static class ExamTests
         // @ac(W44-S2-AC2) The independent review before the first release to a family (W35-S18-AC6, R4-1): a resume read Windows' own microphone setting as
         // the student's answer, so the notice told the child "your teacher can listen at any time" on an agent with no microphone, and a
         // listening span would have been let in. The relay's word that the student allowed the camera covers the camera alone (ADR-0094),
-        // so a resume grants no microphone, as the question grants none.
-        h.Expect(back is { Grant: { Mic: GrantState.Unavailable, Detail: ExamQuestionCopy.MicrophoneNotBuilt } }, "a resume grants the microphone nothing, for the reason the question gives");
+        // so a resume grants no microphone. Since W57 the student's own answer, kept on this computer, is what grants one (Remembered, below).
+        h.Expect(back is { Grant: { Mic: GrantState.Unavailable, Detail: MicrophoneCopy.NoRecord } }, "a resume with no record of the student's own answer grants the microphone nothing, and says that is why");
         h.Expect(again.Events.Contains("notice: Greenside High: your camera is on for this exam, and your microphone is off") && !again.Events.Any(e => e.Contains("can listen", StringComparison.Ordinal)), "and the notice says the microphone is off, never that a teacher can listen");
         h.Expect(!resumed.MayListen(_session) && !again.Mic.IsOn, "and a listening span is refused");
 
