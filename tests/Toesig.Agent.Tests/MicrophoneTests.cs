@@ -266,7 +266,9 @@ internal static class MicrophoneTests
             throw new MicrophoneFailedException(MicrophoneCopy.For(unchecked((int)0x88890004)));
         };
         both.Next(stopped);
-        h.Expect(Off(stopped) && untold.Count == 0 && both.Sink.Count == 0 && !both.Said.Exists(line => line.StartsWith("the exam microphone stopped itself", StringComparison.Ordinal)), "a driver that fails while it is being stopped: stopped, and never said to have stopped by itself");
+
+        // Waited for in the log, which has its word before anybody is told: off alone comes earlier than either.
+        h.Expect(Off(stopped) && Eventually.Reaches(() => both.Said.Contains("the exam microphone closed") ? 1 : 0, 1) && untold.Count == 0 && both.Sink.Count == 0 && !both.Said.Exists(line => line.StartsWith("the exam microphone stopped itself", StringComparison.Ordinal)), "a driver that fails while it is being stopped: stopped, and never said to have stopped by itself");
 
         // One that gives nothing for four seconds and then a packet has not failed: the five seconds begin again.
         var pausing = new Situation();
@@ -350,7 +352,9 @@ internal static class MicrophoneTests
         Task<string?> heard = Task.Run(pressed.Wait);
         bool waits = !ReferenceEquals(pressed, unplugged) && !heard.Wait(TimeSpan.FromMilliseconds(200)) && failing.Source.Opens == 1;
         failing.Source.HoldClose.Set();
-        h.Expect(closing && waits && heard.Wait(TimeSpan.FromSeconds(5)) && heard.Result is null && failing.Source.Opens == 2 && slow.IsOn && Eventually.Reaches(() => stopped.Count, 1) && ReferenceEquals(stopped[0], unplugged) && failing.Source.Misuse.Count == 0, "unplugged, and Listen pressed again while the driver still lets go: a new opening, which waits its turn, and only the first is said to have stopped");
+        string? answered = heard.Wait(TimeSpan.FromSeconds(5)) ? heard.Result : "no answer";
+        bool first = Eventually.Reaches(() => stopped.Count, 1) && ReferenceEquals(stopped[0], unplugged);
+        h.Expect(closing && waits && answered is null && failing.Source.Opens == 2 && slow.IsOn && first && failing.Source.Misuse.Count == 0, $"unplugged, and Listen pressed again while the driver still lets go: a new opening, which waits its turn, and only the first is said to have stopped (letting go {closing}, waited {waits}, then {answered ?? "opened"}, opened {failing.Source.Opens} times, on {slow.IsOn}, the first said {first}, {failing.Source.Misuse.Count} misuses; {string.Join(" / ", failing.Said)})");
         _ = turn.Wait(TimeSpan.FromSeconds(10));
 
         var situation = new Situation();
@@ -920,17 +924,36 @@ internal static class MicrophoneTests
         _ = Sound(relay);
         var keeping = new ManualResetEventSlim();
         source.HoldClose = keeping;
-        relay.Send(Under(here, $$"""{"type":"release","membershipId":"{{_member:D}}","releasedAt":"2026-12-04T05:55:00.000Z","reason":"proctor","effects":["CAPTURE_STOP","INDICATOR_CLEAR"]}"""));
+        string owing = Under(here, $$"""{"type":"release","membershipId":"{{_member:D}}","releasedAt":"2026-12-04T05:55:00.000Z","reason":"proctor","effects":["CAPTURE_STOP","INDICATOR_CLEAR"]}""");
+        relay.Send(owing);
         string? owed = LiveVideoTests.Until(relay, "releaseAck");
-        source.HoldClose = null;
-        keeping.Set();
-        h.Expect(owed is not null && owed.Contains("\"effect\":\"CAPTURE_STOP\"", StringComparison.Ordinal) && Off(microphone) && built.HeldExam == last, "a release while a driver will not let go says that not everything stopped, and is owed");
+        h.Expect(owed is not null && owed.Contains("\"effect\":\"CAPTURE_STOP\"", StringComparison.Ordinal) && microphone.IsOn && built.HeldExam == last, "a release while a driver will not let go says that not everything stopped, and is owed");
         relay.Send(Under(elsewhere, admit));
         _ = LiveVideoTests.Until(relay, "admitAck");
         opens = source.Opens;
         relay.Send(Under(elsewhere, Listen(last, "span-8")));
         string? other = LiveVideoTests.Until(relay, "listenFailed");
-        h.Expect(other is not null && LiveVideoTests.Field(other, "detail") == "the exam running is another membership's" && source.Opens == opens && !microphone.IsOn, "listening asked in another room's name for the exam that is running: refused, said, and nothing opened (" + (other is null ? "nothing was said" : LiveVideoTests.Field(other, "detail")) + ")");
+        h.Expect(other is not null && LiveVideoTests.Field(other, "detail") == "the exam running is another membership's" && source.Opens == opens, "listening asked in another room's name for the exam that is running: refused, said, and nothing opened (" + (other is null ? "nothing was said" : LiveVideoTests.Field(other, "detail")) + ")");
+
+        // The first room's release, sent again while the next one is held: still owed while the driver holds on, and then confirmed with
+        // the microphone let go and the old exam's notice off the next room's screen.
+        relay.Send(owing);
+        string? still = LiveVideoTests.Until(relay, "releaseAck");
+        h.Expect(still is not null && still.Contains("\"effect\":\"CAPTURE_STOP\"", StringComparison.Ordinal) && microphone.IsOn && notice.IsShowing, "that release sent again with the next room held and the microphone still not let go: not confirmed, and its notice stays");
+        source.HoldClose = null;
+        keeping.Set();
+        bool freed = Off(microphone);
+        relay.Send(owing);
+        string? done = LiveVideoTests.Until(relay, "releaseAck");
+        h.Expect(freed && done is not null && !done.Contains("\"failed\":[{", StringComparison.Ordinal) && built.HeldExam is null && !notice.IsShowing && source.Open == 0, "once Windows has let go, it is confirmed, and the old exam's notice is off the next room's screen");
+
+        // And the next room's own exam is not touched by it, however late it comes once more.
+        Guid theirs = Guid.NewGuid();
+        relay.Send(Under(elsewhere, Begin(theirs)));
+        _ = LiveVideoTests.Until(relay, "examStartAck");
+        relay.Send(owing);
+        string? late = LiveVideoTests.Until(relay, "releaseAck");
+        h.Expect(late is not null && !late.Contains("\"failed\":[{", StringComparison.Ordinal) && built.HeldExam == theirs && notice.IsShowing && built.MayListen, "the same release once more, during the next room's own exam: confirmed, and that exam goes on");
 
         stop.Cancel();
         h.Expect(running.Wait(TimeSpan.FromSeconds(10)) && ui.Faults == 0 && source.Misuse.Count == 0, "and the link ends when the agent stops, the device never misused: " + string.Join(", ", source.Misuse));

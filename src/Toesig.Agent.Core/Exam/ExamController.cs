@@ -624,20 +624,39 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                 _newestToHear = null;
             }
 
-            CloseMicrophone();
-            camera.Close();
-            string? notCleared = camera.IsOn || microphone.IsOn ? "a device is still on" : notice.Clear();
-            bool stopped = !camera.IsOn && !microphone.IsOn && notCleared is null && !notice.IsShowing;
-            if (stopped)
-            {
-                _active = null;
-                _examHeld = false;
-                _allowance = ExamAllowance.Neither;
-                _grant = null;
-            }
-
-            return stopped;
+            return Stopped();
         }
+    }
+
+    /// <summary>
+    /// A release sent again for a membership this computer has already left for another: what is still on of that membership's own exam, as a
+    /// driver that did not let go in time leaves it, stopped and its notice taken down. True when nothing of it is on, also when there was
+    /// nothing: the exam of the membership held now is never touched (the second security review of W57, 1).
+    /// </summary>
+    public bool StopLeftOver(Guid membership)
+    {
+        lock (_gate)
+        {
+            return _active is not { } left || left.Membership != membership || Stopped();
+        }
+    }
+
+    // Both devices stopped and the notice cleared, under the gate; the exam forgotten once all of it went. True when it did.
+    private bool Stopped()
+    {
+        CloseMicrophone();
+        camera.Close();
+        string? notCleared = camera.IsOn || microphone.IsOn ? "a device is still on" : notice.Clear();
+        bool stopped = !camera.IsOn && !microphone.IsOn && notCleared is null && !notice.IsShowing;
+        if (stopped)
+        {
+            _active = null;
+            _examHeld = false;
+            _allowance = ExamAllowance.Neither;
+            _grant = null;
+        }
+
+        return stopped;
     }
 
     // A start that asks and opens nothing, every effect failed for the reason given, and no grant reported as anyone's answer.

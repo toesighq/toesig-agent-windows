@@ -62,6 +62,9 @@ internal sealed class StandInMicrophones
     /// <summary>Set once a close that is held has begun.</summary>
     public ManualResetEventSlim Closing { get; } = new();
 
+    /// <summary>Run as the device is being let go, on the thread that lets it go: what else happens on the computer in that moment.</summary>
+    public Action? WhileClosed { get; set; }
+
     public IMicrophoneSource Make() => new One(this);
 
     private InvalidOperationException Wrong(string what)
@@ -150,6 +153,8 @@ internal sealed class StandInMicrophones
                 _running = false;
                 _ = Interlocked.Decrement(ref all._open);
             }
+
+            all.WhileClosed?.Invoke();
         }
 
         private void Own(string what)

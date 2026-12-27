@@ -391,8 +391,6 @@ public sealed class AgentSession : IFrameSink, IDisposable
         // independent review, W35-S18-AC6, R2-2).
         Guid? holding = _effects.Held is { IsActive: true } still ? still.Id : _effects.Admitted?.Membership;
 
-        // What the child answered for an exam is kept no longer than consent is (W57-S1-AC4).
-        _exam?.ForgetAnswers();
         if (holding is { } id)
         {
             _log("a withdrawal arrived while a membership was still held or admitted, so it is let go on this computer before anything else");
@@ -418,6 +416,10 @@ public sealed class AgentSession : IFrameSink, IDisposable
                 _log("letting the membership go for the withdrawal, the exam's camera or microphone did not stop, or its notice did not clear");
             }
         }
+
+        // What the child answered for an exam is kept no longer than consent is (W57-S1-AC4): forgotten after the exam is stopped, so an
+        // answer written in the same moment goes with it, as at a release.
+        _exam?.ForgetAnswers();
 
         (string headline, IReadOnlyList<string> paragraphs) = WithdrawalCopy.FromServer(Text(body, "headline"), Text(body, "body"));
         _log("consent was withdrawn: supervision has stopped on this computer, and the household is told why");
@@ -1155,12 +1157,13 @@ public sealed class AgentSession : IFrameSink, IDisposable
         _releasing = membership;
 
         // Only a release of the membership held, or with none held, stops what runs for it: an earlier membership's release sent again late
-        // never stops the exam or the live video of the one held now (the senior review of the whole of W35, L4).
+        // never stops the exam or the live video of the one held now (the senior review of the whole of W35, L4). What a slow driver still
+        // holds of the earlier one's own exam is stopped, and until Windows has let it go that release is not confirmed (W57).
         bool forHeld = _effects.Held is not { IsActive: true } held || held.Id == membership;
         // Guarded, so nothing either throws keeps the release's own effects from running or its acknowledgement from going: a throw is taken as
         // not stopped, the release stays owed and is sent again (the independent review, W35-S18-AC6, R2-1).
         string? videoRunning = forHeld ? Guarded(() => _video?.StopAll(), "stopping live video threw", "stopping live video for the release") : null;
-        bool examStopped = !forHeld || Guarded(() => _exam?.StopForRelease() ?? true, false, "stopping the exam for the release");
+        bool examStopped = Guarded(() => _exam is not { } exam || (forHeld ? exam.StopForRelease() : exam.StopLeftOver(membership)), false, "stopping the exam for the release");
         EffectOutcome outcome = _effects.ApplyRelease(membership, Effects(body));
         string? notStopped = (examStopped, videoRunning) switch
         {

@@ -442,12 +442,14 @@ internal static class MicrophoneQuestionTests
         using var relay = new TestRelay(authority, TestRelay.Greeting("10", "300"), answer: text => LiveVideoTests.Field(text, "type") == "hello" ? admit : null);
         using var ui = new InterfaceThread();
         Guid exam = Guid.NewGuid(), refused = Guid.NewGuid();
+        StandInMicrophones? device = null;
 
         void Agent(Action<WindowsExamQuestion, AgentSession> through, bool last)
         {
             var connection = new RelayConnection(where, store, "0.1.0", null, relay.Connect, null) { ScreenPermission = () => "granted", ExamMicrophone = true };
             using var question = new WindowsExamQuestion(ui, () => _ridge, Cameras(0), () => null, IndicatorSettings.Windows, null, TimeSpan.Zero, null, Lister(1));
             var source = new StandInMicrophones();
+            device = source;
             AgentSession? session = null;
             ExamMicrophone? hears = null;
             (ExamController controller, WindowsExamNotice made, _) = WindowsExamMode.Make(
@@ -543,8 +545,20 @@ internal static class MicrophoneQuestionTests
                 question.Press("Allow microphone");
                 _ = LiveVideoTests.Until(relay, "examStartAck");
                 bool kept = Eventually.Reaches(() => File.Exists(Path.Combine(folder, ExamAnswers.FileName)) ? 1 : 0, 1);
+                relay.Send(Listen(withdrawn, "span-4"));
+                kept &= Heard(relay);
+
+                // While the exam is being stopped the answer is written once more, as one given in that moment is.
+                int written = 0;
+                device!.WhileClosed = () =>
+                {
+                    new ExamAnswers(folder, TimeProvider.System).Keep(new ExamAnswer(withdrawn, GrantState.Unavailable, GrantState.Granted));
+                    _ = Interlocked.Increment(ref written);
+                };
+                int told = 0;
+                built.Withdrawn += (_, _) => Interlocked.Increment(ref told);
                 relay.Send(AgentSessionTests.Withdraw());
-                h.Expect(kept && Eventually.Reaches(() => File.Exists(Path.Combine(folder, ExamAnswers.FileName)) ? 0 : 1, 1) && Eventually.Reaches(() => built.MicrophoneIsOpen || built.MayListen ? 0 : 1, 1), "consent withdrawn: the child's answer is kept no longer, and nobody can listen");
+                h.Expect(kept && Eventually.Reaches(() => Volatile.Read(ref told), 1) && Volatile.Read(ref written) == 1 && !File.Exists(Path.Combine(folder, ExamAnswers.FileName)) && !built.MicrophoneIsOpen && !built.MayListen, "consent withdrawn while a teacher listens: the microphone is let go, nobody can listen and the child's answer is kept no longer, one given in that very moment included");
             },
             last: false);
     }
