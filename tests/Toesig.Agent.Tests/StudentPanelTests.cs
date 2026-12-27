@@ -390,8 +390,8 @@ internal static class StudentPanelTests
     /// @ac(W57-S4-AC2) The menu opened as a child opens it, by the messages that Windows sends an icon that is clicked, from the first click after
     /// the agent starts. Until W57 the first opened nothing: Windows Forms calls off the opening of a menu that is empty unless it is told
     /// otherwise, and this one is filled as it opens. Every other test here fills it first and so could not see it. The pointer is in the
-    /// screen's bottom right corner for each click, where the icon is, and is put back: a menu opens where the pointer is, and one whose place was
-    /// worked out while it was empty, or shorter, would run off the screen there.
+    /// screen's bottom right corner for each click, where the icon is, and is put back: a menu opens where the pointer is, and it has to be whole on
+    /// the screen there, from empty and when it has grown since it was last open.
     /// </summary>
     private static void FirstClick(Harness h)
     {
@@ -399,7 +399,8 @@ internal static class StudentPanelTests
         foreach (bool right in new[] { false, true })
         {
             string click = right ? "a right click" : "a click";
-            var situation = new PanelSituation(true);
+            var room = new Admission(Guid.NewGuid(), CaptureScope.FullDesktop, "Grade 9 Mathematics", null);
+            var situation = new PanelSituation(true, room, null, true, "Ms Dube", MayListen: true, MicrophoneOn: true);
             using var ui = new InterfaceThread();
             using var icon = new WindowsStatusIcon(ui, () => situation, () => _school, () => 0);
             uint thread = ui.Run(WindowMessages.GetCurrentThreadId);
@@ -425,10 +426,11 @@ internal static class StudentPanelTests
             }
 
             string[] opened = Opened();
-            h.Expect(opened.SequenceEqual(StudentPanel.Build(_school, situation).Lines), $"the first time, {click} opens the menu, whole and on the screen{Not(opened)}");
-            situation = new PanelSituation(true, new Admission(Guid.NewGuid(), CaptureScope.FullDesktop, "Grade 9 Mathematics", null), null, true, "Ms Dube", MayListen: true, MicrophoneOn: true);
+            int lines = opened.Length;
+            h.Expect(opened.SequenceEqual(StudentPanel.Build(_school, situation).Lines), $"the first time, a teacher listening, {click} opens the menu, whole and on the screen{Not(opened)}");
+            situation = new PanelSituation(false, room with { Watchers = "Ms Dube and Mr Naidoo" }, null, true, "Ms Dube", Away: true, MayListen: true);
             opened = Opened();
-            h.Expect(opened.SequenceEqual(StudentPanel.Build(_school, situation).Lines), $"and the next time, a teacher listening by then, {click} opens it with what is so now{Not(opened)}");
+            h.Expect(opened.Length > lines && opened.SequenceEqual(StudentPanel.Build(_school, situation).Lines), $"and the next time, with more to say, {click} opens it with what is so now, whole again{Not(opened)}");
             h.Expect(ui.Faults == 0, "and nothing on the interface thread failed");
         }
     }
