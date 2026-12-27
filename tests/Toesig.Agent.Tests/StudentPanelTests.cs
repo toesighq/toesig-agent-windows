@@ -104,6 +104,8 @@ internal static class StudentPanelTests
         h.Expect(System.Text.RegularExpressions.Regex.Count(program, @"session\.MayListen") == 2 && System.Text.RegularExpressions.Regex.Count(program, @"session\.MicrophoneIsOpen") == 2, "and whether a teacher may listen and whether the microphone is open, in a room and out of one, the same way");
     }
 
+    // @ac(W55-S1-AC1) The line for a browser without Toesig is true of one it was never added to and of one where it is switched off, and says
+    // what to do about each (D242, W54-S8-AC1).
     // @ac(W50-S4-AC1) @ac(W50-S3-AC3) The family's two lines about browsers, the Mac's own (StudentPanelCopy.browsersWithoutToesig and
     // privateWindowsNotAllowed, W48-S8-AC2 and W48-S11-AC2), word for word: a supported browser open a minute with no Toesig in it, and a
     // browser whose private windows Toesig may not run in. During a room, connected, each also says the teacher can see it (the owner's
@@ -115,12 +117,12 @@ internal static class StudentPanelTests
 
         (string[] Browsers, bool InRoom, string Expected)[] without =
         [
-            (["Firefox"], false, "Toesig is not in Firefox, so your school's website rules do not apply in it. Your school adds Toesig to a browser in person: ask them to add it to Firefox."),
-            (["Firefox", "Opera"], false, "Toesig is not in Firefox or Opera, so your school's website rules do not apply in them. Your school adds Toesig to a browser in person: ask them to add it to Firefox and Opera."),
-            (["Firefox", "Opera", "Arc"], false, "Toesig is not in Firefox, Opera or Arc, so your school's website rules do not apply in them. Your school adds Toesig to a browser in person: ask them to add it to Firefox, Opera and Arc."),
-            (["Firefox"], true, "Toesig is not in Firefox, so your school's website rules do not apply in it, and your teacher can see that. Your school adds Toesig to a browser in person: ask them to add it to Firefox."),
-            (["Firefox", "Opera"], true, "Toesig is not in Firefox or Opera, so your school's website rules do not apply in them, and your teacher can see that. Your school adds Toesig to a browser in person: ask them to add it to Firefox and Opera."),
-            (["Firefox", "Opera", "Arc"], true, "Toesig is not in Firefox, Opera or Arc, so your school's website rules do not apply in them, and your teacher can see that. Your school adds Toesig to a browser in person: ask them to add it to Firefox, Opera and Arc."),
+            (["Firefox"], false, "Toesig is not running in Firefox, so your school's website rules do not apply in it. If Toesig is switched off in Firefox, switch it on again. If it was never added, ask your school: they add it in person."),
+            (["Firefox", "Opera"], false, "Toesig is not running in Firefox or Opera, so your school's website rules do not apply in them. If Toesig is switched off in one of them, switch it on again. If it was never added, ask your school: they add it in person."),
+            (["Firefox", "Opera", "Arc"], false, "Toesig is not running in Firefox, Opera or Arc, so your school's website rules do not apply in them. If Toesig is switched off in one of them, switch it on again. If it was never added, ask your school: they add it in person."),
+            (["Firefox"], true, "Toesig is not running in Firefox, so your school's website rules do not apply in it, and your teacher can see that. If Toesig is switched off in Firefox, switch it on again. If it was never added, ask your school: they add it in person."),
+            (["Firefox", "Opera"], true, "Toesig is not running in Firefox or Opera, so your school's website rules do not apply in them, and your teacher can see that. If Toesig is switched off in one of them, switch it on again. If it was never added, ask your school: they add it in person."),
+            (["Firefox", "Opera", "Arc"], true, "Toesig is not running in Firefox, Opera or Arc, so your school's website rules do not apply in them, and your teacher can see that. If Toesig is switched off in one of them, switch it on again. If it was never added, ask your school: they add it in person."),
         ];
         foreach ((string[] browsers, bool inRoom, string expected) in without)
         {

@@ -303,6 +303,7 @@ internal static class ChatTests
             chat.Received("m" + i, "Ms Dube", $"Line {i} of a conversation long enough to fill the transcript.", toWholeRoom: false);
         }
 
+        h.Expect(TaskbarPictures.AreToesigs(ui), "in the taskbar the chat has Toesig's picture");
         (int scrolled, int most) = panel.ScrollPosition();
         h.Expect(most > 0 && scrolled >= most - 10, "a conversation longer than the transcript is drawn at its end");
         panel.ScrollToTop();

@@ -10,6 +10,10 @@
          must declare per-monitor awareness and the tests read it there (W35-S4-AC6, ADR-0072). The interface thread sets the same. -->
     <NoWarn>$(NoWarn);WFO0003</NoWarn>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Toesig's own picture and name wherever Windows shows this program to a family: Settings, SmartScreen's question, the taskbar and the
+         list of what starts at sign-in, which reads a program's description, set from this title (W55-S3). -->
+    <ApplicationIcon>../Toesig.ico</ApplicationIcon>
+    <AssemblyTitle>Toesig</AssemblyTitle>
     <!-- .NET's startup hooks refused (ADR-0072 item 1, after the fifth milestone's security review, L4): the variable that names
          them cannot load code into a shipped program. .NET's profiler variables still can, accepted in ADR-0072's consequences. -->
     <StartupHookSupport>false</StartupHookSupport>

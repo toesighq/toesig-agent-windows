@@ -37,7 +37,7 @@ public enum EnrolmentOutcome
     /// <summary>The server's certificate did not validate, or an authority's key matched and it could not be shown not revoked.</summary>
     CertificateRefused,
 
-    /// <summary>The server could not be reached, or did not answer in time.</summary>
+    /// <summary>The server could not be reached.</summary>
     Unreachable,
 
     /// <summary>The server answered with a failure of its own.</summary>
@@ -58,7 +58,7 @@ public enum EnrolmentOutcome
     /// <summary>The connection could not be made secure for a reason below the agent's own check, which refused nothing (W35-S22-AC11).</summary>
     ConnectionNotSetUp,
 
-    /// <summary>The server was reached and did not answer within the enrolment's wait (W35-S22-AC10).</summary>
+    /// <summary>No answer within the enrolment's wait, whether or not the server was reached, which is not known (W35-S22-AC10, W55-S2-AC1).</summary>
     TimedOut,
 
     /// <summary>
@@ -267,7 +267,7 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
         }
         catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
         {
-            // Only the enrolment's own wait running out is a server that did not answer in time; anything else given up, a connection
+            // Only the enrolment's own wait running out is no answer in time (W55-S2-AC1); anything else given up, a connection
             // that never opened, is one that could not be reached (W35-S22-AC10, told apart as the Mac tells them, W15-S1-AC1).
             bool waited = timeout.IsCancellationRequested;
             log?.Invoke(waited ? "the school's server did not answer the enrolment in time" : "the connection to the school's server was given up before it was made");

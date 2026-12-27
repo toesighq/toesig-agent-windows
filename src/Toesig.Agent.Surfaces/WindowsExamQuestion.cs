@@ -378,6 +378,7 @@ public sealed class WindowsExamQuestion : IExamAsk, IDisposable
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = true;
+            Icon = ToesigIcon.Shared;
             StartPosition = FormStartPosition.Manual;
             BackColor = colours.Ground;
             ForeColor = colours.Ink;

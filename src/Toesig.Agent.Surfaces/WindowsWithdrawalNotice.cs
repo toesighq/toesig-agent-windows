@@ -168,6 +168,7 @@ public sealed class WindowsWithdrawalNotice : IDisposable
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = true;
+            Icon = ToesigIcon.Shared;
             StartPosition = FormStartPosition.Manual;
             BackColor = colours.Ground;
             ForeColor = colours.Ink;

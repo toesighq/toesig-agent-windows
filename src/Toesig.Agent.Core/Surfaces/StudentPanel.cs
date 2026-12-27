@@ -294,16 +294,18 @@ public static class StudentPanelCopy
     public static string AwayLine(string teacher) => $"You told {teacher} you are stepping away. Your screen is still being watched while you are gone.";
 
     /// <summary>
-    /// A supported browser open for a minute with no Toesig extension in it (W50-S4-AC1): the Mac's own words (browsersWithoutToesig,
-    /// W48-S8-AC2), a statement and never a button, with the one step that adds it. During a room it also says the teacher can see it
-    /// (the owner's D191), which is true: the proctor's card lists that browser as running without the extension.
+    /// A supported browser open for a minute with no Toesig extension running in it (W50-S4-AC1): the Mac's own words
+    /// (browsersWithoutToesig, W54-S8-AC1), a statement and never a button. It cannot tell a browser Toesig was never added to from one
+    /// where it is switched off, so it says what to do about each (the owner's D242, W55-S1-AC1). During a room it also says the teacher
+    /// can see it (the owner's D191), which is true: the proctor's card lists that browser as running without the extension.
     /// </summary>
     public static string BrowsersWithoutToesig(IReadOnlyList<string> browsers, bool inRoom)
     {
         ArgumentNullException.ThrowIfNull(browsers);
-        string them = browsers.Count == 1 ? "it" : "them";
-        return $"Toesig is not in {Listed(browsers, "or")}, so your school's website rules do not apply in {them}{TeacherCanSee(inRoom)}. "
-            + $"Your school adds Toesig to a browser in person: ask them to add it to {Listed(browsers, "and")}.";
+        string either = Listed(browsers, "or");
+        bool one = browsers.Count == 1;
+        return $"Toesig is not running in {either}, so your school's website rules do not apply in {(one ? "it" : "them")}{TeacherCanSee(inRoom)}. "
+            + $"If Toesig is switched off in {(one ? either : "one of them")}, switch it on again. If it was never added, ask your school: they add it in person.";
     }
 
     /// <summary>

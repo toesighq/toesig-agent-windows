@@ -22,4 +22,9 @@
     <EmbeddedResource Include="Fonts/OFL-Plus-Jakarta-Sans.txt" LogicalName="Toesig.Agent.Surfaces.Fonts.OFL-Plus-Jakarta-Sans.txt" />
     <EmbeddedResource Include="Fonts/OFL-JetBrains-Mono.txt" LogicalName="Toesig.Agent.Surfaces.Fonts.OFL-JetBrains-Mono.txt" />
   </ItemGroup>
+
+  <!-- Toesig's picture, for the windows that have a place in the taskbar: Windows Forms gives a window its own picture, not the program's. -->
+  <ItemGroup>
+    <EmbeddedResource Include="../Toesig.ico" LogicalName="Toesig.Agent.Surfaces.Toesig.ico" />
+  </ItemGroup>
 </Project>

@@ -173,6 +173,7 @@ public sealed class SetupWindow : Form
         _scaledFor = DeviceDpi;
 
         Text = "Toesig setup";
+        Icon = ToesigIcon.Shared;
         AutoScaleMode = AutoScaleMode.None;
         StartPosition = FormStartPosition.CenterScreen;
         KeyPreview = true;

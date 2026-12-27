@@ -135,9 +135,9 @@ internal static class EnrolmentTests
         DeviceAnswer[] refusals = [DeviceAnswer.CertificateRefused, DeviceAnswer.ServerNotRecognised, DeviceAnswer.ConnectionNotSetUp];
         h.Expect(refusals.Select(SetupCopy.ForAnswer).SequenceEqual(three) && !refusals.Any(answer => SetupCopy.ForAnswer(answer).Contains(SetupCopy.NothingSetUpYet, StringComparison.Ordinal)), "after a code is redeemed the same three are said without saying nothing has been set up, which would no longer be true");
 
-        // @ac(W35-S22-AC10) A server reached that never answers: the enrolment's own wait runs out, and that is said in the Mac's words for
-        // a server that did not answer in time (W15-S1-AC1), never as one that could not be reached. The listener takes the connection into
-        // its queue and nothing ever answers it.
+        // @ac(W35-S22-AC10) @ac(W55-S2-AC1) No answer in time: the enrolment's own wait runs out, and that is said in the Mac's words for a
+        // server that has not answered (W15-S1-AC1), never as one that could not be reached, and never as one that was, because a wait that ran
+        // out shows neither (W54-S7-AC6). The listener takes the connection into its queue and nothing ever answers it.
         var silent = new TcpListener(IPAddress.Loopback, 0);
         silent.Start();
         try
@@ -146,7 +146,8 @@ internal static class EnrolmentTests
             var watch = System.Diagnostics.Stopwatch.StartNew();
             EnrolmentResult quiet = Redeem(roots, new CredentialStore(Path.Combine(folder, "told-quiet", "credential")), (_, cancel) => TestHttpsServer.Open(port, cancel), Code, out List<string> quietSaid, wait: TimeSpan.FromSeconds(2));
             watch.Stop();
-            h.Expect(quiet.Outcome == EnrolmentOutcome.TimedOut && SetupCopy.ForEnrolment(quiet) == $"{SetupCopy.ServerTimedOut} {SetupCopy.CodeMayBeUsed}", $"a server reached that never answers: not answered in time, in the Mac's words, never 'could not reach' ({quiet.Outcome})");
+            h.Expect(quiet.Outcome == EnrolmentOutcome.TimedOut && SetupCopy.ForEnrolment(quiet) == $"{SetupCopy.ServerTimedOut} {SetupCopy.CodeMayBeUsed}", $"no answer in time: said as that, in the Mac's words ({quiet.Outcome})");
+            h.Equal(SetupCopy.ServerTimedOut, "The school's server has not answered in time. It may be busy, or this computer may not be able to reach it just now. Check that this computer is online, wait a few minutes and try again. If it keeps happening, tell the school.", "word for word as the Mac says it: it claims neither that the server was reached nor that it could not be (W55-S2-AC1)");
             h.Expect(!SetupCopy.ForEnrolment(quiet).Contains(SetupCopy.NothingSetUpYet, StringComparison.Ordinal), "and never that nothing has been set up, since the server may have taken the code before its answer was lost");
             h.Expect(watch.Elapsed < TimeSpan.FromSeconds(10) && quietSaid.Any(line => line.Contains("did not answer the enrolment in time", StringComparison.Ordinal)), $"once the wait has run out, and said so in the log ({watch.Elapsed.TotalSeconds:0.0} s)");
             h.Expect(SetupCopy.ForEnrolment(quiet) != SetupCopy.ForEnrolment(new EnrolmentResult(EnrolmentOutcome.Unreachable)) && SetupCopy.ForAnswer(DeviceAnswer.TimedOut) == SetupCopy.ServerTimedOut, "and it is not the sentence for a server that could not be reached, before a code or after it");

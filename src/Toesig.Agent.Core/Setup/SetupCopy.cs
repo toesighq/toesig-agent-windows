@@ -208,10 +208,10 @@ public static class SetupCopy
     public const string NothingSetUpYet = "Nothing has been set up yet.";
 
     /// <summary>
-    /// Reached, and no answer within the wait, in the Mac's words (W35-S22-AC10, W15-S1-AC1): told apart from a server that could not be
-    /// reached, since the one sends the parent to wait and the other to their connection.
+    /// No answer within the wait, in the Mac's words (W35-S22-AC10, W54-S7-AC6, W55-S2-AC1): whether the server was reached is not known, so
+    /// it says only that no answer has come. Told apart from a server that could not be reached, which is known and is about the connection.
     /// </summary>
-    public const string ServerTimedOut = "The school's server was reached but did not answer in time. That is usually the server being busy rather than anything on this computer. Wait a few minutes and try again. If it keeps happening, tell the school.";
+    public const string ServerTimedOut = "The school's server has not answered in time. It may be busy, or this computer may not be able to reach it just now. Check that this computer is online, wait a few minutes and try again. If it keeps happening, tell the school.";
 
     /// <summary>After an enrolment that was not answered in time: the server may have taken the code before its answer was lost.</summary>
     public const string CodeMayBeUsed = "If the code is refused when you try again, it may have been used before the answer was lost: please ask the school for a new one.";

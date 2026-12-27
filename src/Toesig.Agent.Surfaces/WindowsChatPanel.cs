@@ -449,6 +449,7 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
             MinimizeBox = false;
             MaximizeBox = false;
             ShowInTaskbar = true;
+            Icon = ToesigIcon.Shared;
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
             BackColor = colours.Surface;

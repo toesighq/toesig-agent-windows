@@ -358,6 +358,7 @@ internal static class ExamQuestionTests
         using var question = new WindowsExamQuestion(ui, () => _ridge, Lister(1), () => Typefaces.ForProcess(_ => { }), new IndicatorSettings(() => false, () => 100), null, WindowsExamQuestion.Settling);
         Task<ExamGrant?> asked = question.AskAsync(_asked, CancellationToken.None);
         _ = Drawn(question);
+        h.Expect(TaskbarPictures.AreToesigs(ui), "in the taskbar it has Toesig's picture");
         question.Press(ExamQuestionCopy.AllowButton);
         question.Press(ExamQuestionCopy.RefuseButton);
         Posted(ui, question.Handle, KeyDown, 0x1B);

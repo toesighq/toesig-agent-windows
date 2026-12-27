@@ -36,7 +36,7 @@ public enum DeviceAnswer
     /// <summary>The server's certificate did not validate, or an authority's key matched and it could not be shown not revoked.</summary>
     CertificateRefused,
 
-    /// <summary>The server could not be reached, or did not answer in time.</summary>
+    /// <summary>The server could not be reached.</summary>
     Unreachable,
 
     /// <summary>Any other answer, or one not as the protocol says.</summary>
@@ -48,7 +48,7 @@ public enum DeviceAnswer
     /// <summary>The connection could not be made secure for a reason below the agent's own check, which refused nothing (W35-S22-AC11).</summary>
     ConnectionNotSetUp,
 
-    /// <summary>The server was reached and did not answer within the call's wait (W35-S22-AC10).</summary>
+    /// <summary>No answer within the call's wait, whether or not the server was reached, which is not known (W35-S22-AC10, W55-S2-AC1).</summary>
     TimedOut,
 }
 
@@ -245,7 +245,7 @@ public sealed class DeviceClient(LaunchConfiguration where, CredentialStore stor
         }
         catch (OperationCanceledException) when (!cancel.IsCancellationRequested && within.IsCancellationRequested)
         {
-            // The call's own wait ran out: a server that did not answer in time, never one that could not be reached (W35-S22-AC10).
+            // The call's own wait ran out: no answer in time, said as that and never as a server that could not be reached (W35-S22-AC10).
             log?.Invoke("setup's call to the school's server was not answered in time");
             return (DeviceAnswer.TimedOut, null);
         }

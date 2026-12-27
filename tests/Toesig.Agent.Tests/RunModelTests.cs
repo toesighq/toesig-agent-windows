@@ -70,6 +70,13 @@ internal static class RunModelTests
             List<string> carried = ManifestProblems(EmbeddedManifest(image));
             h.Expect(carried.Count == 0, $"{project}.exe carries that manifest, read from its resources as XML{Listed(carried)}");
             h.Expect(StartupHooksRefused(Path.Combine(output, project + ".runtimeconfig.json")), $"{project} refuses .NET's startup hooks, so the variable that names them cannot load code into it");
+
+            // @ac(W55-S3-AC1) @ac(W55-S3-AC2) What Windows shows for a program is its icon and its own description: Settings' list of
+            // applications, a SmartScreen prompt, the taskbar and the list of what starts at sign-in all read them from the file.
+            string program = Path.Combine(output, project + ".exe");
+            h.Expect(ExtractIconExW(program, -1, 0, 0, 0) == 1 && CarriesIcon(image, File.ReadAllBytes(Path.Combine(root, "src", "Toesig.ico"))), $"{project}.exe carries one icon, by Windows' own count, and it is Toesig's, every size of it");
+            string? itself = File.Exists(program) ? FileVersionInfo.GetVersionInfo(program).FileDescription : null;
+            h.Equal(itself ?? "none", "Toesig", $"{project}.exe describes itself to Windows as Toesig");
         }
 
         h.Section("the bridge: a console program, as native messaging needs, never elevated, no startup hooks (W35-S14-AC5)");
@@ -709,6 +716,24 @@ internal static class RunModelTests
     private static string Listed(List<string> problems) => problems.Count == 0 ? "" : " (" + string.Join("; ", problems) + ")";
 
     private static byte[] ReadOrEmpty(string path) => File.Exists(path) ? File.ReadAllBytes(path) : [];
+
+    // An icon file holds a count and, for each size, a length and a place; a program carries each size's bytes as they are in the file.
+    private static bool CarriesIcon(byte[] program, byte[] icon)
+    {
+        int sizes = BitConverter.ToUInt16(icon, 4);
+        bool all = sizes >= 4;
+        for (int i = 0; i < sizes; i++)
+        {
+            int entry = 6 + (16 * i);
+            all &= program.AsSpan().IndexOf(icon.AsSpan(BitConverter.ToInt32(icon, entry + 12), BitConverter.ToInt32(icon, entry + 8))) > 0;
+        }
+
+        return all;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern uint ExtractIconExW(string file, int index, nint large, nint small, uint count);
 
     private static InvalidOperationException Caught(Action action)
     {

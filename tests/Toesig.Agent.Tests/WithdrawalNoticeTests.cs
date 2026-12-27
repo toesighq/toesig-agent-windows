@@ -75,6 +75,7 @@ internal static class WithdrawalNoticeTests
         h.Expect(drawn is not null && drawn.Title == Headline && drawn.Sentences.SequenceEqual([.. _body, WithdrawalCopy.HowToRemove]) && drawn.Button == WithdrawalCopy.Close, "the headline, the body, then Windows' steps, and one \"Close\"");
         h.Expect(drawn is not null && drawn.TopMost && drawn.Area.Contains(drawn.Bounds), "above other windows and wholly inside the work area");
         h.Expect(drawn is not null && !drawn.Active, "shown without taking the keyboard from whatever the family is typing in");
+        h.Expect(TaskbarPictures.AreToesigs(ui), "in the taskbar it has Toesig's picture, not the one Windows Forms gives every window");
         h.Expect(alerts.WaitFor(notice.Handle, 1), "and Narrator told it is there");
         h.Expect(drawn is not null && drawn.Read.Contains((Headline, AccessibleRole.Dialog)) && drawn.Read.Contains((WithdrawalCopy.HowToRemove, AccessibleRole.StaticText)), "Narrator reads it as a dialog named for its headline, and the steps as their words");
         Thread.Sleep(1_500);

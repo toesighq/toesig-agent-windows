@@ -476,6 +476,7 @@ internal static class SetupTests
         {
             h.Expect(Eventually.Reaches(() => ui.Run(() => window.Ready) ? 1 : 0, 1), "it opens at once and asks the school where setup is from there");
             h.Expect(ui.Run(() => window.StepShown) == SetupStep.Welcome && ui.Run(() => window.ActionText) == "Begin", "it opens at the welcome");
+            h.Expect(TaskbarPictures.AreToesigs(ui), "in the taskbar it has Toesig's picture");
             Press(ui, window);
             h.Expect(ui.Run(() => window.StepShown) == SetupStep.Code, "then asks for the code");
             steps.Enrolment = new EnrolmentResult(EnrolmentOutcome.NotAccepted);
