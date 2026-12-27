@@ -49,7 +49,14 @@ public sealed class WindowsStatusIcon : IDisposable
             _owner = new NativeWindow();
             _owner.CreateHandle(new CreateParams());
             _menu = new ContextMenuStrip { AccessibleName = "Toesig", ShowImageMargin = false };
-            _menu.Opening += (_, _) => Fill(_menu, onlyIfChanged: false);
+            _menu.Opening += (_, e) =>
+            {
+                Fill(_menu, onlyIfChanged: false);
+
+                // Windows Forms calls off the opening of a menu that was empty when it was asked for, which this one is until it is first
+                // filled, so the first click after the agent started opened nothing until W57 (W57-S4-AC2).
+                e.Cancel = false;
+            };
             _icon = new NotifyIcon { ContextMenuStrip = _menu };
             Refresh();
             _icon.Visible = true;
@@ -143,6 +150,16 @@ public sealed class WindowsStatusIcon : IDisposable
         Fill(_menu!, onlyIfChanged: false);
         return _menu!.Items.Cast<ToolStripItem>().Where(item => item is not ToolStripSeparator).Select(item => item.AccessibleName ?? item.Text ?? "").ToArray();
     });
+
+    /// <summary>
+    /// The menu as it is on the screen now, for the tests that open it as Windows does: whether it is open, where, and its items' accessible
+    /// names. Nothing is filled here: MenuNames and MenuItems fill it themselves, which is why no test knew that the first click opened nothing.
+    /// </summary>
+    internal (bool Open, Rectangle Where, string[] Names) MenuOnScreen() => _ui.Run(() =>
+        (_menu!.Visible, _menu.Bounds, _menu.Items.Cast<ToolStripItem>().Where(item => item is not ToolStripSeparator).Select(item => item.AccessibleName ?? "").ToArray()));
+
+    /// <summary>Closes the menu, for the tests that opened it.</summary>
+    internal void CloseMenu() => _ui.Run(() => _menu!.Close());
 
     /// <summary>The scale the menu is drawn at, in dots per inch, so the tests measure its items in logical pixels.</summary>
     internal int MenuDpi => _ui.Run(() => _menu?.DeviceDpi ?? 96);

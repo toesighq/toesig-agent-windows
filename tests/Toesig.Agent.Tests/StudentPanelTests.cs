@@ -34,6 +34,7 @@ internal static class StudentPanelTests
         Honesty(h);
         Listening(h);
         Icon(h);
+        FirstClick(h);
     }
 
     private static void Words(Harness h)
@@ -383,6 +384,53 @@ internal static class StudentPanelTests
         using var unthemed = new WindowsStatusIcon(ui, () => new PanelSituation(true), () => throw new IOException("the test's theme cannot be read"), () => 0);
         h.Expect(unthemed.MenuNames().SequenceEqual([StudentPanelCopy.Unreadable, StudentPanelCopy.Attribution]), "and so is a theme that cannot be read");
         h.Expect(ui.Faults == 0, "without failing the interface thread the indicator lives on");
+    }
+
+    /// <summary>
+    /// @ac(W57-S4-AC2) The menu opened as a child opens it, by the messages that Windows sends an icon that is clicked, from the first click after
+    /// the agent starts. Until W57 the first opened nothing: Windows Forms calls off the opening of a menu that is empty unless it is told
+    /// otherwise, and this one is filled as it opens. Every other test here fills it first and so could not see it. The pointer is in the
+    /// screen's bottom right corner for each click, where the icon is, and is put back: a menu opens where the pointer is, and one whose place was
+    /// worked out while it was empty, or shorter, would run off the screen there.
+    /// </summary>
+    private static void FirstClick(Harness h)
+    {
+        h.Section("the icon's menu, opened by the click that Windows sends it (W57-S4-AC2)");
+        foreach (bool right in new[] { false, true })
+        {
+            string click = right ? "a right click" : "a click";
+            var situation = new PanelSituation(true);
+            using var ui = new InterfaceThread();
+            using var icon = new WindowsStatusIcon(ui, () => situation, () => _school, () => 0);
+            uint thread = ui.Run(WindowMessages.GetCurrentThreadId);
+            h.Expect(!icon.MenuOnScreen().Open, "nothing is open before anybody clicks");
+
+            static string Not(string[] opened) => opened.Length == 1 ? $" ({opened[0]})" : "";
+            string[] Opened()
+            {
+                Rectangle screen = System.Windows.Forms.Screen.PrimaryScreen!.Bounds;
+                Point before = System.Windows.Forms.Cursor.Position;
+                System.Windows.Forms.Cursor.Position = new Point(screen.Right - 1, screen.Bottom - 1);
+                try
+                {
+                    bool open = WindowMessages.ClickIcon(thread, right) > 0 && Eventually.Reaches(() => icon.MenuOnScreen().Open ? 1 : 0, 1);
+                    (_, Rectangle where, string[] names) = icon.MenuOnScreen();
+                    return !open ? ["no menu opened"] : screen.Contains(where) && where.Height > 100 ? names : [$"not whole on the screen: {where} of {screen}"];
+                }
+                finally
+                {
+                    icon.CloseMenu();
+                    System.Windows.Forms.Cursor.Position = before;
+                }
+            }
+
+            string[] opened = Opened();
+            h.Expect(opened.SequenceEqual(StudentPanel.Build(_school, situation).Lines), $"the first time, {click} opens the menu, whole and on the screen{Not(opened)}");
+            situation = new PanelSituation(true, new Admission(Guid.NewGuid(), CaptureScope.FullDesktop, "Grade 9 Mathematics", null), null, true, "Ms Dube", MayListen: true, MicrophoneOn: true);
+            opened = Opened();
+            h.Expect(opened.SequenceEqual(StudentPanel.Build(_school, situation).Lines), $"and the next time, a teacher listening by then, {click} opens it with what is so now{Not(opened)}");
+            h.Expect(ui.Faults == 0, "and nothing on the interface thread failed");
+        }
     }
 
     private sealed class ShownIndicator : IIndicatorSurface

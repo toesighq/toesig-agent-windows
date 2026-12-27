@@ -27,8 +27,40 @@ internal static class WindowMessages
 
     public static bool Post(nint window, uint message, nint wParam, nint lParam) => PostMessageW(window, message, wParam, lParam);
 
+    /// <summary>
+    /// Clicks a notification-area icon as Windows does, by the messages it sends the icon's own hidden window: the button down and up. Which of
+    /// a thread's hidden windows is the icon's is not said by Windows, so each is sent them; 0x800 is Windows Forms' own number for the icon's
+    /// message, and only the icon's window takes it as one. Says how many were sent it.
+    /// </summary>
+    public static int ClickIcon(uint thread, bool right)
+    {
+        int asked = 0;
+        EnumThreadWindows(thread, (window, _) =>
+        {
+            if (!IsWindowVisible(window) && Post(window, 0x800, 0, right ? 0x0204 : 0x0201) && Post(window, 0x800, 0, right ? 0x0205 : 0x0202))
+            {
+                asked++;
+            }
+
+            return true;
+        }, 0);
+        return asked;
+    }
+
+    /// <summary>The thread this is called on, as Windows numbers it.</summary>
+    [DllImport("kernel32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static extern uint GetCurrentThreadId();
+
     /// <summary>A top-level window (its parent is the desktop, so not a message-only one) that has never been shown.</summary>
     public static bool TopLevelAndHidden(nint window) => window != 0 && GetAncestor(window, Parent) == GetDesktopWindow() && !IsWindowVisible(window);
+
+    private delegate bool EachWindow(nint window, nint data);
+
+    [DllImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumThreadWindows(uint thread, EachWindow each, nint data);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
