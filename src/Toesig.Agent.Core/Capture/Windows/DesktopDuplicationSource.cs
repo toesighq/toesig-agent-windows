@@ -234,8 +234,9 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
     /// <summary>One display as live video takes it (W60-S7): the one of that number at each call, or none.</summary>
     ILiveVideoScreen ILiveVideoScreens.Display(int index) => new OneDisplay(this, index);
 
-    // A display by its number, so one that was unplugged gives no picture until the displays are begun again, and never another's under its
-    // own size: a display of another size is encoded again from a whole picture.
+    // A display by its number, whichever has that number now. When one of several is unplugged those after it are numbered again, so for up to a
+    // second, until live video sees that the displays changed and begins them again, a number may give the picture of the display that took it:
+    // the same student's, encoded again from a whole picture where its size is another. A number that no display has gives none.
     private sealed class OneDisplay(DesktopDuplicationSource source, int index) : ILiveVideoScreen
     {
         public (int Width, int Height)? SizeFor(int maximumWidth) => source.SizeFor(index, maximumWidth);

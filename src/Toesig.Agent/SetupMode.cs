@@ -57,7 +57,7 @@ internal static class SetupMode
     private static int Within(string[] args, AgentLog log, string version, ILaunchNotice notice)
     {
         // Every refusal of a launch is said in a window as well as the log (SetupStart, W35-S22-AC6); a check over this file holds it.
-        if (SetupStart.Place(args, LaunchConfigurationFile.DefaultPath, ServerCard.TrustedKeys, notice, log.Write) is not { } place)
+        if (SetupStart.Place(args, LaunchConfigurationFile.DefaultPath, ServerCard.TrustedKeys, new CredentialStore(CredentialStore.DefaultPath, log.Write).IsKept, notice, log.Write) is not { } place)
         {
             return ConfigurationRefused;
         }

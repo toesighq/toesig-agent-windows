@@ -318,18 +318,27 @@ internal static class ServerCardTests
             string[] keys = [Public(toesig)];
             string server = "https" + "://relay.example.invalid", relay = "wss" + "://relay.example.invalid/ws";
             string At(string name) => Path.Combine(folder, name, "launch.json");
-            SetupPlace? Place(string[] args, string name, string[] held) => SetupStart.Place(args, At(name), held, shown, _ => { });
+            var enrolledAt = new List<LaunchConfiguration>();
+            var said = new List<string>();
+            SetupPlace? Place(string[] args, string name, string[] held) => SetupStart.Place(args, At(name), held, enrolledAt.Contains, shown, said.Add);
 
             h.Expect(Place(["setup"], "nothing", []) is null && shown.Shown.SequenceEqual([(SetupLaunchCopy.CannotStartTitle, SetupLaunchCopy.CannotStart)]), "opened with nothing by an agent that holds no key, setup says that it cannot start, as it always has");
             h.Expect(Place(["setup"], "nothing", ["not a key"]) is null && shown.Shown.Count == 2, "and so with one that is not a key");
             shown.Shown.Clear();
             h.Expect(Place(["setup"], "nothing", keys) == new SetupPlace(null, true, null) && shown.Shown.Count == 0, "with a key, it opens and asks for the school");
             h.Expect(Place(["setup", "--server", server, "--relay", relay, "--pin", _pin], "given", keys) is { FindsServer: false, Where.Server.Host: "relay.example.invalid" }, "an address and a pin given to setup go on working");
-            h.Expect(Place(["setup"], "given", keys) is { FindsServer: false, Where.Server.Host: "relay.example.invalid" }, "and so when it is opened again with nothing");
+            h.Expect(Place(["setup"], "given", []) is { FindsServer: false, Where.Server.Host: "relay.example.invalid" }, "and so, by an agent that holds no key, when it is opened again with nothing");
+            said.Clear();
+            h.Expect(Place(["setup"], "given", keys) == new SetupPlace(null, true, null) && said is [string why] && why.Contains("not enrolled there", StringComparison.Ordinal) && !why.Contains("relay.example", StringComparison.Ordinal),
+                "one that holds a key goes on with an address it only finds on the disk when this computer is enrolled there: until then a parent's code would go to it unseen, so setup asks for the school, and the log says why");
+            enrolledAt.Add(LaunchConfigurationFile.ReadForSetup(LaunchConfigurationFile.SetupPathBeside(At("given"))).Configuration!);
+            h.Expect(Place(["setup"], "given", keys) is { FindsServer: false, Where.Server.Host: "relay.example.invalid" } && said.Count == 1, "and enrolled there, it is opened again with that server");
             h.Expect(Place(["setup", "--server", server], "half", keys) is null && shown.Shown.Count == 1, "an address with no pin is refused, and is no reason to go and find another");
 
             LaunchConfiguration older = LaunchConfiguration.Create(server, relay, Guid.NewGuid().ToString("D"), [_pin], null).Configuration!;
             LaunchConfigurationFile.Write(At("older"), older);
+            h.Expect(Place(["setup"], "older", keys) == new SetupPlace(null, true, null), "nor does the agent's own configuration do, with no credential for its server");
+            enrolledAt.Add(older);
             h.Expect(Place(["setup"], "older", keys) is { FindsServer: false } kept && kept.Where == older, "a computer set up before setup kept a record is reopened with its own server");
 
             LaunchConfiguration where = new ServerCard(School, [_pin], _expires).Configuration()!;
@@ -362,7 +371,7 @@ internal static class ServerCardTests
         }
 
         string setup = File.ReadAllText(Path.Combine(Repository.Root(), "src", "Toesig.Agent", "SetupMode.cs"));
-        h.Expect(setup.Contains("SetupStart.Place(args, LaunchConfigurationFile.DefaultPath, ServerCard.TrustedKeys, notice, log.Write)", StringComparison.Ordinal) && setup.Contains("new SchoolFinder(log.Write)", StringComparison.Ordinal), "and setup's program asks with the keys in the agent and no others");
+        h.Expect(setup.Contains("SetupStart.Place(args, LaunchConfigurationFile.DefaultPath, ServerCard.TrustedKeys, new CredentialStore(CredentialStore.DefaultPath, log.Write).IsKept, notice, log.Write)", StringComparison.Ordinal) && setup.Contains("new SchoolFinder(log.Write)", StringComparison.Ordinal), "and setup's program asks with the keys in the agent and no others");
     }
 
     // @ac(W61-S10-AC1) @ac(W61-S10-AC2) Setup's own window over the flow.
@@ -475,7 +484,7 @@ internal static class ServerCardTests
 
             FindingSteps Steps()
             {
-                SetupPlace place = SetupStart.Place(["setup"], launch, keys, new Notices(), said.Add) ?? throw new InvalidOperationException("setup does not start");
+                SetupPlace place = SetupStart.Place(["setup"], launch, keys, new CredentialStore(Path.Combine(folder, "credential")).IsKept, new Notices(), said.Add) ?? throw new InvalidOperationException("setup does not start");
                 return place.FindsServer
                     ? new FindingSteps(new SchoolFinder(keys, new FixedClock(_day), new CardRequest(server.Connect, authority.Root).SendAsync, said.Add), place.Where, place.School, For, (where, school) => LaunchConfigurationFile.WriteFoundUndoably(record, where, school), said.Add, found => found.Configuration(anchor))
                     : throw new InvalidOperationException("setup was given a server");

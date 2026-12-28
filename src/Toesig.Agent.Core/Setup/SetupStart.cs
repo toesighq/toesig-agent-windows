@@ -20,11 +20,18 @@ public static class SetupStart
     /// before (<see cref="Configuration"/>). With none given, an agent that holds a key a server's card can be checked with
     /// (<paramref name="keys"/>) finds the server by the school's short name in front of the code; one that holds none says that it cannot
     /// start, as it always has.
+    /// <para>
+    /// Such an agent goes on with an address found only on the disk when this computer is enrolled there (<paramref name="enrolled"/>) and
+    /// not before: whoever put it there may not have been the installer, and a parent's code would go to it with nothing on the screen to
+    /// say so (the security review of W61). An installer's setup that was closed before its code is opened again with the installer's command.
+    /// </para>
     /// </summary>
-    public static SetupPlace? Place(string[] args, string path, IReadOnlyList<string> keys, ILaunchNotice notice, Action<string> log)
+    public static SetupPlace? Place(string[] args, string path, IReadOnlyList<string> keys, Func<LaunchConfiguration, bool> enrolled, ILaunchNotice notice, Action<string> log)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(keys);
+        ArgumentNullException.ThrowIfNull(enrolled);
+        ArgumentNullException.ThrowIfNull(log);
         if (keys.Any(ServerCard.IsKey) && SetupArguments.Parse(args) is null)
         {
             LaunchConfigurationResult record = LaunchConfigurationFile.ReadForSetup(LaunchConfigurationFile.SetupPathBeside(path));
@@ -33,8 +40,14 @@ public static class SetupStart
                 return new SetupPlace(record.Configuration, FindsServer: true, school);
             }
 
-            if (record.Configuration is null && LaunchConfigurationFile.Read(path).Configuration is null)
+            LaunchConfiguration? known = record.Configuration ?? LaunchConfigurationFile.Read(path).Configuration;
+            if (known is null || !enrolled(known))
             {
+                if (known is not null)
+                {
+                    log("setup: an address was kept here by an earlier setup and this computer is not enrolled there, so it is not used: setup asks for the school");
+                }
+
                 return new SetupPlace(null, FindsServer: true, null);
             }
         }

@@ -169,6 +169,18 @@ public sealed class CredentialStore(string path, Action<string>? log = null)
         return state;
     }
 
+    /// <summary>Whether a credential for this configuration's destinations is kept here, and opens.</summary>
+    public bool IsKept(LaunchConfiguration where)
+    {
+        CredentialState state = Load(where, out _, out byte[]? secret);
+        if (secret is not null)
+        {
+            CryptographicOperations.ZeroMemory(secret);
+        }
+
+        return state == CredentialState.Kept;
+    }
+
     /// <summary>
     /// What a credential file's bytes hold for this configuration's destinations: the credential and the device it is for, or why there
     /// is none.

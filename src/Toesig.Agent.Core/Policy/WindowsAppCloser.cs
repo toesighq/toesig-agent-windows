@@ -126,6 +126,25 @@ public sealed partial class WindowsAppCloser : IAppCloser
         }
     }
 
+    public bool IsRunning(ClosableApp app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        IntPtr process = OpenProcess(Synchronize | QueryLimited, false, (uint)app.Pid);
+        if (process == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        try
+        {
+            return GetProcessTimes(process, out long started, out _, out _, out _) && started == app.Started && WaitForSingleObject(process, 0) != 0;
+        }
+        finally
+        {
+            _ = CloseHandle(process);
+        }
+    }
+
     /// <summary>
     /// Whether a program is never closed, whatever a list says: one of the agent's own (by its folder), or Windows' shell run from Windows'
     /// own folder (so a game renamed to a shell program's name is not spared), or one whose path Windows will not say.

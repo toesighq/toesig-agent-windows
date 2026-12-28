@@ -39,6 +39,9 @@ public interface IAppCloser
     /// and says how it answered within three seconds.
     /// </summary>
     CloseOutcome Close(ClosableApp app, Func<bool> stillWanted);
+
+    /// <summary>Whether that very copy still runs, with a window on the screen or without one; false when Windows will not say.</summary>
+    bool IsRunning(ClosableApp app);
 }
 
 /// <summary>
@@ -88,8 +91,9 @@ public sealed class PolicyController : IDisposable
     private readonly HashSet<(int Pid, long Started)> _asked = [];
 
     // Of those, the copies still open after they were asked (they stayed, or hid in the notification area with their program running), each
-    // owed the notice that it is not allowed until that has been shown.
-    private readonly HashSet<(int Pid, long Started)> _stillOpen = [];
+    // owed the notice that it is not allowed until that has been shown; each with the list that named it, since one with no window left on the
+    // screen cannot be held to a list that has changed.
+    private readonly Dictionary<(int Pid, long Started), (ClosableApp App, IReadOnlyList<string> Blocked)> _stillOpen = [];
 
     // When the student was last told about each application in this membership, by the clock nobody sets, and whether what they were told was
     // that it is still open and not allowed. Until W61-S13 it was which had been told of at all, and nothing was said a second time. A notice
@@ -537,6 +541,8 @@ public sealed class PolicyController : IDisposable
             }
         }
 
+        TellOfHidden(policy, matched);
+
         foreach (ClosableApp app in matched)
         {
             // Asked once in a membership (D155, D165): marked before it is asked, in the same check as the membership, so a copy that answers
@@ -554,7 +560,7 @@ public sealed class PolicyController : IDisposable
                 }
 
                 ask = _asked.Add(copy);
-                tellAgain = !ask && _stillOpen.Contains(copy);
+                tellAgain = !ask && _stillOpen.ContainsKey(copy);
             }
 
             if (tellAgain)
@@ -591,7 +597,7 @@ public sealed class PolicyController : IDisposable
                 {
                     if (_active?.Membership == policy.Membership)
                     {
-                        _ = _stillOpen.Add(copy);
+                        _stillOpen[copy] = (app, policy.BlockedApps);
                     }
                 }
 
@@ -663,10 +669,36 @@ public sealed class PolicyController : IDisposable
         SayOnce(policy, $"the student could not be told that {name} was closed: the notification could not be shown, so it is tried again at the next pass");
     }
 
+    // One that hid in the notification area is on no list of what is on the screen, so a notice still owed for it is told here: held because
+    // the student had just been told that another copy was closed, or not shown at the time (the senior review of W61). One that has ended
+    // since is owed nothing, nor is one that a list changed since then may no longer name.
+    private void TellOfHidden(RoomPolicy policy, IReadOnlyList<ClosableApp> matched)
+    {
+        KeyValuePair<(int Pid, long Started), (ClosableApp App, IReadOnlyList<string> Blocked)>[] owed;
+        lock (_gate)
+        {
+            owed = [.. _stillOpen.Where(copy => !matched.Any(app => (app.Pid, app.Started) == copy.Key))];
+        }
+
+        foreach (((int Pid, long Started) copy, (ClosableApp app, IReadOnlyList<string> blocked)) in owed)
+        {
+            if (blocked.SequenceEqual(policy.BlockedApps, StringComparer.Ordinal) && _closer!.IsRunning(app))
+            {
+                TellNotAllowed(policy, app.Name, copy);
+                continue;
+            }
+
+            lock (_gate)
+            {
+                _ = _stillOpen.Remove(copy);
+            }
+        }
+    }
+
     // Tells the student an application asked to close and still open is not allowed here, and to save their work and close it, once for each
     // running copy (D155, W46-S2-AC2 on the Mac). Told the same of another copy less than half a minute ago, they have been told; told that
     // one was closed, which does not say that this one is still open, they are told at the first pass after the half minute that finds it
-    // open (W61-S13). A notice that could not be shown is said in the log once and is tried again at the next pass that finds it open; the
+    // still running (W61-S13). A notice that could not be shown is said in the log once and is tried again at the next pass that finds it open; the
     // application is never asked to close again for it.
     private void TellNotAllowed(RoomPolicy policy, string name, (int Pid, long Started) copy)
     {

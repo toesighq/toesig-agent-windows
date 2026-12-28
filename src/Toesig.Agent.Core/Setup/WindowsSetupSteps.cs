@@ -1,6 +1,5 @@
 using System.Net.Http;
 using System.Runtime.Versioning;
-using System.Security.Cryptography;
 using Microsoft.Win32;
 using Toesig.Agent.Core.Configuration;
 using Toesig.Agent.Core.Enrolment;
@@ -84,16 +83,7 @@ public sealed class WindowsSetupSteps : ISetupSteps
     /// <summary>How long setup waits for the school's branding before it carries on without it (the macOS agent's three seconds).</summary>
     public static readonly TimeSpan BrandingWait = TimeSpan.FromSeconds(3);
 
-    public bool CredentialKept()
-    {
-        CredentialState state = _store.Load(_where, out _, out byte[]? secret);
-        if (secret is not null)
-        {
-            CryptographicOperations.ZeroMemory(secret);
-        }
-
-        return state == CredentialState.Kept;
-    }
+    public bool CredentialKept() => _store.IsKept(_where);
 
     /// <summary>The code redeemed; once enrolled, the school it decided is the one setup is for, and its branding the one shown.</summary>
     public async Task<EnrolmentResult> RedeemAsync(string code)

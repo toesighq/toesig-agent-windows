@@ -483,6 +483,35 @@ internal static class PolicyTests
         h.Expect(Passes(policy, clock, 2) && Notices("Chess is not allowed in Grade 9 Mathematics") == 2, "opened again at once and staying open, nothing is said within the half minute");
         h.Expect(Passes(policy, clock, 1) && Notices("Chess is not allowed in Grade 9 Mathematics") == 3 && closer.Asked.Count(asked => asked == pid) == 1, "and at its end, still open, the child is told that it is not allowed, without its being asked again");
 
+        // Closed, then opened again and hiding in the notification area: it is on no list of what is on the screen, and still owed its notice.
+        closer.Apps.Clear();
+        Open("Steam");
+        h.Expect(Passes(policy, clock, 1) && Notices("Steam was closed") == 2, "Steam is closed again, minutes after its first notice, and told");
+        Open("Steam");
+        closer.ToTray.Add(pid);
+        int hidden = pid;
+        h.Expect(Passes(policy, clock, 2) && Notices("Steam is not allowed in Grade 9 Mathematics") == 0, "opened again at once, it hides, and nothing is said within the half minute");
+        h.Expect(Passes(policy, clock, 1) && Notices("Steam is not allowed in Grade 9 Mathematics") == 1 && closer.Asked.Count(asked => asked == hidden) == 1, "once it is over the child is told that it is not allowed, though nothing of it is on the screen");
+        h.Expect(Passes(policy, clock, 5) && Notices("Steam is not allowed in Grade 9 Mathematics") == 1, "once");
+
+        // The same, but ended by the child before the half minute was over: nothing is owed for what no longer runs.
+        Open("Notepad");
+        h.Expect(Passes(policy, clock, 1), "Notepad is closed");
+        Open("Notepad");
+        closer.ToTray.Add(pid);
+        h.Expect(Passes(policy, clock, 1), "opened again, it hides");
+        closer.Hidden.Clear();
+        h.Expect(Passes(policy, clock, 5) && Notices("Notepad is not allowed in Grade 9 Mathematics") == 0, "and one that hid and has ended since is not spoken of");
+
+        // The same, and the list changed since, so it may no longer be blocked: with nothing on the screen to hold to the new list.
+        Open("Notepad");
+        h.Expect(Passes(policy, clock, 1), "Notepad is closed");
+        Open("Notepad");
+        closer.ToTray.Add(pid);
+        h.Expect(Passes(policy, clock, 1), "opened again, it hides");
+        policy.Received(Policy(null, "Chess", "Steam"));
+        h.Expect(Passes(policy, clock, 5) && Notices("Notepad is not allowed in Grade 9 Mathematics") == 0, "nor one on a list that has changed since");
+
         // One that could not be shown is not a notice: the half minute does not count from it.
         told.Failures = 1;
         Open("Steam");
@@ -753,6 +782,7 @@ internal static class PolicyTests
             h.Expect(kept is not null && closer.Close(kept, () => false) == CloseOutcome.NotAsked && !spared.HasExited, "asked once more just before the close, a policy that has ended closes nothing");
             h.Expect(kept is not null && closer.Close(kept with { Started = kept.Started + 1 }, () => true) == CloseOutcome.NotAsked && !spared.HasExited, "nor is a process asked whose start differs from the one matched: a number Windows gave to another process is never closed");
             h.Expect(found.FirstOrDefault(app => app.Pid == willing.Id) is { } open && closer.Close(open, () => true) == CloseOutcome.Ended && willing.HasExited, "asked to close, the one that accepts has ended: closed");
+            h.Expect(found.First(app => app.Pid == willing.Id) is { } gone && !closer.IsRunning(gone) && kept is not null && closer.IsRunning(kept) && !closer.IsRunning(kept with { Started = kept.Started + 1 }), "which copies still run is asked of Windows: not the one that ended, nor another process with a number it once gave");
             var waiting = Stopwatch.StartNew();
             h.Expect(found.FirstOrDefault(app => app.Pid == stubborn.Id) is { } refusing && closer.Close(refusing, () => true) == CloseOutcome.Stayed && !stubborn.HasExited, "the one that refuses its close is still running, and is reported not closed: never forced");
             h.Expect(waiting.Elapsed >= WindowsAppCloser.Patience - TimeSpan.FromMilliseconds(200), "after the three seconds it was given");
@@ -965,7 +995,18 @@ internal static class PolicyTests
 
         public Action? ReleaseFirst { get; set; }
 
+        /// <summary>What hid in the notification area and still runs, on no list of what is on the screen.</summary>
+        public List<ClosableApp> Hidden { get; } = [];
+
         public int NotAsked { get; private set; }
+
+        public bool IsRunning(ClosableApp app)
+        {
+            lock (_gate)
+            {
+                return Apps.Contains(app) || Hidden.Contains(app);
+            }
+        }
 
         public IReadOnlyList<string> LastBlocked { get; private set; } = [];
 
@@ -1004,7 +1045,13 @@ internal static class PolicyTests
                 }
 
                 _ = Apps.Remove(app);
-                return ToTray.Contains(app.Pid) ? CloseOutcome.Hidden : CloseOutcome.Ended;
+                if (!ToTray.Contains(app.Pid))
+                {
+                    return CloseOutcome.Ended;
+                }
+
+                Hidden.Add(app);
+                return CloseOutcome.Hidden;
             }
         }
     }
