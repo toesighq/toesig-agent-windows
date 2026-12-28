@@ -19,6 +19,12 @@ public sealed record BrowserCoverage(string Name, bool Supported, bool Added);
 /// <summary>What setup does outside itself, given so the tests can stand in for every part.</summary>
 public interface ISetupSteps
 {
+    /// <summary>Whether nobody gave setup a server, so the parent is asked for their school's short name and it is found (W61-S10).</summary>
+    bool FindsServer => false;
+
+    /// <summary>The school's short name where setup finds the server and knows which, from an earlier setup or this one.</summary>
+    string? School => null;
+
     /// <summary>Whether a credential for this school's server is kept now, read afresh.</summary>
     bool CredentialKept();
 
@@ -68,6 +74,12 @@ public sealed class SetupFlow(ISetupSteps steps)
 
     /// <summary>Where setup is.</summary>
     public SetupStep Step { get; private set; } = SetupStep.Welcome;
+
+    /// <summary>Whether the code's step asks which school it is, because nobody gave setup a server (W61-S10).</summary>
+    public bool FindsServer => _steps.FindsServer;
+
+    /// <summary>The school's short name, where setup finds the server and already knows which.</summary>
+    public string? School => _steps.School;
 
     /// <summary>The disclosure being shown, as the server holds it now.</summary>
     public Disclosure? Shown { get; private set; }

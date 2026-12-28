@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Toesig.Agent.Core.Setup;
 
 namespace Toesig.Agent.Core.Configuration;
 
@@ -59,7 +60,28 @@ public static class LaunchConfigurationFile
     {
         byte[]? before = File.Exists(path) ? File.ReadAllBytes(path) : null;
         Write(path, configuration);
-        return () =>
+        return PutBack(path, before);
+    }
+
+    /// <summary>
+    /// Writes setup's record of a server it found by its school's short name (W61-S10), with the name, and returns what puts back the record
+    /// that was there before, or takes the new one away where there was none: a code refused leaves nothing behind.
+    /// </summary>
+    public static Action WriteFoundUndoably(string path, LaunchConfiguration configuration, string school)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        if (!ServerCard.IsFor(school, configuration))
+        {
+            throw new ArgumentException("a server found by its school's short name is at the one address that the name makes", nameof(configuration));
+        }
+
+        byte[]? before = File.Exists(path) ? File.ReadAllBytes(path) : null;
+        Keep(path, configuration, school);
+        return PutBack(path, before);
+    }
+
+    private static Action PutBack(string path, byte[]? before) =>
+        () =>
         {
             if (before is null)
             {
@@ -87,7 +109,6 @@ public static class LaunchConfigurationFile
                 }
             }
         };
-    }
 
     /// <summary>Writes setup's record of what the installer gave it, as <see cref="Write"/> writes the agent's, naming a school or none.</summary>
     public static void WriteForSetup(string path, LaunchConfiguration configuration)
@@ -96,7 +117,7 @@ public static class LaunchConfigurationFile
         Keep(path, configuration);
     }
 
-    private static void Keep(string path, LaunchConfiguration configuration)
+    private static void Keep(string path, LaunchConfiguration configuration, string? school = null)
     {
         var record = new LaunchFile(
             CurrentVersion,
@@ -104,7 +125,8 @@ public static class LaunchConfigurationFile
             configuration.Relay.AbsoluteUri,
             configuration.NamedTenant?.ToString("D"),
             [.. configuration.Pins],
-            configuration.TrustAnchor);
+            configuration.TrustAnchor,
+            school);
         string directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
         Directory.CreateDirectory(directory);
         SweepStale(directory);
@@ -134,7 +156,10 @@ public static class LaunchConfigurationFile
     /// </summary>
     public static LaunchConfigurationResult Read(string path) => Read(path, LaunchConfiguration.Create);
 
-    /// <summary>Reads setup's record as <see cref="Read"/> reads the agent's file, a record naming no school included.</summary>
+    /// <summary>
+    /// Reads setup's record as <see cref="Read"/> reads the agent's file, a record naming no school included. One that says a school's short
+    /// name (W61-S10) must have the one address that the name makes: a record that says another was changed, and is refused.
+    /// </summary>
     public static LaunchConfigurationResult ReadForSetup(string path) => Read(path, LaunchConfiguration.CreateForSetup);
 
     private static LaunchConfigurationResult Read(string path, Func<string?, string?, string?, IReadOnlyList<string?>?, string?, LaunchConfigurationResult> validate)
@@ -176,7 +201,15 @@ public static class LaunchConfigurationFile
             return new LaunchConfigurationResult(null, [$"the launch configuration is not version {CurrentVersion}"]);
         }
 
-        return validate(record.Server, record.Relay, record.Tenant, record.Pins, record.TrustAnchor);
+        LaunchConfigurationResult read = validate(record.Server, record.Relay, record.Tenant, record.Pins, record.TrustAnchor);
+        if (record.School is not { } school || read.Configuration is not { } where)
+        {
+            return read;
+        }
+
+        return ServerCard.IsFor(school, where)
+            ? read with { School = school }
+            : new LaunchConfigurationResult(null, ["the launch configuration's server is not the one its school's short name makes"]);
     }
 
     private static void SweepStale(string directory)
@@ -209,7 +242,8 @@ internal sealed record LaunchFile(
     [property: JsonPropertyName("relay")] string? Relay,
     [property: JsonPropertyName("tenant"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Tenant,
     [property: JsonPropertyName("pins")] string?[]? Pins,
-    [property: JsonPropertyName("trustAnchor"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TrustAnchor);
+    [property: JsonPropertyName("trustAnchor"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TrustAnchor,
+    [property: JsonPropertyName("school"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? School);
 
 [JsonSourceGenerationOptions(WriteIndented = true)]
 [JsonSerializable(typeof(LaunchFile))]

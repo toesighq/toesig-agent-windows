@@ -66,6 +66,18 @@ public sealed class EnrolmentCodeEntry
     /// <summary>What the cells hold, in order: exactly what is sent. The dash is the display's and is not here.</summary>
     public string Value => string.Concat(_cells.Where(c => c is not null).Select(c => c!.Value));
 
+    /// <summary>
+    /// The school's short name, when the whole of a code from a school's own server was pasted, the name in front (W61-S10, as the Mac's). It
+    /// is in no cell, and it goes when the code it came with does.
+    /// </summary>
+    public string? School { get; private set; }
+
+    /// <summary>What is sent to the server: the cells, with the school's name in front when the paste had one.</summary>
+    public string Sent => School is { } school ? new NamedCode(school, Value).Text : Value;
+
+    /// <summary>The name a paste brought put aside, once the parent has put another in the school's own field.</summary>
+    public void ForgetSchool() => School = null;
+
     /// <summary>How many cells hold a character.</summary>
     public int Filled => _cells.Count(c => c is not null);
 
@@ -105,6 +117,12 @@ public sealed class EnrolmentCodeEntry
                         continue;
                     }
 
+                    if (Filled == 0)
+                    {
+                        // Emptied and typed afresh: another code, which came with no name.
+                        School = null;
+                    }
+
                     _cells[Active] = cell;
                     if (Active < Length - 1)
                     {
@@ -135,8 +153,11 @@ public sealed class EnrolmentCodeEntry
             return (RefusalKind.TooLong, "");
         }
 
+        // A name is given out in small letters, and a phone may put a capital in front of it. Three groups that are all capitals are a paste
+        // that is too long, as they always were, and not a school (as the Mac's).
+        NamedCode? named = text.TakeWhile(c => c != '-').Any(char.IsLower) && NamedCode.TryRead(text, out NamedCode? read) ? read : null;
         var collected = new List<char>();
-        foreach (string raw in Characters(text))
+        foreach (string raw in Characters(named?.Code ?? text))
         {
             switch (Classify(raw, out char cell, out (RefusalKind, string)? refusal))
             {
@@ -160,6 +181,7 @@ public sealed class EnrolmentCodeEntry
             return (RefusalKind.TooLong, "");
         }
 
+        School = named?.School;
         Array.Clear(_cells);
         for (int i = 0; i < collected.Count; i++)
         {

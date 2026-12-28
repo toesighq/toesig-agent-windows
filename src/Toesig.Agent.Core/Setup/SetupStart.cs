@@ -3,6 +3,12 @@ using Toesig.Agent.Core.Configuration;
 namespace Toesig.Agent.Core.Setup;
 
 /// <summary>
+/// What setup starts with: the server it was given; or, when it finds the server by the school's short name (W61-S10), the one an earlier
+/// setup found and that name, or neither.
+/// </summary>
+public sealed record SetupPlace(LaunchConfiguration? Where, bool FindsServer, string? School);
+
+/// <summary>
 /// Whether setup can start, decided before its window opens (W22-S5-AC3, W24-S7-AC4, W35-S22-AC6): a launch that cannot go on is said to the
 /// parent in a window (ILaunchNotice) and in the log together, never in the log alone. Here rather than in setup's own program, so the tests
 /// reach it; the program calls nothing else to refuse a launch, which a check over its source holds.
@@ -10,7 +16,34 @@ namespace Toesig.Agent.Core.Setup;
 public static class SetupStart
 {
     /// <summary>
-    /// The configuration setup runs with: the installer's, kept first in setup's own record beside the agent's configuration at
+    /// What setup starts with, or null when it cannot, which has been said. A server that was given goes on being used, by an installer now or
+    /// before (<see cref="Configuration"/>). With none given, an agent that holds a key a server's card can be checked with
+    /// (<paramref name="keys"/>) finds the server by the school's short name in front of the code; one that holds none says that it cannot
+    /// start, as it always has.
+    /// </summary>
+    public static SetupPlace? Place(string[] args, string path, IReadOnlyList<string> keys, ILaunchNotice notice, Action<string> log)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        ArgumentNullException.ThrowIfNull(keys);
+        if (keys.Any(ServerCard.IsKey) && SetupArguments.Parse(args) is null)
+        {
+            LaunchConfigurationResult record = LaunchConfigurationFile.ReadForSetup(LaunchConfigurationFile.SetupPathBeside(path));
+            if (record.School is { } school)
+            {
+                return new SetupPlace(record.Configuration, FindsServer: true, school);
+            }
+
+            if (record.Configuration is null && LaunchConfigurationFile.Read(path).Configuration is null)
+            {
+                return new SetupPlace(null, FindsServer: true, null);
+            }
+        }
+
+        return Configuration(args, path, notice, log) is { } where ? new SetupPlace(where, FindsServer: false, null) : null;
+    }
+
+    /// <summary>
+    /// The configuration setup runs with when it was given a server: the installer's, kept first in setup's own record beside the agent's configuration at
     /// <paramref name="path"/>, or the one already kept; null when neither can be used, which has been said. It names the school the
     /// installer named, or none (W50-S8, D149). A computer set up before setup kept a record of its own is reopened from the agent's
     /// configuration, its only record then.

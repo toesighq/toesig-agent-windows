@@ -13,10 +13,11 @@ using Toesig.Agent.Surfaces;
 /// <summary>
 /// The agent's setup mode (W35-S8, ADR-0012, ADR-0072, ADR-0076): <c>Toesig.Agent.exe setup</c>, opened by the installer with the school's
 /// server, relay and pins, and the school if the installer names it (never the enrolment code, which the parent types in the window), or by
-/// the parent again with nothing, when the configuration already kept is used. The enrolment code decides the school (W50-S8, D149): the
+/// the parent again with nothing, when the configuration already kept is used, or, in an agent that holds a key a server's card can be
+/// checked with, the school's short name in front of the code finds the server (W61-S10, ADR-0121). The enrolment code decides the school (W50-S8, D149): the
 /// agent's configuration names the one the server says the code belongs to, written before the agent first runs. One setup at a time in a
 /// session, by its own lock. It keeps the installer's configuration first, then opens setup's window, which asks the school where setup is;
-/// it starts no relay connection and captures nothing.
+/// it starts no relay connection and captures nothing. Ended whole, it starts Toesig when its window is closed (FirstStart, W61-S12).
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static class SetupMode
@@ -56,22 +57,30 @@ internal static class SetupMode
     private static int Within(string[] args, AgentLog log, string version, ILaunchNotice notice)
     {
         // Every refusal of a launch is said in a window as well as the log (SetupStart, W35-S22-AC6); a check over this file holds it.
-        if (SetupStart.Configuration(args, LaunchConfigurationFile.DefaultPath, notice, log.Write) is not { } where)
+        if (SetupStart.Place(args, LaunchConfigurationFile.DefaultPath, ServerCard.TrustedKeys, notice, log.Write) is not { } place)
         {
             return ConfigurationRefused;
         }
 
-        // The handler's check writes down why it refused a certificate, so setup can say which of three things went wrong (W35-S22-AC11).
-        var verdicts = new HandshakeVerdicts();
-        // A plain invoker, as the running agent's: HttpClient reads a whole answer into memory before it returns, so the clients' own limits
-        // on what they read would come after it (the independent review, W35-S18-AC6, R1-1). Each client bounds its own time.
-        using var http = new HttpMessageInvoker(AgentConnections.Handler(where, log.Write, verdicts));
-
         // The school's branding: setup's steps write it once the code is redeemed (and on a resume), for the school the code decided, and the
         // window and the indicator's preview read it, as the running agent's indicator will (ADR-0086 decision 6, W50-S8).
         var branding = new SetupBranding(ThemeCache.DefaultFolder);
-        var steps = new WindowsSetupSteps(where, new CredentialStore(CredentialStore.DefaultPath, log.Write), http, version, AppContext.BaseDirectory, LaunchConfigurationFile.DefaultPath, branding, log.Write, verdicts);
-        var flow = new SetupFlow(steps);
+        // The steps for one server, pinned to its keys: the one setup was given, or each one it finds (W61-S10). Its connection lasts as long
+        // as setup's process, which ends with setup.
+        ISetupSteps For(LaunchConfiguration where)
+        {
+            // The handler's check writes down why it refused a certificate, so setup can say which of three things went wrong (W35-S22-AC11).
+            var verdicts = new HandshakeVerdicts();
+            // A plain invoker, as the running agent's: HttpClient reads a whole answer into memory before it returns, so the clients' own limits
+            // on what they read would come after it (the independent review, W35-S18-AC6, R1-1). Each client bounds its own time.
+            var http = new HttpMessageInvoker(AgentConnections.Handler(where, log.Write, verdicts));
+            return new WindowsSetupSteps(where, new CredentialStore(CredentialStore.DefaultPath, log.Write), http, version, AppContext.BaseDirectory, LaunchConfigurationFile.DefaultPath, branding, log.Write, verdicts);
+        }
+
+        string record = LaunchConfigurationFile.SetupPathBeside(LaunchConfigurationFile.DefaultPath);
+        var flow = new SetupFlow(place is { FindsServer: false, Where: { } given }
+            ? For(given)
+            : new FindingSteps(new SchoolFinder(log.Write), place.Where, place.School, For, (where, school) => LaunchConfigurationFile.WriteFoundUndoably(record, where, school), log.Write));
         using var ui = new InterfaceThread();
         using var indicator = new WindowsIndicator(ui);
         using var closed = new ManualResetEventSlim();

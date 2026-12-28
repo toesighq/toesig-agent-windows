@@ -43,8 +43,11 @@ What it cannot do, said plainly:
 
 The agent talks to the school's Toesig server over an encrypted WebSocket and checks the server's certificate against
 pinned keys. The server's address and the pins are given to setup by whoever installs it for the school (today in person, on
-setup's command line); how a family that installs alone will receive them is decided with signed releases. They are never written
-into this source code. The school need not be given: the enrolment code decides it, and when the code is redeemed the school's server
+setup's command line). They are never written into this source code. Setup can also find the server from a code that carries the
+school's short name in front: it asks that name's own address under `toesig.co.za` for a card, which says the server's address and
+pins and is signed by Toesig, and it sends neither the code nor anything about the computer until the card's signature, name and
+dates are good and the server has proved that it holds the key the card names. This version holds no key to check a card with, so it
+finds no server that way yet and needs the address and the pins. The school need not be given: the enrolment code decides it, and when the code is redeemed the school's server
 says which school it belongs to, which setup writes into the agent's configuration before the agent first runs. A school given on the
 command line is used only when the server names none, and the code's school replaces one that differs.
 

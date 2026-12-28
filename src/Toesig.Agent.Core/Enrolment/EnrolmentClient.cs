@@ -66,6 +66,15 @@ public enum EnrolmentOutcome
     /// nothing was kept, since the agent would have no school to run for. The code is used.
     /// </summary>
     NoSchool,
+
+    /// <summary>No server answers to the school's name in front of the code, or there is no name (W61-S10).</summary>
+    SchoolNotFound,
+
+    /// <summary>A server answered to that name and could not show a card that Toesig signed for it (W61-S10). It was sent nothing.</summary>
+    ServerNotProven,
+
+    /// <summary>The school's server did not give its card in time (W61-S10), so the code was not sent.</summary>
+    CardNotInTime,
 }
 
 /// <summary>
@@ -77,7 +86,7 @@ public sealed record EnrolmentResult(EnrolmentOutcome Outcome, string? Reason = 
 /// <summary>
 /// Redeems an enrolment code with the school's server (W35-S3-AC2, ADR-0079 decision 6). The code comes from setup's window, never a
 /// command line or a file; it is held only for the request and never logged. It is normalised as the server does and refused before
-/// anything is sent unless it is eight characters of the server's alphabet. The request carries the serial (ADR-0078 decision 6),
+/// anything is sent unless it is eight characters of the server's alphabet, with or without its school's short name in front. The request carries the serial (ADR-0078 decision 6),
 /// the platform, the computer's name and the agent's version, and never a credential. A 201 must carry a UUID and the canonical
 /// base64url of 32 bytes, which are kept together before anything relies on them; a redirect is never followed. The code decides the
 /// school (W50-S8, D149): the one the 201 names wins over any setup was given, and the agent's configuration naming it is kept
@@ -96,6 +105,7 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
         "student_has_computer",
         "code_predates_withdrawal",
         "computer_still_supervised",
+        "code_for_another_school",
     };
 
     // The most of an answer that is read.
@@ -122,6 +132,13 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
         string code = string.Concat(typed.Trim().ToUpperInvariant().Where(char.IsAsciiLetterOrDigit));
         return code.Length == Setup.EnrolmentCodeEntry.Length && code.All(Alphabet.Contains) ? code : null;
     }
+
+    /// <summary>
+    /// What is sent for a code: with its school's short name in front when it was given with one (W61-S10), which the server reads to refuse
+    /// a code from another school in words of its own, and otherwise the eight alone; null when it cannot be a code.
+    /// </summary>
+    public static string? Sent(string? typed) =>
+        Setup.NamedCode.TryRead(typed, out Setup.NamedCode? named) ? (named.Code.All(Alphabet.Contains) ? named.Text : null) : NormalisedCode(typed);
 
     /// <summary>The credential as the server sends it: the one canonical base64url spelling of 32 bytes, with no padding.</summary>
     public static bool TryReadCredential(string? text, out byte[]? secret)
@@ -222,7 +239,7 @@ public sealed class EnrolmentClient(LaunchConfiguration where, CredentialStore s
     /// <summary>Redeems the code the parent typed. Never throws for anything the network or the server does; the caller's own cancellation ends it as cancellation does.</summary>
     public async Task<EnrolmentResult> RedeemAsync(string typedCode, CancellationToken cancel = default)
     {
-        if (NormalisedCode(typedCode) is not { } code)
+        if (Sent(typedCode) is not { } code)
         {
             return new EnrolmentResult(EnrolmentOutcome.CodeNotValid);
         }

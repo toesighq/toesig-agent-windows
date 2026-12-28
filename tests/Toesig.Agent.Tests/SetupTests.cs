@@ -748,13 +748,18 @@ internal static class SetupTests
                         {
                             arrangements[(dpi, display, withFaces is not null)] = arrangement;
                         }
+
+                        // @ac(W61-S10-AC1) The code's step with the school's short name over it, where nobody gave setup a server: the most that step holds.
+                        (found, _, steps) = AtDpi(dpi, () => Walk(ui, dpi, text, withFaces, notice, display, working, finds: true));
+                        faults.AddRange(found);
+                        looked += steps;
                     }
                 }
             }
         }
 
 
-        h.Expect(looked == 4 * 2 * 5 * 2 * 8 * 2 && faults.Count == 0, $"every step, opened and at the window's smallest, in both faces: each control inside the window or inside the column it scrolls in, none over another and the notice's box never taller than the column shows at once ({looked} looked at, {faults.Count} faults){(faults.Count == 0 ? "" : ": " + string.Join("; ", faults.Take(6)))}");
+        h.Expect(looked == 4 * 2 * 5 * 2 * (8 + 4) * 2 && faults.Count == 0, $"every step, opened and at the window's smallest, in both faces: each control inside the window or inside the column it scrolls in, none over another and the notice's box never taller than the column shows at once ({looked} looked at, {faults.Count} faults){(faults.Count == 0 ? "" : ": " + string.Join("; ", faults.Take(6)))}");
         (int Dpi, string Display)[] looks = [.. _scales.SelectMany(dpi => _displays.Select(d => (dpi, d.Name)))];
         string[] differing = [.. looks.SelectMany(at => arrangements[(at.Dpi, at.Display, true)].Zip(arrangements[(at.Dpi, at.Display, false)]).Where(pair => pair.First != pair.Second).Select(pair => $"{at.Dpi}, {at.Display}: {pair.First} | {pair.Second}"))];
         h.Expect(differing.Length == 0 && looks.All(at => arrangements[(at.Dpi, at.Display, true)].Count == arrangements[(at.Dpi, at.Display, false)].Count), "and in Windows' own faces the same controls are in the same order and arrangement on every step as in the website's (W18-S4-AC2)" + (differing.Length == 0 ? "" : ": " + string.Join("; ", differing.Take(3))));
@@ -763,13 +768,13 @@ internal static class SetupTests
 
     // One window walked through every step at a display scale and text size, each step looked at as it opens and at the window's smallest;
     // with a screen reader, so the notice opens without the window being on the screen.
-    private static (List<string> Faults, List<string> Arrangement, int Steps) Walk(InterfaceThread ui, int dpi, int text, Typefaces? faces, string notice, string display, Rectangle working)
+    private static (List<string> Faults, List<string> Arrangement, int Steps) Walk(InterfaceThread ui, int dpi, int text, Typefaces? faces, string notice, string display, Rectangle working, bool finds = false)
     {
         var found = new List<string>();
         var arrangement = new List<string>();
         int steps = 0;
         long clock = 0;
-        var made = new MadeUpSteps { Notice = new Disclosure(4, notice, false) };
+        var made = new MadeUpSteps { Notice = new Disclosure(4, notice, false), FindsServer = finds };
         var settings = new IndicatorSettings(() => false, () => text, () => true);
         SetupWindow window = ui.Run(() => new SetupWindow(new SetupFlow(made), _ => { }, faces, () => null, settings, () => clock += 1000, () => working));
         string where = $"{dpi} dots per inch, {display} ({working.Width} by {working.Height}), {text}% text, {(faces is null ? "Windows'" : "the website's")} faces";
@@ -831,6 +836,17 @@ internal static class SetupTests
             Look("the code");
             ui.Run(() => window.Cells.TypeText("abc0"));
             Look("the code refused");
+            if (finds)
+            {
+                // The code's step is what differs: the steps after it are looked at without the school's field.
+                ui.Run(() => window.SchoolField.Text = "riverside");
+                made.Enrolment = new EnrolmentResult(EnrolmentOutcome.ServerNotProven);
+                ui.Run(() => window.Cells.TypeText("defgh"));
+                Press(ui, window);
+                Look("the code and its longest sentence");
+                return (found, arrangement, steps);
+            }
+
             ui.Run(() => window.Cells.TypeText("defgh"));
             made.Kept = true;
             Press(ui, window);
@@ -2037,6 +2053,8 @@ internal static class SetupTests
 
     private sealed class MadeUpSteps : ISetupSteps
     {
+        public bool FindsServer { get; init; }
+
         public bool Kept { get; set; }
 
         public DeviceAnswer Status { get; set; } = DeviceAnswer.Ok;

@@ -16,6 +16,22 @@ public static class SetupCopy
 
     public const string CodeBody = "Type the eight-character code from your child's school. It links this computer to your child at that school.";
 
+    // Which school (W61-S10, ADR-0121), in the Mac's words.
+
+    /// <summary>The code's step where nobody gave setup a server, so the school's name in front of the code finds it.</summary>
+    public const string CodeBodyWithSchool = "The school emailed a code to the parent or guardian. It begins with a short name for the school, then a dash, then eight characters. It works once. You can copy the whole of it and paste it here.";
+
+    public const string SchoolFieldLabel = "The school's short name";
+
+    public const string SchoolNotFound = "Toesig could not find a school with that short name. It is the first part of the code in the email, before the first dash. Please check it, and that this computer is connected to the internet. If it still does not work, ask the school to send the code again.";
+
+    public const string ServerNotProven = "Toesig found a server for that school, but the server could not prove that it belongs to Toesig, so nothing was sent to it. Your code has not been used. Please check the short name at the front of the code. If it is right, tell the school that Toesig said this, and do not carry on until they answer.";
+
+    public const string CodeForAnotherSchool = "This code is from a different school from the one this computer is being set up for. The code has not been used. Please check that you have the email from the right school. If you have, ask that school how to set Toesig up for them.";
+
+    /// <summary>After a school's server that did not give its card in time: the code never left this computer.</summary>
+    public const string CodeNotSent = "Your code has not been sent, so it can be used again.";
+
     public const string DisclosureTitle = "What Toesig will do on this computer";
 
     public const string DisclosureBody = "Please read this. You are agreeing on behalf of your child, and as the owner of this computer.";
@@ -259,8 +275,12 @@ public static class SetupCopy
                 // The Mac's words (W33-S4, W35-S22-AC4): it is the computer's own student, at the same school, who must be released; until
                 // W35-S22 this named "another school", which sent the parent to the wrong place.
                 "computer_still_supervised" => "This computer is still being supervised for the student it was set up for. The school has to release that student first, and then this code will work. Please ask the school.",
+                "code_for_another_school" => CodeForAnotherSchool,
                 _ => "The school's server did not accept this computer. Please ask the school.",
             },
+            EnrolmentOutcome.SchoolNotFound => SchoolNotFound,
+            EnrolmentOutcome.ServerNotProven => ServerNotProven,
+            EnrolmentOutcome.CardNotInTime => $"{ServerTimedOut} {CodeNotSent}",
             // A code not yet redeemed: nothing is set up, and the Mac says so.
             EnrolmentOutcome.CertificateRefused => $"{CertificateNotAccepted} {NothingSetUpYet}",
             EnrolmentOutcome.ServerNotRecognised => $"{ServerNotRecognised} {NothingSetUpYet}",

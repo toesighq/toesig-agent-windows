@@ -64,6 +64,8 @@ public sealed class SetupWindow : Form
     private readonly FlushLabel _title;
     private readonly FlushLabel _body;
     private readonly FlushLabel _codeLabel;
+    private readonly FlushLabel _schoolLabel;
+    private readonly ToesigField _school;
     private readonly CodeCells _cells;
     private readonly RefusalLine _refusal;
     private readonly FramedBox _noticeFrame;
@@ -96,6 +98,7 @@ public sealed class SetupWindow : Form
     private string _noticeShown = "";
     private bool _arranging;
     private bool _arrangeAgain;
+    private bool _schoolBySetup;
     private (int Column, Size Button, int Room, Size Hint, bool Beside, int Footer) _footerMeasured;
 
     /// <param name="flow">Setup's flow, not yet resumed: the window asks the school where setup is once it is on the screen.</param>
@@ -194,6 +197,11 @@ public sealed class SetupWindow : Form
         _codeLabel = Words(_fonts.DataLabel, _colours.Muted);
         _codeLabel.Text = SetupCopy.CodeFieldLabel.ToUpperInvariant();
         _codeLabel.AccessibleName = SetupCopy.CodeFieldLabel;
+        _schoolLabel = Words(_fonts.DataLabel, _colours.Muted);
+        _schoolLabel.Text = SetupCopy.SchoolFieldLabel.ToUpperInvariant();
+        _schoolLabel.AccessibleName = SetupCopy.SchoolFieldLabel;
+        // Long enough for the whole code: a parent may paste all of it here, and it is taken apart.
+        _school = new ToesigField(_fonts.Field, SetupCopy.SchoolFieldLabel, MaxName, _colours);
         _cells = new CodeCells(_fonts.Cells, _colours) { BackColor = _colours.Ground, TextPercent = _percent };
         _refusal = new RefusalLine(_fonts.Notice, _fonts.NoticeMono, _colours);
         _notice = new DocumentBox
@@ -236,16 +244,18 @@ public sealed class SetupWindow : Form
         _column.Scroll += (_, _) => NoteScroll(announce: true);
         _cells.Changed += (_, _) => CodeChanged();
         _cells.Refused += (_, said) => Refuse(said);
-        _column.Controls.AddRange([_eyebrow, _title, _body, _codeLabel, _cells, _refusal, _nameLabel, _name, _relationshipLabel, _relationship, _browsers, _problem, _noticeFrame]);
+        _school.Box.TextChanged += (_, _) => SchoolChanged();
+        _column.Controls.AddRange([_eyebrow, _title, _body, _schoolLabel, _school, _codeLabel, _cells, _refusal, _nameLabel, _name, _relationshipLabel, _relationship, _browsers, _problem, _noticeFrame]);
         Controls.AddRange([_wordmark, _topRule, _column, _footerRule, _action, _hint]);
 
         // The keyboard's order: what the step asks for, then its action.
         _column.TabIndex = 0;
         _action.TabIndex = 1;
-        _cells.TabIndex = 0;
-        _noticeFrame.TabIndex = 1;
-        _name.TabIndex = 2;
-        _relationship.TabIndex = 3;
+        _school.TabIndex = 0;
+        _cells.TabIndex = 1;
+        _noticeFrame.TabIndex = 2;
+        _name.TabIndex = 3;
+        _relationship.TabIndex = 4;
         _action.Click += async (_, _) => await PressAsync().ConfigureAwait(true);
         AcceptButton = _action;
         FormClosed += (_, _) => _preview(false);
@@ -316,6 +326,9 @@ public sealed class SetupWindow : Form
 
     /// <summary>The code's cells, for the tests.</summary>
     internal CodeCells Cells => _cells;
+
+    /// <summary>The school's short name, for the tests.</summary>
+    internal TextBox SchoolField => _school.Box;
 
     /// <summary>The notice's box, for the tests that scroll it.</summary>
     internal RichTextBox NoticeDocument => _notice;
@@ -473,7 +486,7 @@ public sealed class SetupWindow : Form
         string? problem = await Guarded(_flow.Step switch
         {
             SetupStep.Welcome => WelcomeAsync,
-            SetupStep.Code => () => _flow.SubmitCodeAsync(_cells.Entry.Value),
+            SetupStep.Code => () => _flow.SubmitCodeAsync(_flow.FindsServer ? new NamedCode(SchoolTyped, _cells.Entry.Value).Text : _cells.Entry.Sent),
             SetupStep.Disclosure => HasNotice ? () => _flow.AcceptAsync(_name.Box.Text, _relationship.Box.Text, _readToEnd) : _flow.LoadDisclosureAsync,
             SetupStep.Browsers => () => Done(_flow.BrowsersDone),
             SetupStep.Indicator => () => _flow.ConfirmIndicatorAsync(seen: true),
@@ -731,8 +744,9 @@ public sealed class SetupWindow : Form
             _refusal.Say("");
             if (step == SetupStep.Code)
             {
-                // A code from an earlier visit to this step is spent or was refused: the cells start empty.
+                // A code from an earlier visit to this step is spent or was refused: the cells start empty, and the school is the one found.
                 _cells.Clear();
+                PutSchool(_flow.School ?? "");
             }
         }
 
@@ -742,8 +756,8 @@ public sealed class SetupWindow : Form
                 Present(step, SetupCopy.WelcomeTitle, SetupCopy.WelcomeBody, "Begin");
                 break;
             case SetupStep.Code:
-                Present(step, SetupCopy.CodeTitle, SetupCopy.CodeBody, "Continue");
-                _action.Enabled = _cells.Entry.Complete;
+                Present(step, SetupCopy.CodeTitle, _flow.FindsServer ? SetupCopy.CodeBodyWithSchool : SetupCopy.CodeBody, "Continue");
+                _action.Enabled = CodeReady;
                 break;
             case SetupStep.Disclosure:
                 Present(step, SetupCopy.DisclosureTitle, SetupCopy.DisclosureBody, HasNotice ? SetupCopy.AcceptButton : "Show the notice again");
@@ -804,7 +818,8 @@ public sealed class SetupWindow : Form
         AcceptButton = step == SetupStep.Indicator ? null : _action;
         Control? first = step switch
         {
-            SetupStep.Code => _cells,
+            // The school first, where it is asked for and not yet known; either takes the whole code as a paste.
+            SetupStep.Code => _flow.FindsServer && SchoolTyped.Length == 0 ? _school.Box : _cells,
             SetupStep.Disclosure => changed ? _notice : (Control?)FirstEmpty() ?? (_action.Enabled ? _action : _notice),
             SetupStep.Indicator => null,
             _ => _action,
@@ -855,6 +870,8 @@ public sealed class SetupWindow : Form
     private void Display(SetupStep step)
     {
         bool code = step == SetupStep.Code, disclosure = step == SetupStep.Disclosure;
+        _schoolLabel.Visible = code && _flow.FindsServer;
+        _school.Visible = code && _flow.FindsServer;
         _codeLabel.Visible = code;
         _cells.Visible = code;
         _refusal.Visible = code && _refusal.Showing;
@@ -901,13 +918,61 @@ public sealed class SetupWindow : Form
             return;
         }
 
-        _action.Enabled = _cells.Entry.Complete;
+        // The whole code was pasted into the cells: its first part is the school.
+        if (_flow.FindsServer && _cells.Entry.School is { } school && school != SchoolTyped)
+        {
+            PutSchool(school);
+        }
+
+        _action.Enabled = CodeReady;
         if (_refusal.Showing)
         {
             _refusal.Say("");
             Display(Drawn);
             Arrange();
         }
+    }
+
+    // The school's short name as it was typed, in small letters and with nothing round it: a phone or a person may put a capital in front.
+    private string SchoolTyped => _school.Box.Text.Trim().ToLowerInvariant();
+
+    // A whole code and, where the school is asked for, a name that a school can have.
+    private bool CodeReady => _cells.Entry.Complete && (!_flow.FindsServer || ServerCard.IsShortName(SchoolTyped));
+
+    // The school's field filled by setup, not by the parent.
+    private void PutSchool(string school)
+    {
+        _schoolBySetup = true;
+        try
+        {
+            _school.Box.Text = school;
+        }
+        finally
+        {
+            _schoolBySetup = false;
+        }
+    }
+
+    // The school's field changed by the parent. The whole code, pasted here or typed out: its last part goes to the cells. Any other name
+    // takes the place of one that came with a paste.
+    private void SchoolChanged()
+    {
+        if (_schoolBySetup || Drawn != SetupStep.Code || _busy)
+        {
+            return;
+        }
+
+        if (NamedCode.TryRead(_school.Box.Text, out NamedCode? named))
+        {
+            PutSchool(named.School);
+            _cells.PasteText(named.Text);
+        }
+        else
+        {
+            _cells.Entry.ForgetSchool();
+        }
+
+        _action.Enabled = CodeReady;
     }
 
     // Opens the notice's accept once its last line has been on the screen, or for a person whose screen reader is running; never closes it,
@@ -994,6 +1059,11 @@ public sealed class SetupWindow : Form
         switch (step)
         {
             case SetupStep.Code:
+                if (_flow.FindsServer)
+                {
+                    shown.AddRange([_schoolLabel, _school]);
+                }
+
                 shown.AddRange([_codeLabel, _cells]);
                 if (_refusal.Showing)
                 {
@@ -1230,6 +1300,8 @@ public sealed class SetupWindow : Form
         _title.LineHeight = Px(34 * _percent / 100);
         _body.Font = _fonts.Lede;
         _codeLabel.Font = _fonts.DataLabel;
+        _schoolLabel.Font = _fonts.DataLabel;
+        _school.Box.Font = _fonts.Field;
         _cells.Font = _fonts.Cells;
         _refusal.Font = _fonts.Notice;
         _refusal.Mono = _fonts.NoticeMono;
@@ -1379,6 +1451,12 @@ public sealed class SetupWindow : Form
         switch (step)
         {
             case SetupStep.Code:
+                if (_flow.FindsServer)
+                {
+                    y = Words(_schoolLabel, y, column) + Px(SetupLayout.LabelGap);
+                    y = Place(_school, y, margin, column, Math.Max(Px(SetupLayout.ControlHeight), _school.Box.PreferredHeight + Px(12))) + after;
+                }
+
                 y = Words(_codeLabel, y, column) + Px(SetupLayout.LabelGap);
                 _cells.Fit(column);
                 y = Place(_cells, y, margin, _cells.Width, _cells.Height) + after;

@@ -200,4 +200,8 @@ public sealed record LaunchConfiguration
 }
 
 /// <summary>A configuration, or every reason there is none.</summary>
-public sealed record LaunchConfigurationResult(LaunchConfiguration? Configuration, IReadOnlyList<string> Problems);
+public sealed record LaunchConfigurationResult(LaunchConfiguration? Configuration, IReadOnlyList<string> Problems)
+{
+    /// <summary>The school's short name, in setup's record of a server it found by that name (W61-S10); null wherever a server was given.</summary>
+    public string? School { get; init; }
+}
