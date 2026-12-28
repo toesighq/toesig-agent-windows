@@ -105,7 +105,7 @@ public sealed record ServerCard(string School, IReadOnlyList<string> Pins, DateT
         text is { Length: >= 2 and <= 15 } && char.IsAsciiLetterLower(text[0]) && text.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c));
 
     /// <summary>The server's address, or null for what is not a school's short name.</summary>
-    public static Uri? Address(string? school) => IsShortName(school) ? new Uri($"https://api.{school}.{Domain}/") : null;
+    public static Uri? Address(string? school) => IsShortName(school) ? new UriBuilder(Uri.UriSchemeHttps, $"api.{school}.{Domain}").Uri : null;
 
     /// <summary>Whether a configuration is the one that <paramref name="school"/>'s name makes: its server and its relay, and no other.</summary>
     public static bool IsFor(string school, LaunchConfiguration where)
