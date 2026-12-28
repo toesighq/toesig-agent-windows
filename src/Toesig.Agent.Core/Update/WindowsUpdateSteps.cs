@@ -321,10 +321,12 @@ public sealed class WindowsUpdateSteps(
 
     private static readonly Dictionary<string, System.Text.Json.JsonValueKind> _configProperties = new(StringComparer.Ordinal)
     {
+        ["System.GC.Concurrent"] = System.Text.Json.JsonValueKind.False,
         ["System.Globalization.Invariant"] = System.Text.Json.JsonValueKind.True,
         ["System.Globalization.PredefinedCulturesOnly"] = System.Text.Json.JsonValueKind.True,
         ["System.Reflection.Metadata.MetadataUpdater.IsSupported"] = System.Text.Json.JsonValueKind.False,
         ["System.Runtime.Serialization.EnableUnsafeBinaryFormatterSerialization"] = System.Text.Json.JsonValueKind.False,
+        ["System.Runtime.TieredPGO"] = System.Text.Json.JsonValueKind.False,
         ["System.StartupHookProvider.IsSupported"] = System.Text.Json.JsonValueKind.False,
         ["CSWINRT_USE_WINDOWS_UI_XAML_PROJECTIONS"] = System.Text.Json.JsonValueKind.False,
     };

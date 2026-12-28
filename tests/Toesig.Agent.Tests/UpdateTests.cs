@@ -454,6 +454,11 @@ internal static class UpdateTests
             h.Expect(WindowsUpdateSteps.Settings(hooked) is not null, "or asking for one beside the runtime it carries");
             File.WriteAllText(Path.Combine(hooked, "Toesig.Agent.runtimeconfig.json"), """{"runtimeOptions":{"tfm":"net10.0"}}""");
             h.Expect(WindowsUpdateSteps.Settings(hooked) is not null, "or naming no runtime at all");
+            const string Carried = """{"runtimeOptions":{"includedFrameworks":[{"name":"Microsoft.NETCore.App","version":"10.0.0"}],"configProperties":""";
+            File.WriteAllText(Path.Combine(hooked, "Toesig.Agent.runtimeconfig.json"), Carried + """{"System.GC.Concurrent":false,"System.Runtime.TieredPGO":false}}}""");
+            h.Equal(WindowsUpdateSteps.Settings(hooked) ?? "taken", "taken", "a build with the two settings that save a family memory is taken (W59-S1-AC1)");
+            File.WriteAllText(Path.Combine(hooked, "Toesig.Agent.runtimeconfig.json"), Carried + """{"System.GC.Concurrent":true}}}""");
+            h.Expect(WindowsUpdateSteps.Settings(hooked) is not null, "and one that turns either back on is not one built here, and is refused");
             File.WriteAllText(Path.Combine(hooked, "Toesig.Agent.runtimeconfig.json"), """{"runtimeOptions":{"includedFrameworks":[{"name":"Microsoft.NETCore.App","version":"10.0.0"}],"configProperties":{"System.StartupHookProvider.IsSupported":false}}}""");
             string[] reaching = ["""{"libraries":{"x":{"path":"../outside"}}}""", """{"targets":{"t":{"x":{"runtime":{"C:/x/evil.dll":{}}}}}}""", """{"targets":{"t":{"x":{"runtime":{"//attacker/share/evil.dll":{}}}}}}""", "{\"libraries\":{\"x\":{\"path\":\"\\u002e\\u002e/evil\"}}}"];
             bool allRefused = true;

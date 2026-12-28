@@ -69,7 +69,11 @@ internal static class RunModelTests
             h.Equal(Subsystem(image), WindowsGuiSubsystem, $"{project}.exe, as built, is a Windows program, not a console one");
             List<string> carried = ManifestProblems(EmbeddedManifest(image));
             h.Expect(carried.Count == 0, $"{project}.exe carries that manifest, read from its resources as XML{Listed(carried)}");
-            h.Expect(StartupHooksRefused(Path.Combine(output, project + ".runtimeconfig.json")), $"{project} refuses .NET's startup hooks, so the variable that names them cannot load code into it");
+            h.Expect(SwitchedOff(Path.Combine(output, project + ".runtimeconfig.json"), StartupHooks), $"{project} refuses .NET's startup hooks, so the variable that names them cannot load code into it");
+
+            // @ac(W59-S1-AC1) With the five minutes held, the bench stood over the budget until both were off.
+            string settings = Path.Combine(output, project + ".runtimeconfig.json");
+            h.Expect(SwitchedOff(settings, "System.GC.Concurrent") && SwitchedOff(settings, "System.Runtime.TieredPGO"), $"{project} runs with no second collector thread and no instrumented code, which is the family's memory");
 
             // @ac(W55-S3-AC1) @ac(W55-S3-AC2) What Windows shows for a program is its icon and its own description: Settings' list of
             // applications, a SmartScreen prompt, the taskbar and the list of what starts at sign-in all read them from the file.
@@ -93,7 +97,7 @@ internal static class RunModelTests
         h.Equal(Subsystem(bridgeImage), WindowsConsoleSubsystem, "Toesig.Bridge.exe, as built, is a console program, so its standard input and output are the browser's");
         List<string> bridgeCarried = ManifestProblems(EmbeddedManifest(bridgeImage));
         h.Expect(bridgeCarried.Count == 0, $"Toesig.Bridge.exe carries that manifest{Listed(bridgeCarried)}");
-        h.Expect(StartupHooksRefused(Path.Combine(bridgeOutput, "Toesig.Bridge.runtimeconfig.json")), "and refuses .NET's startup hooks");
+        h.Expect(SwitchedOff(Path.Combine(bridgeOutput, "Toesig.Bridge.runtimeconfig.json"), StartupHooks), "and refuses .NET's startup hooks");
 
         h.Section("the build's guard, and every planted manifest it is shown refusing");
 
@@ -906,8 +910,10 @@ internal static class RunModelTests
         return data < 0 || length <= 0 || data + length > image.Length ? null : Encoding.UTF8.GetString(image, data, length).TrimStart((char)0xFEFF);
     }
 
-    // The built program's runtime configuration: System.StartupHookProvider.IsSupported set to false.
-    private static bool StartupHooksRefused(string runtimeConfig)
+    private const string StartupHooks = "System.StartupHookProvider.IsSupported";
+
+    // The built program's runtime configuration has this setting, and it is false.
+    private static bool SwitchedOff(string runtimeConfig, string setting)
     {
         if (!File.Exists(runtimeConfig))
         {
@@ -917,7 +923,7 @@ internal static class RunModelTests
         using JsonDocument document = JsonDocument.Parse(File.ReadAllText(runtimeConfig));
         return document.RootElement.TryGetProperty("runtimeOptions", out JsonElement options)
             && options.TryGetProperty("configProperties", out JsonElement properties)
-            && properties.TryGetProperty("System.StartupHookProvider.IsSupported", out JsonElement supported)
+            && properties.TryGetProperty(setting, out JsonElement supported)
             && supported.ValueKind == JsonValueKind.False;
     }
 
