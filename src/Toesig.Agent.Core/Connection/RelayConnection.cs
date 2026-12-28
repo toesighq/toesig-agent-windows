@@ -682,12 +682,12 @@ public sealed class RelayConnection
 
     // A message through the send gate, unless a stop is under way or the socket can no longer send: false when it was not sent for that.
     // What is about to be sent is noted first, inside the gate, so an answer to it can never arrive before the note.
-    private static async Task<bool> SendIfOpenAsync(ClientWebSocket socket, byte[] message, SemaphoreSlim sending, Action? noting, CancellationToken stop, CancellationToken abandon, WebSocketMessageType type = WebSocketMessageType.Text)
+    private static async Task<bool> SendIfOpenAsync(ClientWebSocket socket, byte[] message, SemaphoreSlim sending, Action? noting, CancellationToken stop, CancellationToken abandon, WebSocketMessageType type = WebSocketMessageType.Text, Func<bool>? still = null)
     {
         await sending.WaitAsync(abandon).ConfigureAwait(false);
         try
         {
-            if (stop.IsCancellationRequested || socket.State != WebSocketState.Open)
+            if (stop.IsCancellationRequested || socket.State != WebSocketState.Open || still?.Invoke() == false)
             {
                 return false;
             }
@@ -841,20 +841,23 @@ public sealed class RelayConnection
     /// </summary>
     public Task<bool> SendTextAsync(byte[] message) => Send(message, WebSocketMessageType.Text);
 
-    /// <summary>Queues a frame in its envelope as a binary message, as <see cref="SendTextAsync"/> does a text one.</summary>
-    public Task<bool> SendBinaryAsync(byte[] frame) => Send(frame, WebSocketMessageType.Binary);
+    /// <summary>
+    /// Queues a frame in its envelope as a binary message, as <see cref="SendTextAsync"/> does a text one. <paramref name="still"/> is asked
+    /// when its turn comes, and one that may no longer be sent is not: false.
+    /// </summary>
+    public Task<bool> SendBinaryAsync(byte[] frame, Func<bool>? still = null) => Send(frame, WebSocketMessageType.Binary, still);
 
-    private Task<bool> Send(byte[] message, WebSocketMessageType type)
+    private Task<bool> Send(byte[] message, WebSocketMessageType type, Func<bool>? still = null)
     {
         ArgumentNullException.ThrowIfNull(message);
-        return Volatile.Read(ref _outbox) is { } outbox ? SendQuietlyAsync(outbox, message, type) : Task.FromResult(false);
+        return Volatile.Read(ref _outbox) is { } outbox ? SendQuietlyAsync(outbox, message, type, still) : Task.FromResult(false);
     }
 
-    private static async Task<bool> SendQuietlyAsync(Outbox outbox, byte[] message, WebSocketMessageType type)
+    private static async Task<bool> SendQuietlyAsync(Outbox outbox, byte[] message, WebSocketMessageType type, Func<bool>? still)
     {
         try
         {
-            return await SendIfOpenAsync(outbox.Socket, message, outbox.Sending, null, outbox.Stop, outbox.Abandon, type).ConfigureAwait(false);
+            return await SendIfOpenAsync(outbox.Socket, message, outbox.Sending, null, outbox.Stop, outbox.Abandon, type, still).ConfigureAwait(false);
         }
         catch (Exception error) when (error is OperationCanceledException or WebSocketException or IOException or ObjectDisposedException or InvalidOperationException)
         {

@@ -15,6 +15,17 @@ public static class LastAgent
     public static IReadOnlyList<string> Arguments(int? exitCode) =>
         exitCode is { } code ? [Word, code.ToString(CultureInfo.InvariantCulture)] : [];
 
+    /// <summary>
+    /// What the agent is started with so that .NET itself writes no copy of its memory when it crashes, whatever this user's environment asks
+    /// for: that is .NET's own tool and not Windows', so what <see cref="Crashes"/> tells Windows does not reach it (ADR-0120).
+    /// </summary>
+    public static void NoDump(IDictionary<string, string?> environment)
+    {
+        ArgumentNullException.ThrowIfNull(environment);
+        environment["DOTNET_DbgEnableMiniDump"] = "0";
+        environment["COMPlus_DbgEnableMiniDump"] = "0";
+    }
+
     /// <summary>The exit code the arguments name, or null when they name none.</summary>
     public static int? ExitCode(IReadOnlyList<string> arguments)
     {

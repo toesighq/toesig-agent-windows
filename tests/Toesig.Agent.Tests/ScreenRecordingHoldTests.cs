@@ -346,6 +346,7 @@ internal static class ScreenRecordingHoldTests
             int[] taken = [.. Enumerable.Range(0, memory.Bytes / LockedMemory.BlockBytes).Where(memory.IsLocked)];
             h.Expect(rig.Service.Holding.Bytes > 28_000_000 && taken.Length == memory.Taken && (long)taken.Length * LockedMemory.BlockBytes >= rig.Service.Holding.Bytes, $"Windows itself says that every one of the {memory.Taken} blocks that hold {rig.Service.Holding.Bytes} bytes is locked into memory");
             h.Expect(memory.LeftOutOfReports, "and all of it is left out of any report Windows makes of a crash");
+            h.Expect(rig.Screen.LastNumber >= 300 && rig.Screen.LeftInMemory == 0, "and nothing of a picture stays in the ordinary memory the encoder handed it over in");
         }
 
         using (var memory = new LockedMemory(2))

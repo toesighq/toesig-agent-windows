@@ -69,6 +69,9 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
     public DesktopDuplicationSource(StudyBrowsers? study = null) => _study = study ?? new StudyBrowsers();
     private bool _listed;
 
+    // The Direct3D devices this program has made, counted.
+    private static long _devicesMade;
+
     [StructLayout(LayoutKind.Sequential)]
     private struct TextureDesc
     {
@@ -259,7 +262,15 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
     {
         lock (_lock)
         {
-            return Main().Recording(maximumWidth, onCard);
+            IVideoFrame? taken = Main().Recording(maximumWidth, onCard);
+
+            // A display that is another size than the list says: the next to ask for its size reads the list again.
+            if (taken is not null && SizeFor(maximumWidth) is { } size && (taken.Width, taken.Height) != size)
+            {
+                _listed = false;
+            }
+
+            return taken;
         }
     }
 
@@ -271,6 +282,18 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
             foreach (Display display in _displays)
             {
                 display.ForgetRecording();
+            }
+        }
+    }
+
+    /// <summary>Which device the main display is captured on, another number for each that was ever made; 0 while there is none.</summary>
+    public long Card
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _displays.FirstOrDefault(d => d.Info.Index == 0)?.DeviceNumber ?? 0;
             }
         }
     }
@@ -579,6 +602,11 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
             Forget();
             Com.Release(ref Staging);
             StagingDesc = default;
+            if (Frame is { } frame)
+            {
+                Array.Clear(frame.Bytes);
+            }
+
             Frame = null;
         }
     }
@@ -614,6 +642,10 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
         private PointerTracker.ShapeReader? _readShape;
         private readonly VideoTaker _live = new(), _recording = new();
         private CardConverter? _card;
+        private long _deviceNumber;
+
+        /// <summary>This display's device, by a number no other ever had; 0 while it has none.</summary>
+        public long DeviceNumber => _device == IntPtr.Zero ? 0 : _deviceNumber;
 
         public DisplayInfo Info { get; private set; } = info;
 
@@ -640,8 +672,9 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
 
         public void ForgetRecording()
         {
-            // Between two recordings nothing of the last one's pictures is left in memory.
+            // Between two recordings nothing of the last one's pictures is left in memory, nor of what was under the pointer in them.
             _recording.Close();
+            _card?.ForgetPatch();
         }
 
         /// <summary>The manager of the device this display is captured on, once its video processor has shown that it can make the pictures.</summary>
@@ -866,9 +899,19 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
                 return ReadVideo(taker, level);
             }
 
-            _card ??= new CardConverter(_device, _context);
             (int width, int height) = Nv12.SizeFor(Math.Max(1, (int)_mipsDesc.Width >> level), Math.Max(1, (int)_mipsDesc.Height >> level));
-            CardFrame made = _card.Convert(_mips, level, width, height, _pointer.Position.Visible ? _pointer.Shape : null, _pointer.Position.X, _pointer.Position.Y);
+            CardFrame made;
+            try
+            {
+                _card ??= new CardConverter(_device, _context);
+                made = _card.Convert(_mips, level, width, height, _pointer.Position.Visible ? _pointer.Shape : null, _pointer.Position.X, _pointer.Position.Y);
+            }
+            catch (ComFailedException problem)
+            {
+                // The display was captured and the card's own part was not done, which taking the picture through memory gets round.
+                throw new CardFailedException(problem.Message, problem);
+            }
+
             taker.Took.Took(_frames, level);
             taker.Pointer = _pointer.Changes;
             return made;
@@ -973,6 +1016,7 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
                 Com.Check(made, "D3D11CreateDevice");
                 _device = device;
                 _context = context;
+                _deviceNumber = Interlocked.Increment(ref _devicesMade);
             }
         }
 

@@ -15,6 +15,7 @@ namespace Toesig.Agent.Tests;
 [SupportedOSPlatform("windows")]
 internal sealed class TestRelay : IDisposable
 {
+    private bool _readsNothing;
     private readonly BlockingCollection<string> _heard = [];
     private readonly BlockingCollection<byte[]> _frames = [];
     private readonly SemaphoreSlim _sending = new(1, 1);
@@ -37,7 +38,7 @@ internal sealed class TestRelay : IDisposable
                 await Send(socket, greeting);
             }
 
-            while (await Receive(socket, TimeSpan.FromSeconds(60), _frames) is { } text)
+            while (await Receive(socket, TimeSpan.FromSeconds(60), _frames, () => ReadsNothing) is { } text)
             {
                 // Answered before it is handed to the test, so a test that has seen a message knows its answer is on its way.
                 if (answer?.Invoke(text) is { } reply)
@@ -76,6 +77,9 @@ internal sealed class TestRelay : IDisposable
     public Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>> Connect => _server.Connect;
 
     public int Connections => _server.Connections;
+
+    /// <summary>While true the relay reads nothing, as one does that is stuck or means to be: what the agent sends waits in its turn.</summary>
+    public bool ReadsNothing { get => Volatile.Read(ref _readsNothing); set => Volatile.Write(ref _readsNothing, value); }
 
     /// <summary>The close the agent sent on the last connection that ended, once the relay has read it.</summary>
     public (int? Status, string? Reason)? Closed
@@ -160,7 +164,7 @@ internal sealed class TestRelay : IDisposable
         socket.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, endOfMessage: true, CancellationToken.None);
 
     // The next text message, or null when none comes in time or the socket closes; binary messages on the way are kept apart as frames.
-    private static async Task<string?> Receive(WebSocket socket, TimeSpan wait, BlockingCollection<byte[]> frames)
+    private static async Task<string?> Receive(WebSocket socket, TimeSpan wait, BlockingCollection<byte[]> frames, Func<bool>? stuck = null)
     {
         using var limit = new CancellationTokenSource(wait);
         byte[] chunk = new byte[16 * 1024];
@@ -172,6 +176,11 @@ internal sealed class TestRelay : IDisposable
                 WebSocketReceiveResult received;
                 do
                 {
+                    while (stuck?.Invoke() == true)
+                    {
+                        await Task.Delay(10, limit.Token);
+                    }
+
                     received = await socket.ReceiveAsync(chunk, limit.Token);
                     if (received.MessageType == WebSocketMessageType.Close)
                     {

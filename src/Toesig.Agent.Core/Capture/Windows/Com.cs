@@ -68,3 +68,22 @@ public sealed class ComFailedException : Exception
 
     public int Result { get; }
 }
+
+/// <summary>The graphics card would not make a picture for the recording's encoder, though the display itself was captured (ADR-0120).</summary>
+public sealed class CardFailedException : Exception
+{
+    public CardFailedException()
+        : base("the graphics card would not make the picture")
+    {
+    }
+
+    public CardFailedException(string message)
+        : base(message)
+    {
+    }
+
+    public CardFailedException(string message, Exception inner)
+        : base(message, inner)
+    {
+    }
+}

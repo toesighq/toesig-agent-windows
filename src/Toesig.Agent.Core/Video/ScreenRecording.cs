@@ -167,7 +167,7 @@ public sealed class ScreenRecording : IDisposable
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(around);
         (_source, _around, _never) = (source, around, never);
-        _timer = time?.CreateTimer(_ => Tick(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        _timer = time?.CreateTimer(_ => Look(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
     }
 
     private enum Capturing
@@ -462,6 +462,21 @@ public sealed class ScreenRecording : IDisposable
         lock (_gate)
         {
             LookAtDisplay(seen, _around.Clock());
+        }
+    }
+
+    // A look that met anything is said and made again a second later: on a timer's thread nobody would catch it, and the agent would end.
+    private void Look()
+    {
+        try
+        {
+            Tick();
+        }
+#pragma warning disable CA1031 // As above.
+        catch (Exception problem)
+#pragma warning restore CA1031
+        {
+            Note($"recording: a look at what is held could not be made ({problem.GetType().Name})");
         }
     }
 
@@ -775,6 +790,19 @@ public sealed class ScreenRecording : IDisposable
     {
         long at = _around.Clock();
         bool mayBeKept = IsWatchable() && _around.BannerShows();
+        try
+        {
+            Take(payload, isKeyframe, mine, at, mayBeKept);
+        }
+        finally
+        {
+            // What is kept is in the locked memory: nothing of it stays in this one.
+            Array.Clear(payload);
+        }
+    }
+
+    private void Take(byte[] payload, bool isKeyframe, long mine, long at, bool mayBeKept)
+    {
         lock (_gate)
         {
             if (_epoch != mine || _keeping is not { } keeping)

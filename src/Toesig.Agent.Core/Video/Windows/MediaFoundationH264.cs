@@ -284,6 +284,7 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding, IRecordingE
             }
 
             _released = true;
+            Array.Clear(_spare);
             Com.Release(ref _codec);
             Com.Release(ref _generator);
             Com.Release(ref _encoder);

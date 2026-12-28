@@ -33,7 +33,19 @@ internal static class ScreenRecordingSessionTests
         h.Section("the supervisor's word on how the last agent ended (W59-S2-AC6)");
         const int Violation = unchecked((int)0xC0000005);
         h.Expect(LastAgent.Arguments(null).Count == 0 && LastAgent.ExitCode([.. LastAgent.Arguments(Violation)]) == Violation, "the first agent is told nothing, and the next the code the last one ended with");
+        var environment = new Dictionary<string, string?> { ["DOTNET_DbgEnableMiniDump"] = "1", ["PATH"] = "kept" };
+        LastAgent.NoDump(environment);
+        h.Expect(environment["DOTNET_DbgEnableMiniDump"] == "0" && environment["COMPlus_DbgEnableMiniDump"] == "0" && environment["PATH"] == "kept", "and is started with .NET's own copy of a crashed program's memory switched off, whatever this user's environment asks (W59-S2-AC1)");
         h.Expect(LastAgent.ExitCode([]) is null && LastAgent.ExitCode(["after"]) is null && LastAgent.ExitCode(["after", "soon"]) is null && LastAgent.ExitCode(["setup", "1"]) is null, "anything else says nothing");
+
+        h.Section("the program gives the recording what it asks of (W59-S2-AC1, W59-S2-AC5, W59-S2-AC6)");
+        string program = File.ReadAllText(Path.Combine(Repository.Root(), "src", "Toesig.Agent", "Program.cs"));
+        h.Expect(program.Contains("new ScreenRecorder(source, OpenRecordingEncoder(source, log), screenLock, recordingGuard, log, around.BannerShows)", StringComparison.Ordinal)
+            && program.Contains("around with { ScreenLock = screenLock, MainDisplay = source.MainDisplay }", StringComparison.Ordinal), "the screen's lock and the banner, to what takes the pictures and to what keeps them, and which display is the main one");
+        h.Expect(program.Contains("new RecordingGuard(Path.Combine(data, \"screen-recording-running\"), version, lastExit)", StringComparison.Ordinal) && program.Contains("recordingGuard.Never));", StringComparison.Ordinal)
+            && program.Contains("connection.ScreenRecording = noVideo is null;", StringComparison.Ordinal), "the note of a crash with how the last agent ended, and the hello says it only where there is an encoder");
+        string supervisor = File.ReadAllText(Path.Combine(Repository.Root(), "src", "Toesig.Supervisor", "Program.cs"));
+        h.Expect(supervisor.Contains("LastAgent.NoDump(start.Environment);", StringComparison.Ordinal), "and the supervisor starts it with no copy of its memory to be made");
 #if TOESIG_DEVELOPMENT
         string folder = Path.Combine(Path.GetTempPath(), "toesig-recording-" + Guid.NewGuid().ToString("N"));
         _ = Directory.CreateDirectory(folder);
@@ -42,6 +54,7 @@ internal static class ScreenRecordingSessionTests
             Ends(h, folder);
             Rooms(h, folder);
             Link(h, folder);
+            Stuck(h, folder);
         }
         finally
         {
@@ -108,6 +121,13 @@ internal static class ScreenRecordingSessionTests
             rig.AdmitAndKeep();
             rig.Admit(_here);
             h.Expect(rig.Service.Holding.Pictures == 20 && rig.Screen.IsRunning, "the same admission again, as a reconnect brings it, loses nothing");
+            rig.Admit(_here, "STUDY_WINDOWS");
+            h.Expect(rig.Service.Holding == new RecordingHeld(null, 0, 0, 0, 0) && !rig.Screen.IsRunning, "the same one for a study room lets go of what was held of the whole display, with nothing more from the server");
+        }
+
+        using (var rig = new Wire(folder, ticking: false))
+        {
+            rig.AdmitAndKeep();
             rig.Indicator.Refuses = true;
             rig.Admit(_here);
             h.Expect(rig.Service.Holding.Membership is null && !rig.Screen.IsRunning, "one whose banner could not be drawn again lets go of it");
@@ -233,6 +253,41 @@ internal static class ScreenRecordingSessionTests
         h.Expect(last && numbers[0] == lastKeyframe.Number && Rows.Unbroken(numbers) && numbers[^1] == rig.Screen.LastNumber, "stopped, it sends the rest and says which is the last, with every picture from there on, in order");
         rig.Relay.Send(Release);
         h.Expect(LiveVideoTests.Until(rig.Relay, "releaseAck") is not null && rig.Service.Holding == new RecordingHeld(null, 0, 0, 0, 0), "and a release is acknowledged with nothing held");
+    }
+
+    // A server that reads nothing and asks again and again, and a release that comes while what was handed over still waits for its turn.
+    private static void Stuck(Harness h, string folder)
+    {
+        h.Section("what waits for its turn on the connection is bounded, and is not sent once its student is released (W59-S2-AC2, W59-S2-AC4, development build)");
+        using var rig = new Wire(folder, ticking: false);
+        rig.AdmitAndKeep();
+        rig.Settle();
+        rig.Relay.ReadsNothing = true;
+        var payloads = new List<byte[]>();
+        int taken = 0;
+        for (int i = 0; i < 20; i++)
+        {
+            byte[] payload = new byte[900_000];
+            Array.Fill(payload, (byte)7);
+            payloads.Add(payload);
+            taken += rig.Around.Send(new RecordingChunkOut(1, _here, RecordingOrders.Recording, (uint)i, true, payload)) ? 1 : 0;
+        }
+
+        // What the sockets themselves hold is written and gone from the agent, so one or two more may be taken than wait.
+        h.Expect(taken is >= 3 and <= 6, $"with a server that reads nothing, no more than two megabytes are left waiting ({taken} of 20 taken)");
+        h.Expect(payloads.Take(3).All(payload => payload.All(b => b == 0)), "and what was handed over is not left in the memory it was made in");
+        bool held = rig.Session.Held is not null;
+        rig.Relay.Send(Release);
+        h.Expect(Eventually.Reaches(() => rig.Session.Held is null ? 1 : 0, 1) && held, "released meanwhile");
+        rig.Relay.ReadsNothing = false;
+        string? acknowledged = LiveVideoTests.Until(rig.Relay, "releaseAck");
+        int came = 0;
+        while (rig.Relay.NextFrame(TimeSpan.FromMilliseconds(300)) is not null)
+        {
+            came++;
+        }
+
+        h.Expect(acknowledged is not null && came < taken, $"the ones whose turn had not come are not sent ({came} of {taken} had begun)");
     }
 
     private static long Sequence(byte[]? frame) => frame is null ? -1 : BinaryPrimitives.ReadUInt32BigEndian(frame.AsSpan(8));

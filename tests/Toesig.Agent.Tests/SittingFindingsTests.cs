@@ -237,8 +237,15 @@ internal static partial class SittingFindingsTests
         h.Expect(Amount().IsMatch("up to 300 MB a day") && Amount().IsMatch("about two gigabytes") && !Amount().IsMatch("Your screen is being watched"), "the pattern catches an amount and passes other words (its positive control)");
         int read = 0;
         List<string> found = [];
-        foreach (string assembly in new[] { typeof(StudentPanelCopy).Assembly.Location, typeof(WindowsStatusIcon).Assembly.Location, Path.Combine(AppContext.BaseDirectory, "Toesig.Agent.dll") }.Where(File.Exists))
+        string Built(string project) => Path.Combine(Repository.Root(), "src", project, "bin", new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name, project == "Toesig.Supervisor" ? "net10.0" : "net10.0-windows", project + ".dll");
+        foreach (string assembly in new[] { typeof(StudentPanelCopy).Assembly.Location, typeof(WindowsStatusIcon).Assembly.Location, Built("Toesig.Agent"), Built("Toesig.Supervisor"), Built("Toesig.Bridge") })
         {
+            if (!File.Exists(assembly))
+            {
+                h.Expect(false, $"{Path.GetFileName(assembly)} is there to be read");
+                continue;
+            }
+
             using var file = new PEReader(File.OpenRead(assembly));
             MetadataReader metadata = file.GetMetadataReader();
             for (UserStringHandle at = MetadataTokens.UserStringHandle(1); !at.IsNil; at = metadata.GetNextHandle(at))

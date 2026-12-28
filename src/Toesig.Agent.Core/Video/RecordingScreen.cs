@@ -15,12 +15,16 @@ public interface IRecordingScreen
     /// <summary>
     /// The main display, no wider than <paramref name="maximumWidth"/>, when it changed since the recording last took it; null when it has
     /// not. On the graphics card when <paramref name="onCard"/>, and then the caller's to dispose; else in memory that the next call uses again.
-    /// Throws as <see cref="ILiveVideoScreen.Take"/> does.
+    /// Throws as <see cref="ILiveVideoScreen.Take"/> does, and <see cref="CardFailedException"/> where the display was captured and the card would
+    /// not make the picture.
     /// </summary>
     IVideoFrame? TakeRecording(int maximumWidth, bool onCard);
 
     /// <summary>Forgets what the recording last took, so the next call gives a picture whatever changed, and what was kept to take it with.</summary>
     void RestartRecording();
+
+    /// <summary>Which of the card's devices the pictures are made on: another number once Windows has taken the last one away. An encoder reads one device's pictures only.</summary>
+    long Card { get; }
 
     /// <summary>Which display is the main one and at what size, in words that change when either does; empty when there is none to speak of.</summary>
     string MainDisplay();

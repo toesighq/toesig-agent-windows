@@ -134,6 +134,9 @@ internal sealed class FakeRecordedScreen(Func<long> clock) : IRecordingSource
 
     public int LastNumber { get; private set; }
 
+    /// <summary>Pictures whose bytes were still in the memory they were handed over in, once they had been taken.</summary>
+    public int LeftInMemory { get; private set; }
+
     /// <summary>What a close answers: whether everything of it has ended.</summary>
     public bool ClosesInTime { get; set; } = true;
 
@@ -218,6 +221,11 @@ internal sealed class FakeRecordedScreen(Func<long> clock) : IRecordingSource
         }
 
         deliver?.Invoke(payload, isKeyframe);
+        if (deliver is not null && payload.AsSpan().ContainsAnyExcept((byte)0))
+        {
+            LeftInMemory++;
+        }
+
         return number;
     }
 

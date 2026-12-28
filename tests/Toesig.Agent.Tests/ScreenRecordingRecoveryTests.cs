@@ -264,45 +264,59 @@ internal static class ScreenRecordingRecoveryTests
         const int accessViolation = unchecked((int)0xC0000005), ourOwn = unchecked((int)0xE0434352);
         try
         {
-            RecordingGuard Next(int? lastExit, string version = "0.1.6") => new(path, version, lastExit);
+            var clock = new TestClock();
+            RecordingGuard Next(int? lastExit, string version = "0.1.6") => new(path, version, lastExit, clock);
 
             RecordingGuard first = Next(null);
-            first.Began();
-            h.Equal(Rows.Of(File.ReadAllLines(path)), "0.1.6, running, 0", "while it records a file says so: a version, a word and a number, and nothing else");
+            h.Expect(first.Began(), "the note is written before a driver is asked");
+            h.Equal(Rows.Of(File.ReadAllLines(path)), "0.1.6, running, 0, 0", "while it records a file says so: a version, a word, a number and a time, and nothing else");
             first.Ended();
             h.Expect(first.Never is null && !File.Exists(path), "an end that came as it should takes the file away");
 
-            Next(null).Began();
+            _ = Next(null).Began();
             h.Equal(Next(accessViolation).Never, RecordingGuard.NotAgain, "an agent that crashed while it recorded: this version does not try it again");
             h.Equal(Next(null).Never, RecordingGuard.NotAgain, "nor after the next start of the computer");
+            clock.Advance(TimeSpan.FromDays(30));
+            h.Equal(Next(null).Never, RecordingGuard.NotAgain, "nor a month later");
             h.Expect(Next(null, "0.1.7").Never is null, "a new version may");
 
             File.Delete(path);
-            Next(null).Began();
+            _ = Next(null).Began();
             h.Expect(Next(null).Never is null, "a power cut while it recorded is no driver's fault");
-            Next(null).Began();
+            _ = Next(null).Began();
             h.Expect(Next(ourOwn).Never is null, "nor is an error of the agent's own, twice in a row now");
-            Next(null).Began();
+            _ = Next(null).Began();
             h.Equal(Next(null).Never, RecordingGuard.NotAgain, "three ends in a row that nobody can explain are");
+            clock.Advance(TimeSpan.FromHours(23));
+            h.Equal(Next(ExitCodes.Clean).Never, RecordingGuard.NotAgain, "for a day");
+            clock.Advance(TimeSpan.FromHours(2));
+            h.Expect(Next(ExitCodes.Clean).Never is null && !File.Exists(path), "and not for good: whoever ended the program three times has not switched the recording off");
+            for (int day = 0; day < 4; day++)
+            {
+                _ = Next(null).Began();
+                clock.Advance(TimeSpan.FromHours(25));
+            }
+
+            h.Expect(Next(null).Never is null, "nor does a power cut a day ever come to three");
 
             File.Delete(path);
-            Next(null).Began();
+            _ = Next(null).Began();
             RecordingGuard second = Next(null);
-            second.Began();
+            _ = second.Began();
             second.Ended();
-            Next(null).Began();
-            Next(null).Began();
+            _ = Next(null).Began();
+            _ = Next(null).Began();
             h.Expect(Next(null).Never is null, "and one that ended as it should between them begins the count again");
 
             File.Delete(path);
             foreach (int planned in new[] { ExitCodes.Clean, ExitCodes.SessionEnded, ExitCodes.Updated, ExitCodes.Clean })
             {
-                Next(null).Began();
+                _ = Next(null).Began();
                 h.Expect(Next(planned).Never is null, $"nor is an end of the agent's own choosing ({planned}) whose driver had not let go in time ever counted");
             }
 
             File.Delete(path);
-            Next(null).Began();
+            _ = Next(null).Began();
             Next(null).Ended();
             h.Expect(Next(accessViolation).Never is null, "a crash while nothing was recorded says nothing about recording");
 

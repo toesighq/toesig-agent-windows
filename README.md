@@ -109,13 +109,13 @@ while the screen is locked or while the bar is not on it, and a supervised study
 
 **It is never written to a disk by the agent**, and what is held is in memory locked in place (`VirtualLock`), which Windows does not write to
 its page file; memory that Windows will not lock is not used. What that does not cover, said plainly: hibernation writes the whole of a
-computer's memory to its drive, and only the drive's own encryption protects that; a picture that is being made or sent is in ordinary
-memory for a moment; and a debugger that somebody set up on the computer can read any program of theirs. The agent asks Windows for no crash report
+computer's memory to its drive, and only the drive's own encryption protects that; single pictures are in ordinary memory and
+the graphics card's while they are made and sent, the newest one for as long as the screen stays still, and Windows may page that memory out; and a debugger that somebody set up on the computer can read any program of theirs. The agent asks Windows for no crash report
 and no dump of its own processes.
 
 A graphics driver that crashes the agent while it records does not do it twice: the supervisor starts the agent again, supervision goes on with
 still pictures, that version records no more on that computer and a teacher who flags is told that the computer could not make the
-video. A computer with no hardware encoder never offers it.
+video. Ends that nobody can explain, such as a power cut, stop it only after three in a row within a day of each other, and only for a day. A computer with no hardware encoder never offers it.
 
 ## What it reports about the computer
 

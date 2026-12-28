@@ -69,7 +69,7 @@ the notice they accepted.
   while it runs;
 - a video of the main display, only in an assessment room and only when a teacher flags a moment. While the student is in the room
   the program keeps up to the last five minutes of that display in this computer's memory, when the school's server asks for it, and
-  goes on throwing the oldest away. When a teacher flags, it sends what it holds and what comes after, until the teacher stops, the
+  goes on throwing the oldest away; after a flag it also holds what it has not yet managed to send, never more than 32 MB of video in all. When a teacher flags, it sends what it holds and what comes after, until the teacher stops, the
   student is released or an hour has passed. If nobody flags, none of it is sent. Nothing is added while the screen is locked or
   the bar on the screen is not there, though what was on the screen before a lock may still be on its way to the school
   after it. All of it is let go of when the student is released, when consent is withdrawn and when the program ends. The student is
@@ -101,8 +101,9 @@ the notice they accepted.
 - It never captures anything outside a room a teacher admitted the student to, and it never watches another Windows user's
   account on the same computer.
 - It never writes a picture of the screen or the camera to the computer's disk. The minutes of the screen that it holds in an
-  assessment room are in memory that it asks Windows never to write to the page file, and it keeps none where Windows refuses. A
-  picture that is being made or sent passes through ordinary memory for a moment. **Hibernation is the exception**: when the
+  assessment room are in memory that it asks Windows never to write to the page file, and it keeps none where Windows refuses. Single
+  pictures are outside that memory while they are made and sent, the newest one for as long as the screen stays still. That is ordinary
+  memory and the graphics card's, which Windows may move to its page file when the computer runs short of memory. **Hibernation is the exception**: when the
   computer hibernates, Windows itself writes all of its memory to the drive, whatever any program does, and only the
   drive's own encryption protects that.
 - It asks Windows to make no report and no copy of its memory if it crashes, so that a crash leaves no picture behind. A debugging tool

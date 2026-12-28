@@ -172,15 +172,27 @@ internal sealed unsafe class CardConverter : IDisposable
         }
     }
 
-    public void Dispose()
+    /// <summary>Lets go of the piece of the last picture that the pointer was drawn on.</summary>
+    public void ForgetPatch()
     {
         Com.Release(ref _patch);
+        if (_patchFrame is { } patch)
+        {
+            Array.Clear(patch.Bytes);
+        }
+
+        _patchFrame = null;
+    }
+
+    public void Dispose()
+    {
+        ForgetPatch();
         Com.Release(ref _input);
         Com.Release(ref _processor);
         Com.Release(ref _enumerator);
         Com.Release(ref _videoContext);
         Com.Release(ref _videoDevice);
-        (_source, _level, _patchFrame) = (IntPtr.Zero, -1, null);
+        (_source, _level) = (IntPtr.Zero, -1);
     }
 
     private void Prepare(IntPtr mips, int level, int width, int height)
@@ -238,7 +250,7 @@ internal sealed unsafe class CardConverter : IDisposable
         }
 
         Copy(_patch, 0, 0, texture, left, top, w, h);
-        Mapped mapped = Map(_patch, 3);
+        Mapped mapped = MapOnceDrawn(_patch, 3);
         try
         {
             Planes(mapped, _patchFrame, back: false);
@@ -307,6 +319,29 @@ internal sealed unsafe class CardConverter : IDisposable
     }
 
     // ID3D11DeviceContext: Map slot 14 (1 to read, 3 to read and write), Unmap slot 15.
+    // Waits for the card asleep: a plain Map has the driver turn over on the processor until the card is done, which on a moving screen was half of
+    // what the recording cost (ADR-0120). A card that takes longer than this is waited for as Map waits.
+    private Mapped MapOnceDrawn(IntPtr texture, int how)
+    {
+        // ID3D11DeviceContext::Flush is slot 111: a card that was not told to begin is never done.
+        ((delegate* unmanaged[Stdcall]<IntPtr, void>)Com.Slot(_context, 111))(_context);
+        for (int waited = 0; waited < 20; waited++)
+        {
+            // D3D11_MAP_FLAG_DO_NOT_WAIT, answered with DXGI_ERROR_WAS_STILL_DRAWING until the card is done.
+            Mapped mapped;
+            int result = ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, int, uint, Mapped*, int>)Com.Slot(_context, 14))(_context, texture, 0, how, 0x100000, &mapped);
+            if (result != unchecked((int)0x887A000A))
+            {
+                Com.Check(result, "Map");
+                return mapped;
+            }
+
+            Thread.Sleep(1);
+        }
+
+        return Map(texture, how);
+    }
+
     private Mapped Map(IntPtr texture, int how)
     {
         Mapped mapped;

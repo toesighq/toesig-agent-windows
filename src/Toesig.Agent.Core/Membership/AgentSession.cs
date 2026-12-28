@@ -988,6 +988,11 @@ public sealed class AgentSession : IFrameSink, IDisposable
         }
     }
 
+    /// <summary>How much of a recording may wait for its turn on the connection: the two chunks of any size that are ever on their way, and as much again.</summary>
+    public const long MostRecordingWaiting = 2_000_000;
+
+    private long _recordingWaiting;
+
     private void CountConnection() => _ = Interlocked.Increment(ref _connections);
 
     /// <summary>What the relay is told when it asks for a recording of a room that is not captured whole.</summary>
@@ -1030,13 +1035,30 @@ public sealed class AgentSession : IFrameSink, IDisposable
             return false;
         }
 
+        // A server that asks again and again and reads nothing is given no more than this of the screen to leave waiting.
+        if (Interlocked.Read(ref _recordingWaiting) > MostRecordingWaiting)
+        {
+            return false;
+        }
+
         byte[]? frame = FrameEnvelope.Encode(FrameKind.Recording, new FrameIdentity(_tenant, device, held), 0, chunk.Sequence, _time.GetUtcNow().ToUnixTimeMilliseconds(), chunk.BeginsWithKeyframe, 0, chunk.Payload);
+        Array.Clear(chunk.Payload);
         if (frame is null)
         {
             return false;
         }
 
-        _ = _connection.SendBinaryAsync(frame);
+        // Asked again when its turn on the connection comes, which on a slow link is seconds later: what was let go of is not sent.
+        _ = Interlocked.Add(ref _recordingWaiting, frame.Length);
+        _ = _connection.SendBinaryAsync(frame, () => Held?.Id == chunk.Membership && chunk.Connection == Interlocked.Read(ref _connections)).ContinueWith(
+            sent =>
+            {
+                _ = Interlocked.Add(ref _recordingWaiting, -frame.Length);
+                Array.Clear(frame);
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
         return true;
     }
 
@@ -1260,6 +1282,11 @@ public sealed class AgentSession : IFrameSink, IDisposable
         {
             _ = Guarded(() => _video?.StopAll(), "stopping live video threw", "stopping live video when the indicator could not be shown");
             _ = LetGoOfScreen("the student is not admitted here");
+        }
+        else if (scope != CaptureScope.FullDesktop)
+        {
+            // The room is one that is not captured whole now, whatever it was: what is held is of the whole display.
+            _ = LetGoOfScreen(StudyRoomNotRecorded);
         }
         else if (_effects.Admitted?.Membership == membership)
         {

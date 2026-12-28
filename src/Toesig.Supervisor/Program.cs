@@ -57,6 +57,7 @@ using (mutex)
                     // Windows' own on the student's screen.
                     var start = new ProcessStartInfo(agent) { UseShellExecute = false };
                     start.Environment["DOTNET_DISABLE_GUI_ERRORS"] = "1";
+                    LastAgent.NoDump(start.Environment);
                     foreach (string argument in LastAgent.Arguments(lastExit))
                     {
                         start.ArgumentList.Add(argument);

@@ -321,7 +321,7 @@ internal sealed class AgentSurfaces(Action<string> log, int? lastExit) : IDispos
             Exam(theme, connection, log, screenLock, noSound, data),
             sink => new ScreenLiveVideo(source, OpenEncoder(log), sink, connection.Tenant, () => connection.Device, TimeProvider.System, noVideo, log, screenLock),
             around => new ScreenRecording(
-                new ScreenRecorder(source, OpenRecordingEncoder(source, log), screenLock, recordingGuard, log),
+                new ScreenRecorder(source, OpenRecordingEncoder(source, log), screenLock, recordingGuard, log, around.BannerShows),
                 around with { ScreenLock = screenLock, MainDisplay = source.MainDisplay },
                 TimeProvider.System,
                 recordingGuard.Never));

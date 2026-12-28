@@ -21,19 +21,32 @@ public delegate (IRecordingEncoding? Encoder, string? Why) RecordingEncoders(int
 /// The pictures stay on the graphics card from the screen to the encoder, which costs the processor a quarter of what taking them through
 /// memory does (ADR-0120's measurement); where the card will not have it, or has failed at it once, they go through memory. Opening an
 /// encoder can hang in a driver: whoever asked never waits for it, one that comes late is closed, and no second one is opened until the
-/// first has let go, so a driver that hangs costs one thread and no more.
+/// first has let go, so a driver that hangs costs one thread and no more. The banner is asked about as the lock is: a picture that is
+/// taken while it cannot be seen is not encoded. When it has ended, nothing of the last picture is left, on the card or in memory.
 /// </para>
 /// </summary>
-public sealed class ScreenRecorder(IRecordingScreen screen, RecordingEncoders encoders, IScreenLock? screenLock, RecordingGuard? guard, Action<string>? log = null) : IRecordingSource, IDisposable
+public sealed class ScreenRecorder(IRecordingScreen screen, RecordingEncoders encoders, IScreenLock? screenLock, RecordingGuard? guard, Action<string>? log = null, Func<bool>? bannerShows = null) : IRecordingSource, IDisposable
 {
     /// <summary>How long a still screen waits before its last picture is encoded again.</summary>
     public const long AgainMs = 1_000;
+
+    /// <summary>How long an encoder on the card may take pictures and give none back before the next one is opened through memory.</summary>
+    public const long SilentCardMs = 5_000;
+
+    /// <summary><see cref="SilentCardMs"/>, unless a test says less.</summary>
+    internal long SilentCardAfterMs { get; set; } = SilentCardMs;
+
+    /// <summary>The least there is between the openings of two encoders where the display is not the size it is said to be.</summary>
+    public const long BetweenEncodersMs = 1_000;
 
     /// <summary>How many failures in a row end it.</summary>
     public const int MostFailures = 3;
 
     /// <summary>How long a new one waits for the last to let go of the card.</summary>
-    public static readonly TimeSpan LetGoPatience = TimeSpan.FromSeconds(8);
+    public static readonly TimeSpan DefaultLetGoPatience = TimeSpan.FromSeconds(8);
+
+    /// <summary><see cref="DefaultLetGoPatience"/>, unless a test says less.</summary>
+    internal TimeSpan LetGoPatience { get; set; } = DefaultLetGoPatience;
 
     private readonly Lock _gate = new();
     private Run? _run;
@@ -99,22 +112,7 @@ public sealed class ScreenRecorder(IRecordingScreen screen, RecordingEncoders en
         bool guarded = false;
         try
         {
-            // The last one first: two encoders of ours are never open side by side.
-            if (WaitHandle.WaitAny([run.Stop.WaitHandle, ((IAsyncResult)before).AsyncWaitHandle], LetGoPatience) == WaitHandle.WaitTimeout)
-            {
-                why = "the last recording has not let go of the graphics card";
-                return;
-            }
-
-            // Asked to end while it waited: the one before it may still have the card, and nothing has been opened.
-            if (run.Stop.IsSet || !before.IsCompleted)
-            {
-                return;
-            }
-
-            guard?.Began();
-            guarded = true;
-            why = Loop(run);
+            why = Turn(run, before, out guarded);
         }
 #pragma warning disable CA1031 // Whatever a turn meets is a failure of the recording, said by its kind; never a crash of the agent.
         catch (Exception problem)
@@ -126,6 +124,7 @@ public sealed class ScreenRecorder(IRecordingScreen screen, RecordingEncoders en
         {
             if (guarded)
             {
+                LeaveNothing();
                 guard?.Ended();
             }
 
@@ -134,44 +133,110 @@ public sealed class ScreenRecorder(IRecordingScreen screen, RecordingEncoders en
 
         if (why is not null && !run.Stop.IsSet)
         {
-            run.Failed(why);
+            try
+            {
+                run.Failed(why);
+            }
+#pragma warning disable CA1031 // On this thread nobody would catch it, and the agent would end.
+            catch (Exception problem)
+#pragma warning restore CA1031
+            {
+                log?.Invoke($"recording: its failure could not be handled ({problem.GetType().Name})");
+            }
         }
     }
+
+    // Null when it was asked to end, else why it failed.
+    private string? Turn(Run run, Task before, out bool guarded)
+    {
+        guarded = false;
+
+        // The last one first: two encoders of ours are never open side by side.
+        if (WaitHandle.WaitAny([run.Stop.WaitHandle, ((IAsyncResult)before).AsyncWaitHandle], LetGoPatience) == WaitHandle.WaitTimeout)
+        {
+            return "the last recording has not let go of the graphics card";
+        }
+
+        // Asked to end while it waited: the one before it may still have the card, and nothing has been opened.
+        if (run.Stop.IsSet || !before.IsCompleted)
+        {
+            return null;
+        }
+
+        // Without its note on the disk a driver that crashes would be asked again after every restart, for ever.
+        if (guard?.Began() == false)
+        {
+            return "the note that keeps a driver from crashing Toesig twice could not be written";
+        }
+
+        guarded = true;
+        return Loop(run);
+    }
+
+    // The last picture of the screen goes with the recording and not with the next one, which may be days away: it is gone before whoever
+    // asked for the end is told that it has ended.
+    private void LeaveNothing()
+    {
+        try
+        {
+            screen.RestartRecording();
+        }
+#pragma warning disable CA1031 // Whatever it meets, the recording has ended and must be said to have.
+        catch (Exception problem)
+#pragma warning restore CA1031
+        {
+            log?.Invoke($"recording: what was kept to take the screen with could not be let go of ({problem.GetType().Name})");
+        }
+    }
+
+    // Locked, or without the banner on the screen: nothing of it is taken.
+    private bool MayNotBeSeen() => ScreenLock.Read(screenLock) || bannerShows?.Invoke() == false;
 
     // Until it is asked to end, which is null, or it fails, which is why. A display that changes size is begun again with a new encoder.
     private string? Loop(Run run)
     {
+        long? openedAt = null;
         while (true)
         {
+            // Not at once and for ever, where what is captured goes on being another size than the display is said to be.
+            if (openedAt is { } before && run.Stop.Wait((int)Math.Clamp(before + BetweenEncodersMs - Environment.TickCount64, 0, BetweenEncodersMs)))
+            {
+                return null;
+            }
+
             if (screen.SizeFor(run.Limits.MaxWidth) is not { } size)
             {
                 return "no display is attached to capture";
             }
 
             screen.RestartRecording();
+            openedAt = Environment.TickCount64;
             using IRecordingEncoding? encoder = Open(run, size, out string? why);
             if (encoder is null)
             {
                 return why;
             }
 
-            (bool resized, why) = Encode(run, encoder, size);
-            if (!resized)
+            (bool again, why) = Encode(run, encoder, size);
+            if (!again)
             {
                 return why;
             }
         }
     }
 
-    // One encoder's whole life: ended when it is asked to be, when it fails, with why, or when the display is another size.
-    private (bool Resized, string? Why) Encode(Run run, IRecordingEncoding encoder, (int Width, int Height) size)
+    // One encoder's whole life: ended when it is asked to be, when it fails, with why, or when the display is another size or on another device.
+    private (bool Again, string? Why) Encode(Run run, IRecordingEncoding encoder, (int Width, int Height) size)
     {
         RecordingLimits limits = run.Limits;
         IVideoFrame? last = null;
         long started = Environment.TickCount64, encodedAt = 0, keyframeAt = 0, time = -1;
         long period = 1000 / Math.Max(1, limits.MaxFps), next = started;
         int failures = 0;
-        bool heldForLock = false, first = true;
+        long card = screen.Card;
+        long? askedAt = null;
+        run.Made = 0;
+        bool held = false, first = true;
         try
         {
             while (true)
@@ -188,31 +253,33 @@ public sealed class ScreenRecorder(IRecordingScreen screen, RecordingEncoders en
                     return (false, broken);
                 }
 
-                if (ScreenLock.Read(screenLock))
+                if (MayNotBeSeen())
                 {
-                    heldForLock = true;
+                    Forget(ref last);
+                    held = true;
                     continue;
                 }
 
-                if (heldForLock)
+                if (held)
                 {
                     // What was last taken is forgotten, so a still screen gives a picture at once, and that picture is a keyframe.
-                    heldForLock = false;
+                    held = false;
                     screen.RestartRecording();
                     Forget(ref last);
                     Volatile.Write(ref run.Keyframe, 1);
                 }
 
                 string what = "the screen could not be captured";
+                bool byCard = false;
                 try
                 {
                     IVideoFrame? taken = screen.TakeRecording(limits.MaxWidth, encoder.OnCard);
 
-                    // Taken as the screen locked: not encoded, and the unlock takes a fresh one in its place.
-                    if (ScreenLock.Read(screenLock))
+                    // Taken as the screen locked or the banner went: not encoded, and a fresh one is taken in its place once both are right.
+                    if (MayNotBeSeen())
                     {
                         (taken as IDisposable)?.Dispose();
-                        heldForLock = true;
+                        held = true;
                         continue;
                     }
 
@@ -228,12 +295,14 @@ public sealed class ScreenRecorder(IRecordingScreen screen, RecordingEncoders en
                         continue;
                     }
 
-                    if ((last.Width, last.Height) != size)
+                    // An encoder on the card reads the pictures of the device it was opened on: Windows takes one away when a driver starts again.
+                    if ((last.Width, last.Height) != size || (encoder.OnCard && screen.Card != card))
                     {
                         return (true, null);
                     }
 
-                    what = "the encoder refused a picture";
+                    (what, byCard) = ("the encoder refused a picture", encoder.OnCard);
+                    askedAt ??= now;
                     bool keyframe = Interlocked.Exchange(ref run.Keyframe, 0) == 1 || first || now - keyframeAt >= limits.KeyframeSeconds * 1000L;
                     time = Math.Max((now - started) * TimeSpan.TicksPerMillisecond, time + 1);
                     encoder.Encode(last, time, keyframe);
@@ -249,14 +318,15 @@ public sealed class ScreenRecorder(IRecordingScreen screen, RecordingEncoders en
                     // Nothing is encoded while it lasts: the last picture is no longer what is on the screen.
                     Forget(ref last);
                 }
-                catch (ComFailedException problem)
+                catch (Exception problem) when (problem is ComFailedException or CardFailedException)
                 {
                     // What the encoder did not take, the next must not depend on.
                     Forget(ref last);
                     Volatile.Write(ref run.Keyframe, 1);
                     if (++failures >= MostFailures)
                     {
-                        NotOnCard(encoder.OnCard);
+                        // A display that cannot be captured says nothing about the card.
+                        NotOnCard(byCard || problem is CardFailedException);
                         return (false, $"{what} ({problem.Message})");
                     }
                 }
@@ -265,6 +335,10 @@ public sealed class ScreenRecorder(IRecordingScreen screen, RecordingEncoders en
         finally
         {
             Forget(ref last);
+            if (askedAt is { } asked && Volatile.Read(ref run.Made) == 0 && Environment.TickCount64 - asked >= SilentCardAfterMs)
+            {
+                NotOnCard(encoder.OnCard);
+            }
         }
     }
 
@@ -277,6 +351,8 @@ public sealed class ScreenRecorder(IRecordingScreen screen, RecordingEncoders en
         void Pictures(byte[] annexB, long _)
         {
             PackedPicture packed = packer.Pack(annexB);
+            Array.Clear(annexB);
+            _ = Interlocked.Increment(ref run.Made);
             if (packed.Payload is { } payload)
             {
                 run.Deliver(payload, packed.IsKeyframe);
@@ -324,6 +400,9 @@ public sealed class ScreenRecorder(IRecordingScreen screen, RecordingEncoders en
     private sealed class Run(RecordingLimits limits, Action<byte[], bool> deliver, Action<string> failed)
     {
         public int Keyframe;
+
+        // Pictures the encoder now open has given back.
+        public int Made;
         public string? Broken;
 
         public RecordingLimits Limits { get; } = limits;
