@@ -72,7 +72,7 @@ internal static class RunModelTests
             h.Expect(SwitchedOff(Path.Combine(output, project + ".runtimeconfig.json"), StartupHooks), $"{project} refuses .NET's startup hooks, so the variable that names them cannot load code into it");
 
             // @ac(W59-S1-AC1) With the five minutes held, the bench stood over the budget until both were off.
-            h.Expect(SavesMemory(Path.Combine(output, project + ".runtimeconfig.json")), $"{project} runs with no second collector thread and no instrumented code, which is the family's memory");
+            h.Expect(SavesMemory(Path.Combine(output, project + ".runtimeconfig.json")), $"{project} runs with no second collector thread and each method compiled once, which is the family's memory");
 
             // @ac(W55-S3-AC1) @ac(W55-S3-AC2) What Windows shows for a program is its icon and its own description: Settings' list of
             // applications, a SmartScreen prompt, the taskbar and the list of what starts at sign-in all read them from the file.
@@ -910,7 +910,7 @@ internal static class RunModelTests
         return data < 0 || length <= 0 || data + length > image.Length ? null : Encoding.UTF8.GetString(image, data, length).TrimStart((char)0xFEFF);
     }
 
-    private static bool SavesMemory(string runtimeConfig) => SwitchedOff(runtimeConfig, "System.GC.Concurrent") && SwitchedOff(runtimeConfig, "System.Runtime.TieredPGO");
+    private static bool SavesMemory(string runtimeConfig) => SwitchedOff(runtimeConfig, "System.GC.Concurrent") && SwitchedOff(runtimeConfig, "System.Runtime.TieredCompilation");
 
     private const string StartupHooks = "System.StartupHookProvider.IsSupported";
 

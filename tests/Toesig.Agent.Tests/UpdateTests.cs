@@ -455,9 +455,9 @@ internal static class UpdateTests
             File.WriteAllText(Path.Combine(hooked, "Toesig.Agent.runtimeconfig.json"), """{"runtimeOptions":{"tfm":"net10.0"}}""");
             h.Expect(WindowsUpdateSteps.Settings(hooked) is not null, "or naming no runtime at all");
             const string Carried = """{"runtimeOptions":{"includedFrameworks":[{"name":"Microsoft.NETCore.App","version":"10.0.0"}],"configProperties":""";
-            File.WriteAllText(Path.Combine(hooked, "Toesig.Agent.runtimeconfig.json"), Carried + """{"System.GC.Concurrent":false,"System.Runtime.TieredPGO":false}}}""");
+            File.WriteAllText(Path.Combine(hooked, "Toesig.Agent.runtimeconfig.json"), Carried + """{"System.GC.Concurrent":false,"System.Runtime.TieredCompilation":false}}}""");
             h.Equal(WindowsUpdateSteps.Settings(hooked) ?? "taken", "taken", "a build with the two settings that save a family memory is taken (W59-S1-AC1)");
-            foreach (string setting in (string[])["System.GC.Concurrent", "System.Runtime.TieredPGO"])
+            foreach (string setting in (string[])["System.GC.Concurrent", "System.Runtime.TieredCompilation"])
             {
                 File.WriteAllText(Path.Combine(hooked, "Toesig.Agent.runtimeconfig.json"), Carried + "{\"" + setting + "\":true}}}");
                 h.Expect(WindowsUpdateSteps.Settings(hooked) is not null, $"and one that turns {setting} on again is not one built here, and is refused");

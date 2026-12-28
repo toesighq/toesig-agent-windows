@@ -27,11 +27,11 @@
          change it. The agent takes no package; each one that would arrive needs a decision first (ADR-0073). -->
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
 
-    <!-- Memory on a family's computer (ADR-0011, ADR-0120): no second collector thread with memory of its own beside a small heap, and no
-         instrumented copy of the code made to speed up a program that is nearly always asleep. The updater knows both settings by name
-         and takes no other (WindowsUpdateSteps). -->
+    <!-- Memory on a family's computer (ADR-0011, ADR-0120): no second collector thread with memory of its own beside a small heap, and each
+         method compiled once, not first quickly and then again, which keeps both copies in a program that is nearly always asleep. The
+         updater knows both settings by name and takes no other (WindowsUpdateSteps). -->
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
-    <TieredPGO>false</TieredPGO>
+    <TieredCompilation>false</TieredCompilation>
   </PropertyGroup>
 
   <!-- The configuration this build will use, settled before anything below asks. A project built with no configuration named is
