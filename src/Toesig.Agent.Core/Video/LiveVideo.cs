@@ -4,7 +4,7 @@ using Toesig.Agent.Core.Connection;
 
 namespace Toesig.Agent.Core.Video;
 
-/// <summary>The hardware encoder that sends the main display as H.264 (W35-S12-AC1, ADR-0089): ScreenLiveVideo, or a stand-in in the tests.</summary>
+/// <summary>The hardware encoders that send every display as H.264 (W35-S12-AC1, W60-S7, ADR-0089): ScreenLiveVideo, or a stand-in in the tests.</summary>
 public interface ILiveVideoEncoder
 {
     bool IsOn { get; }
@@ -13,7 +13,7 @@ public interface ILiveVideoEncoder
     string? Unavailable { get; }
 
     /// <summary>
-    /// Starts encoding the main display within the limits given, its frames under <paramref name="membership"/> (none once it is
+    /// Starts encoding every display, all of them together within the limits given, its frames under <paramref name="membership"/> (none once it is
     /// released): null when it runs, else why not. <paramref name="failed"/> is told, once, from any thread, if it stops working.
     /// </summary>
     string? Open(HeldMembership membership, int maxWidth, int maxFps, int maxBitsPerSecond, Action<string> failed);
@@ -29,7 +29,7 @@ public interface ILiveVideoEncoder
 public sealed record LiveVideoSpan(Guid Membership, string Span, int MaxWidth, int MaxFps, int MaxBitsPerSecond);
 
 /// <summary>
-/// Live video of the main display (W35-S12, ADR-0070, as the macOS agent's): started only for the membership this computer holds, at
+/// Live video of the student's displays, one span for all of them (W35-S12, W60-S7, ADR-0070, as the macOS agent's): started only for the membership this computer holds, at
 /// most 3,840 pixels wide, 15 frames and 2,000,000 bits a second whatever the relay asks; stopped on the proctor's stop, on a release
 /// (before it is confirmed), on a lost connection (and never resumed: a span so ended is never started again) and at its own limit of ten
 /// and a half minutes, which it says to the relay as the Mac does. A start it cannot make is said to the relay as liveVideoFailed with

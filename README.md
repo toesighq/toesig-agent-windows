@@ -93,9 +93,9 @@ it, never by a window's title, so a renamed program is refused. Only the parts o
 everything else is black; with no study window there is a gap, never the whole desktop. Capture starts only when the relay admits the computer to a room, after the bar
 below is on the screen, and stops when the room releases it.
 
-Enhanced screen view is live video of the main display, which a teacher may open for a few minutes in an assessment room. The
+Enhanced screen view is live video of every display, up to four, which a teacher may open for a few minutes in an assessment room. The
 computer's own hardware encoder makes it, only for the room the computer is in, at most 3,840 pixels wide, 15 frames and 2,000,000
-bits a second. The bar says "Enhanced screen view is on" before it starts and until it has stopped, also when made smaller, and it
+bits a second, which several displays share equally. A display that cannot be shown so stays in still pictures. The bar says "Enhanced screen view is on" before it starts and until it has stopped, also when made smaller, and it
 stops when the teacher closes it, before a release is confirmed, at once on a lost connection (never resumed) and after ten and a half
 minutes at most. A computer with no hardware encoder offers no video and tells the school so. Enhanced screen view itself is never recorded.
 

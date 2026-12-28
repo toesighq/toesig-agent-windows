@@ -328,7 +328,7 @@ internal static class ScreenLockTests
             pictures = made;
             return (encoding, null);
         };
-        var video = new ScreenLiveVideo(screen, open, sink, _tenant, () => _device, clock, null, null, screenLock);
+        var video = new ScreenLiveVideo(new MadeUpScreens(screen), open, sink, _tenant, () => _device, clock, null, null, screenLock);
         h.Expect(video.Open(new HeldMembership(Guid.NewGuid()), 3840, 15, 2_000_000, _ => { }) is null && encoding is not null, "started");
         clock.Advance(TimeSpan.Zero);
         h.Expect(encoding!.Frames.Count == 1, "unlocked: its first turn encodes the screen");

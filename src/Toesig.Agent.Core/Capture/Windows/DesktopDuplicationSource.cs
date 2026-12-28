@@ -36,7 +36,7 @@ internal enum FrameAction
 /// only that copy is read back, and it is scaled here to the send width; nothing full-size is read, kept or sent. A picture is kept for
 /// its display and width and handed back only while Windows reports no change. Any failure forgets every picture and copy kept for that
 /// display, and a lost graphics card closes everything opened on it. A study room keeps only its study browsers' visible windows, the
-/// rest black (StudyMask, W35-S5-AC6), and is a gap, never the desktop, when none is visible (ADR-0020). A rotated display is refused rather than sent on its side. Live video takes the main display
+/// rest black (StudyMask, W35-S5-AC6), and is a gap, never the desktop, when none is visible (ADR-0020). A rotated display is refused rather than sent on its side. Live video takes each display
 /// from the same duplication (one process may hold only one of a display), at its own rate, as NV12 at a halving the card made (ADR-0089
 /// decision 1); the stills and live video each keep their own account of the frame they last took, so neither takes a change the other saw
 /// as no change. Every call holds one lock (DXGI's objects may be used from any thread, one at a time), and the stills' pictures are
@@ -50,7 +50,7 @@ internal enum FrameAction
 /// duplication reads blank.
 /// </remarks>
 [SupportedOSPlatform("windows")]
-public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideoScreen, IRecordingScreen, IDisposable
+public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideoScreens, IRecordingScreen, IDisposable
 {
     private const int NotCurrentlyAvailable = unchecked((int)0x887A0022);
     private const int DeviceRemoved = unchecked((int)0x887A0005);
@@ -228,8 +228,39 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
         }
     }
 
-    /// <summary>The size live video sends the main display at: the largest halving of it no wider than <paramref name="maximumWidth"/>, made even.</summary>
-    public (int Width, int Height)? SizeFor(int maximumWidth)
+    /// <summary>How many displays there are now, listed again: see <see cref="ILiveVideoScreens.Count"/>.</summary>
+    public int Count() => Displays().Count;
+
+    /// <summary>One display as live video takes it (W60-S7): the one of that number at each call, or none.</summary>
+    ILiveVideoScreen ILiveVideoScreens.Display(int index) => new OneDisplay(this, index);
+
+    // A display by its number, so one that was unplugged gives no picture until the displays are begun again, and never another's under its
+    // own size: a display of another size is encoded again from a whole picture.
+    private sealed class OneDisplay(DesktopDuplicationSource source, int index) : ILiveVideoScreen
+    {
+        public (int Width, int Height)? SizeFor(int maximumWidth) => source.SizeFor(index, maximumWidth);
+
+        public Nv12Frame? Take(int maximumWidth)
+        {
+            lock (source._lock)
+            {
+                return source.Numbered(index).Video(maximumWidth);
+            }
+        }
+
+        public void Restart()
+        {
+            lock (source._lock)
+            {
+                source._displays.FirstOrDefault(d => d.Info.Index == index)?.ForgetVideo();
+            }
+        }
+    }
+
+    /// <summary>The size the main display is recorded at: the largest halving of it no wider than <paramref name="maximumWidth"/>, made even.</summary>
+    public (int Width, int Height)? SizeFor(int maximumWidth) => SizeFor(0, maximumWidth);
+
+    private (int Width, int Height)? SizeFor(int index, int maximumWidth)
     {
         lock (_lock)
         {
@@ -238,22 +269,13 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
                 Relist();
             }
 
-            if (_displays.FirstOrDefault(d => d.Info.Index == 0) is not { } main)
+            if (_displays.FirstOrDefault(d => d.Info.Index == index) is not { } display)
             {
                 return null;
             }
 
-            int level = Nv12.Halving(main.Info.WidthPx, maximumWidth);
-            return Nv12.SizeFor(Math.Max(1, main.Info.WidthPx >> level), Math.Max(1, main.Info.HeightPx >> level));
-        }
-    }
-
-    /// <summary>Live video's picture of the main display, the primary (ADR-0089 decision 1): see <see cref="ILiveVideoScreen.Take"/>.</summary>
-    public Nv12Frame? Take(int maximumWidth)
-    {
-        lock (_lock)
-        {
-            return Main().Video(maximumWidth);
+            int level = Nv12.Halving(display.Info.WidthPx, maximumWidth);
+            return Nv12.SizeFor(Math.Max(1, display.Info.WidthPx >> level), Math.Max(1, display.Info.HeightPx >> level));
         }
     }
 
@@ -343,27 +365,46 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
         }
     }
 
+    /// <summary>
+    /// Which displays there are and in which order they are numbered, in words that change when either does and not with a display's size
+    /// (<see cref="ILiveVideoScreens.Arrangement"/>); empty when none is attached or Windows does not say. Lists nothing again.
+    /// </summary>
+    public string Arrangement()
+    {
+        try
+        {
+            List<(IntPtr Adapter, IntPtr Output, OutputDesc Desc)> found = Enumerate();
+            string words = string.Join("|", Numbered(found).Take(FrameEnvelope.MaximumDisplays).Select(f => f.Desc.DeviceName));
+            foreach (var (adapter, output, _) in found)
+            {
+                IntPtr a = adapter, o = output;
+                Com.Release(ref a);
+                Com.Release(ref o);
+            }
+
+            return words;
+        }
+        catch (ComFailedException)
+        {
+            return "";
+        }
+    }
+
+    // The order the agent numbers displays in: the primary first, then by position.
+    private static IOrderedEnumerable<(IntPtr Adapter, IntPtr Output, OutputDesc Desc)> Numbered(List<(IntPtr Adapter, IntPtr Output, OutputDesc Desc)> found) =>
+        found.OrderBy(f => f.Desc.Left == 0 && f.Desc.Top == 0 ? 0 : 1).ThenBy(f => f.Desc.Left).ThenBy(f => f.Desc.Top);
+
     // Under the lock.
-    private Display Main()
+    private Display Main() => Numbered(0);
+
+    private Display Numbered(int index)
     {
         if (!_listed)
         {
             Relist();
         }
 
-        return _displays.FirstOrDefault(d => d.Info.Index == 0) ?? throw new CaptureInterruptedException("no display is attached now");
-    }
-
-    /// <summary>Forgets live video's account of what it last took from each display.</summary>
-    public void Restart()
-    {
-        lock (_lock)
-        {
-            foreach (Display display in _displays)
-            {
-                display.ForgetVideo();
-            }
-        }
+        return _displays.FirstOrDefault(d => d.Info.Index == index) ?? throw new CaptureInterruptedException("no display is attached now");
     }
 
     private Surface CaptureHeld(int displayIndex, CaptureScope scope, int maximumWidth)
@@ -453,7 +494,7 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
         var next = new List<Display>();
         bool primaryNamed = false;
         int index = 0;
-        foreach (var (adapter, output, desc) in found.OrderBy(f => f.Desc.Left == 0 && f.Desc.Top == 0 ? 0 : 1).ThenBy(f => f.Desc.Left).ThenBy(f => f.Desc.Top))
+        foreach (var (adapter, output, desc) in Numbered(found))
         {
             IntPtr a = adapter, o = output;
             if (index >= FrameEnvelope.MaximumDisplays)

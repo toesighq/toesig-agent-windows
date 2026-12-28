@@ -112,10 +112,10 @@ internal static class LiveVideoSendingTests
         var held = new HeldMembership(Guid.NewGuid());
         var failures = new List<string>();
         var logged = new List<string>();
-        var video = new ScreenLiveVideo(screen, open, sink, _tenant, () => device, clock, null, logged.Add);
+        var video = new ScreenLiveVideo(new MadeUpScreens(screen), open, sink, _tenant, () => device, clock, null, logged.Add);
         h.Expect(video.Open(held, 3840, 15, 2_000_000, failures.Add) == "this computer is not enrolled" && opened.Count == 0 && !video.IsOn, "a computer not yet enrolled starts nothing");
         device = _device;
-        var off = new ScreenLiveVideo(screen, open, sink, _tenant, () => device, clock, "this computer has no hardware H.264 encoder");
+        var off = new ScreenLiveVideo(new MadeUpScreens(screen), open, sink, _tenant, () => device, clock, "this computer has no hardware H.264 encoder");
         h.Expect(off.Unavailable == "this computer has no hardware H.264 encoder" && off.Open(held, 3840, 15, 2_000_000, failures.Add) == off.Unavailable && opened.Count == 0, "one whose check at the start found no encoder says so, and opens none");
 
         h.Expect(video.Open(held, 3840, 15, 2_000_000, failures.Add) is null && video.IsOn && opened.Count == 1 && opened[0].Fps == 15 && opened[0].Ceiling == 2_000_000, "it starts an encoder at the span's frame rate and ceiling");
@@ -179,7 +179,7 @@ internal static class LiveVideoSendingTests
 
         using var hold = new ManualResetEventSlim();
         MadeUpEncoding? late = null;
-        var slow = new ScreenLiveVideo(screen, (width, height, fps, ceiling, pictures, failed) =>
+        var slow = new ScreenLiveVideo(new MadeUpScreens(screen), (width, height, fps, ceiling, pictures, failed) =>
         {
             hold.Wait(TimeSpan.FromSeconds(10));
             late = new MadeUpEncoding(width, height);

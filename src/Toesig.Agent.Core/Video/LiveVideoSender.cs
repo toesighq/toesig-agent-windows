@@ -7,9 +7,11 @@ namespace Toesig.Agent.Core.Video;
 /// The family's ceiling, kept by the agent (ADR-0089 decision 4): an allowance in bytes that refills at 90% of the ceiling and holds three
 /// seconds of it. One for the agent's whole run, shared by every span, so switching live video off and on again within a minute starts
 /// from what is left, never from full: at 2 Mbps no minute can send more than 14.25 MB however often it is started, which leaves the
-/// connection's own framing inside the 15 MB a family is told.
+/// connection's own framing inside the project's own 15 MB. Where several displays share a span each has an allowance of its own, within the
+/// run's: it refills at the display's equal part, so what one that stands still leaves is not lent to another, and holds as much as one
+/// alone, so a display's whole picture may be as large as when it was the only one (W60-S7-AC2, ADR-0117, as the Mac's).
 /// </summary>
-public sealed class LiveVideoAllowance(TimeProvider time)
+public sealed class LiveVideoAllowance(TimeProvider time, LiveVideoAllowance? within = null)
 {
     /// <summary>The share of the ceiling the allowance refills at, the rest left for the connection's own framing.</summary>
     public const double Refill = 0.9;
@@ -34,27 +36,31 @@ public sealed class LiveVideoAllowance(TimeProvider time)
         }
     }
 
-    /// <summary>Sets the ceiling a span was started with, in bits a second; what is left of the allowance is kept, within the new depth.</summary>
-    public void Configure(int ceiling)
+    /// <summary>
+    /// Sets the ceiling a span was started with, in bits a second, of which this is one of <paramref name="parts"/>; what is left of the
+    /// allowance is kept, within the new depth.
+    /// </summary>
+    public void Configure(int ceiling, int parts = 1)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(ceiling, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(parts, 1);
         lock (_gate)
         {
             Refresh();
-            _rate = ceiling / 8.0 * Refill;
+            _rate = ceiling / 8.0 * Refill / parts;
             _depth = ceiling / 8.0 * Seconds;
             _bytes = _set ? Math.Min(_bytes, _depth) : _depth;
             _set = true;
         }
     }
 
-    /// <summary>Takes <paramref name="bytes"/> from the allowance if it holds them: true when the frame may be sent.</summary>
+    /// <summary>Takes <paramref name="bytes"/> from the allowance, and the one it is within, if both hold them: true when the frame may be sent.</summary>
     public bool Take(int bytes)
     {
         lock (_gate)
         {
             Refresh();
-            if (!_set || _bytes < bytes)
+            if (!_set || _bytes < bytes || within?.Take(bytes) == false)
             {
                 return false;
             }
@@ -108,6 +114,7 @@ public sealed class LiveVideoSender
     private bool _awaitingKeyframe = true;
     private bool _ended;
     private readonly IScreenLock? _screenLock;
+    private readonly int _display;
 
     /// <param name="identity">The tenant, the device and the membership the span was started for.</param>
     /// <param name="send">Hands one frame to the connection, never waiting; completes true once it is written.</param>
@@ -115,11 +122,13 @@ public sealed class LiveVideoSender
     /// <param name="askKeyframe">Asks the encoder for a keyframe; never waits.</param>
     /// <param name="failed">Told, once and from the thread pool, why the span cannot go on.</param>
     /// <param name="screenLock">The screen's lock (W50-S7-AC1): no picture is sent while it says locked. None in a test that has none.</param>
-    public LiveVideoSender(VideoRules rules, FrameIdentity identity, Func<byte[], Task<bool>> send, TimeProvider time, LiveVideoAllowance allowance, Action askKeyframe, Action<string> failed, IScreenLock? screenLock = null)
+    /// <param name="display">Which display its pictures are of. Each display has a sender, and so a numbering, of its own (W60-S7-AC1).</param>
+    /// <param name="after">The number its first picture comes after: the last of that display's in the same span, or none.</param>
+    public LiveVideoSender(VideoRules rules, FrameIdentity identity, Func<byte[], Task<bool>> send, TimeProvider time, LiveVideoAllowance allowance, Action askKeyframe, Action<string> failed, IScreenLock? screenLock = null, int display = 0, uint after = 0)
     {
         ArgumentNullException.ThrowIfNull(rules);
         _packer = new VideoPacker(rules);
-        (_identity, _send, _time, _allowance, _askKeyframe, _failed, _screenLock) = (identity, send, time, allowance, askKeyframe, failed, screenLock);
+        (_identity, _send, _time, _allowance, _askKeyframe, _failed, _screenLock, _display, _sequence) = (identity, send, time, allowance, askKeyframe, failed, screenLock, display, after);
     }
 
     private int _sent, _dropped;
@@ -145,6 +154,18 @@ public sealed class LiveVideoSender
             lock (_gate)
             {
                 return _dropped;
+            }
+        }
+    }
+
+    /// <summary>The number of the last picture sent.</summary>
+    public uint Sequence
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _sequence;
             }
         }
     }
@@ -229,7 +250,7 @@ public sealed class LiveVideoSender
             {
                 ask = Drop();
             }
-            else if (FrameEnvelope.Encode(FrameKind.Video, _identity, 0, _sequence + 1, capturedAtMs, packed.IsKeyframe, 0, packed.Payload) is not { } frame)
+            else if (FrameEnvelope.Encode(FrameKind.Video, _identity, _display, _sequence + 1, capturedAtMs, packed.IsKeyframe, 0, packed.Payload) is not { } frame)
             {
                 // Released, or larger than the relay takes: nothing is made under a released membership, and the controller stops.
                 if (!_identity.Membership.IsActive)

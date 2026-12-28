@@ -426,6 +426,12 @@ public sealed class AgentSession : IFrameSink, IDisposable
                     _log("a still keyframe was asked for that capture could not give now (another membership, nothing captured, or inside five seconds)");
                 }
 
+                // Somebody has started watching, and the server keeps no list of this computer's displays: said again for them (W60-S7-AC4).
+                if (Id(message.Body, "membershipId") is { } seen && _effects.Held?.Id == seen)
+                {
+                    _capture.SayTopology();
+                }
+
                 break;
             case "WithdrawDirective":
                 Withdraw(message.Body);

@@ -153,6 +153,19 @@ internal static class AgentSessionTests
 
         h.Expect(flood == 1, $"twenty changes said at once send the topology once, not twenty times ({flood})");
 
+        // @ac(W60-S7-AC4) Somebody starts watching: the relay asks for a picture, and is told again which displays there are, since it keeps no
+        // list of them. For another stay, nothing.
+        relay.Send($$"""{"type":"stillKeyframe","membershipId":"{{Guid.NewGuid():D}}"}""");
+        bool others = false;
+        for (DateTime until = DateTime.UtcNow + TimeSpan.FromMilliseconds(800); DateTime.UtcNow < until;)
+        {
+            others |= Kind(relay.Next(TimeSpan.FromMilliseconds(200))) == "displayTopology";
+        }
+
+        relay.Send($$"""{"type":"stillKeyframe","membershipId":"{{_membership:D}}"}""");
+        string? watched = Until(relay, "displayTopology");
+        h.Expect(!others && watched is not null && Displays(watched) == 2 && Field(watched, "membershipId") == _membership.ToString("D"), "a teacher starts watching: the displays are said again for them, and for no stay but the one held");
+
         // The release, sent by the relay on the new connection: the test asks the relay to send it now.
         relay.Send(Release());
         string? released = Until(relay, "releaseAck");

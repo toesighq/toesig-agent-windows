@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Runtime.Versioning;
+using Toesig.Agent.Core.Capture;
 using Toesig.Agent.Core.Protocol;
 using Toesig.Agent.Core.Video;
 using Toesig.Agent.Core.Video.Windows;
@@ -6,7 +8,7 @@ using Toesig.Agent.Core.Video.Windows;
 namespace Toesig.Agent.Tests;
 
 /// <summary>
-/// @ac(W35-S12-AC1) Windows' hardware H.264 encoder as live video uses it (ADR-0089 decision 3), fed frames these tests draw: nothing is
+/// @ac(W35-S12-AC1) @ac(W60-S7-AC6) Windows' hardware H.264 encoder as live video uses it (ADR-0089 decision 3), fed frames these tests draw: nothing is
 /// captured. On a computer with a hardware encoder, every picture it makes packs into a payload the agent's copy of the relay's check
 /// passes, the first is a keyframe and so is the one asked for and no other, a still screen costs little and closing it stops it. GitHub's
 /// runners have no Media Foundation (ADR-0089), so in CI the tests check that a computer without an encoder says so in words and nothing
@@ -142,6 +144,94 @@ internal static class LiveVideoEncoderTests
         }
 
         h.Expect(MediaFoundationH264.Open(641, 360, Fps, 2_000_000, (_, _) => { }, _ => { }, out string? odd) is null && odd is not null, $"an odd size is refused before any encoder is asked: {odd}");
+        Several(h);
+    }
+
+    // Four displays at once through this computer's own encoders, with a fifth open beside them as the recording's is in an assessment room:
+    // drawn pictures, since this computer has one display.
+    private static void Several(Harness h)
+    {
+        h.Section("this computer's encoders for four displays at once, beside the one the recording has open (W60-S7-AC1, AC6)");
+
+        const int Seconds = 4;
+        using MediaFoundationH264? recording = MediaFoundationH264.Open(Width, Height, 2, 500_000, (_, _) => { }, _ => { }, out _);
+        var frames = new List<byte[]>();
+        var failures = new List<string>();
+        var log = new List<string>();
+        var held = new HeldMembership(Guid.NewGuid());
+        var screens = new MadeUpScreens([.. Enumerable.Range(0, 4).Select(_ => new DrawnScreen())]);
+        var video = new ScreenLiveVideo(
+            screens,
+            (width, height, fps, ceiling, pictures, failed) =>
+            {
+                MediaFoundationH264? encoder = MediaFoundationH264.Open(width, height, fps, ceiling, pictures, failed, out string? why);
+                return (encoder, why);
+            },
+            new Kept(frames),
+            Guid.NewGuid(),
+            () => held.Id,
+            TimeProvider.System,
+            null,
+            line => { lock (log) { log.Add(line); } });
+        var clock = Stopwatch.StartNew();
+        string? refused = video.Open(held, LiveVideoController.WidestPixels, LiveVideoController.MostFramesPerSecond, LiveVideoController.MostBitsPerSecond, why => { lock (failures) { failures.Add(why); } });
+        TimeSpan opening = clock.Elapsed;
+        TimeSpan before = Process.GetCurrentProcess().TotalProcessorTime;
+        Thread.Sleep(TimeSpan.FromSeconds(Seconds));
+        double cores = (Process.GetCurrentProcess().TotalProcessorTime - before).TotalSeconds / Seconds;
+        video.Close();
+        int[] each;
+        long bytes;
+        lock (frames)
+        {
+            each = [.. Enumerable.Range(0, 4).Select(display => frames.Count(frame => frame[7] == display))];
+            bytes = frames.Sum(frame => (long)frame.Length);
+        }
+
+        lock (log)
+        {
+            h.Expect(refused is null && failures.Count == 0 && !log.Exists(line => line.Contains("stays in still pictures", StringComparison.Ordinal)), $"all four open, in {opening.TotalSeconds:0.0} s, and none fails ({refused ?? string.Join("; ", log)})");
+        }
+
+        h.Expect(each.All(count => count is >= 2 * Seconds and <= (4 * Seconds) + 2), $"each sends its own pictures, four a second at the most ({string.Join(", ", each)} in {Seconds} seconds)");
+        h.Expect(bytes <= (LiveVideoController.MostBitsPerSecond / 8.0 * LiveVideoAllowance.Seconds) + (LiveVideoController.MostBitsPerSecond / 8.0 * LiveVideoAllowance.Refill * Seconds), $"within one display's limit, all together: {bytes:N0} bytes, on {cores:P0} of one core with the drawing of them");
+    }
+
+    private sealed class DrawnScreen : ILiveVideoScreen
+    {
+        private readonly Nv12Frame _frame = new(Width, Height);
+        private int _step;
+
+        public (int Width, int Height)? SizeFor(int maximumWidth) => (Width, Height);
+
+        public Nv12Frame? Take(int maximumWidth)
+        {
+            Nv12.Convert(Drawn(_step++), Width, Height, Width * 4, _frame);
+            return _frame;
+        }
+
+        public void Restart()
+        {
+        }
+    }
+
+    private sealed class Kept(List<byte[]> frames) : IFrameSink
+    {
+        public Task<bool> SendFrameAsync(byte[] frame)
+        {
+            lock (frames)
+            {
+                frames.Add(frame);
+            }
+
+            return Task.FromResult(true);
+        }
+
+        public Task<bool> SendMessageAsync(byte[] message) => Task.FromResult(true);
+
+        public void Report(string line)
+        {
+        }
     }
 
     // Where the harness also counts a skip as a failure: CI set to anything but "false" or "0".

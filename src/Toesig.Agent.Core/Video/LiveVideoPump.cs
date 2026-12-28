@@ -3,14 +3,30 @@ using Toesig.Agent.Core.Capture.Windows;
 
 namespace Toesig.Agent.Core.Video;
 
-/// <summary>The main display as live video takes it (ADR-0089 decision 1): Desktop Duplication on Windows, a stand-in in the tests.</summary>
+/// <summary>This computer's displays as live video takes them (W60-S7, ADR-0117): Desktop Duplication on Windows, a stand-in in the tests.</summary>
+public interface ILiveVideoScreens
+{
+    /// <summary>
+    /// Which displays are attached and in which order they are numbered, in words that change when either does and not with a display's size,
+    /// which its own stream follows; empty when Windows does not say.
+    /// </summary>
+    string Arrangement();
+
+    /// <summary>Lists the displays again: how many there are to show, numbered from 0 as the stills number them, four at the most.</summary>
+    int Count();
+
+    /// <summary>The display of that number, whichever it is at each call.</summary>
+    ILiveVideoScreen Display(int index);
+}
+
+/// <summary>One display as live video takes it (ADR-0089 decision 1): Desktop Duplication on Windows, a stand-in in the tests.</summary>
 public interface ILiveVideoScreen
 {
-    /// <summary>The size live video would send the main display at, no wider than <paramref name="maximumWidth"/>; null when none is attached.</summary>
+    /// <summary>The size live video would send the display at, no wider than <paramref name="maximumWidth"/>; null when none is attached.</summary>
     (int Width, int Height)? SizeFor(int maximumWidth);
 
     /// <summary>
-    /// The main display as NV12, no wider than <paramref name="maximumWidth"/>, when it changed since live video last took it; null when it
+    /// The display as NV12, no wider than <paramref name="maximumWidth"/>, when it changed since live video last took it; null when it
     /// has not. Throws <see cref="CaptureInterruptedException"/> while Windows shows what cannot be captured, and
     /// <see cref="NoPictureYetException"/> before anything is drawn. The frame given back is the screen's to reuse at the next call.
     /// </summary>
@@ -72,7 +88,7 @@ public sealed class LiveVideoPump : IDisposable
     }
 
     /// <summary>
-    /// A pump for the main display no wider than <paramref name="maximumWidth"/>, its encoder opened now at the display's size by
+    /// A pump for one display no wider than <paramref name="maximumWidth"/>, its encoder opened now at the display's size by
     /// <paramref name="open"/> (the width and height given), or null with why. Nothing is taken or encoded while <paramref name="screenLock"/>
     /// says locked (none in a test that has none).
     /// </summary>
