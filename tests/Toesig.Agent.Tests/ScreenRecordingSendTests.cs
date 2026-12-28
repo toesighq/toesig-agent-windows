@@ -527,6 +527,26 @@ internal static class ScreenRecordingSendTests
 
     private static void LinkDrops(Harness h)
     {
+        h.Section("a chunk that is being handed over as everything is let go of counts as handed over before it (W59-S2-AC2)");
+        using (var rig = new RecorderRig())
+        {
+            rig.Keep();
+            rig.Run(30);
+            long before = rig.Service.TimesLetGo, during = -1;
+            Task<bool>? letGo = null;
+            rig.Taking = () =>
+            {
+                if (letGo is null)
+                {
+                    letGo = Task.Run(() => rig.Service.LetGo("a test"));
+                    Thread.Sleep(100);
+                    during = rig.Service.TimesLetGo;
+                }
+            };
+            rig.Start();
+            h.Expect(letGo is not null && letGo.Wait(TimeSpan.FromSeconds(5)) && during == before && rig.Service.TimesLetGo == before + 1, "it is told apart from what is handed over afterwards, so it is not sent when its turn comes");
+        }
+
         h.Section("a link that drops loses nothing that is held (W59-S2-AC4)");
         using (var rig = new RecorderRig())
         {

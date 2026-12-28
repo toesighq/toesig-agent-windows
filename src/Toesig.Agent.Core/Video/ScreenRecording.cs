@@ -140,6 +140,7 @@ public sealed class ScreenRecording : IDisposable
 
     // One more at every start and stop of the capture, so a picture or a failure of one that is over is known for what it is.
     private long _epoch;
+    private long _timesLetGo;
     private Capturing _capture = Capturing.None;
 
     // Since when it runs, or until when it waits.
@@ -178,6 +179,12 @@ public sealed class ScreenRecording : IDisposable
     }
 
     private static RecordingRules Rules => ProtocolSchema.Embedded.Recording;
+
+    /// <summary>
+    /// How often everything held has been let go of. It counts under the same lock that a chunk is handed over under, so one handed over
+    /// before a letting go is known for that when its turn on the connection comes after it.
+    /// </summary>
+    public long TimesLetGo => Interlocked.Read(ref _timesLetGo);
 
     /// <summary>What is held now.</summary>
     public RecordingHeld Holding
@@ -586,6 +593,7 @@ public sealed class ScreenRecording : IDisposable
     private void Forget()
     {
         _epoch++;
+        _ = Interlocked.Increment(ref _timesLetGo);
         _keeping = null;
         _ring.Clear();
         _recordings.Clear();

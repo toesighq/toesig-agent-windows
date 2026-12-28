@@ -24,13 +24,15 @@ internal static unsafe class CardVideoTests
         h.Section("a device that was made again is known for another one (W59-S2-AC6)");
         using var first = new DesktopDuplicationSource(new StudyBrowsers(_ => false));
         h.Equal(first.Card, 0L, "none has been made before one is asked for");
-        using (CardDevice? opened = first.OpenCard(out string? cannot))
+        string? cannot;
+        using (first.OpenCard(out cannot))
         {
-            if (opened is null)
-            {
-                h.Expect(cannot is { Length: > 0 }, $"this computer's main display has no card that makes video, and says why: {cannot}");
-                return;
-            }
+        }
+
+        if (first.Card == 0)
+        {
+            h.Expect(cannot is { Length: > 0 }, $"no device could be made for this computer's main display, and that is said: {cannot}");
+            return;
         }
 
         using var second = new DesktopDuplicationSource(new StudyBrowsers(_ => false));
@@ -38,7 +40,7 @@ internal static unsafe class CardVideoTests
         {
         }
 
-        h.Expect(first.Card > 0 && second.Card > first.Card, "each that is made has a number of its own, higher than the last one's");
+        h.Expect(second.Card > first.Card, "each that is made has a number of its own, higher than the last one's");
         first.Dispose();
         h.Equal(first.Card, 0L, "and once it is let go of there is none");
     }

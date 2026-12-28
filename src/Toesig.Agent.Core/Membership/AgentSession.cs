@@ -993,9 +993,6 @@ public sealed class AgentSession : IFrameSink, IDisposable
 
     private long _recordingWaiting;
 
-    // One more each time the screen that was held is let go of: a chunk handed over before that is not sent after it.
-    private long _letGo;
-
     private void CountConnection() => _ = Interlocked.Increment(ref _connections);
 
     /// <summary>What the relay is told when it asks for a recording of a room that is not captured whole.</summary>
@@ -1025,11 +1022,8 @@ public sealed class AgentSession : IFrameSink, IDisposable
     }
 
     // Everything that is held of the screen for a flag, let go of before a release is confirmed: null when it is done, else what to say.
-    private string? LetGoOfScreen(string why)
-    {
-        _ = Interlocked.Increment(ref _letGo);
-        return Guarded(() => _recording?.LetGo(why) ?? true, false, "letting go of the screen that was held") ? null : "the recording of the screen did not stop in time, and nothing it still brings is kept";
-    }
+    private string? LetGoOfScreen(string why) =>
+        Guarded(() => _recording?.LetGo(why) ?? true, false, "letting go of the screen that was held") ? null : "the recording of the screen did not stop in time, and nothing it still brings is kept";
 
     // One chunk, on the connection it is for and no other: false where that has gone, and the server asks for it again on the next. Called
     // under the recording's own lock, so it hands the chunk over and waits for nothing.
@@ -1047,7 +1041,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
 
     private bool HandOver(Video.RecordingChunkOut chunk)
     {
-        long letGo = Interlocked.Read(ref _letGo);
+        long? letGo = _recording?.TimesLetGo;
         if (chunk.Connection != Interlocked.Read(ref _connections) || !_connection.Connected || _connection.Device is not { } device || device == Guid.Empty
             || Held is not { } held || held.Id != chunk.Membership)
         {
@@ -1068,7 +1062,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
 
         // Asked again when its turn on the connection comes, which on a slow link is seconds later: what was let go of is not sent.
         _ = Interlocked.Add(ref _recordingWaiting, frame.Length);
-        _ = _connection.SendBinaryAsync(frame, () => Held?.Id == chunk.Membership && chunk.Connection == Interlocked.Read(ref _connections) && letGo == Interlocked.Read(ref _letGo)).ContinueWith(
+        _ = _connection.SendBinaryAsync(frame, () => Held?.Id == chunk.Membership && chunk.Connection == Interlocked.Read(ref _connections) && letGo == _recording?.TimesLetGo).ContinueWith(
             sent =>
             {
                 _ = Interlocked.Add(ref _recordingWaiting, -frame.Length);

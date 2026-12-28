@@ -102,7 +102,7 @@ display. The agent makes video of it on the hardware encoder, at most 1,920 pixe
 picture only when the screen changed and one a second while it is still, and holds it in this computer's memory: five minutes, and
 after a flag what has still to be sent and stored, never more than 32 MB. **When a teacher flags, it sends what it holds and what comes after,
 until the teacher stops.** When nobody flags, nothing of it leaves the computer. Two chunks are normally on their way at once and never more
-than about 2 MB waits, so a heartbeat is behind no more than that, and a connection that drops loses nothing that is still held.
+than about 3 MB waits, so a heartbeat is behind no more than that, and a connection that drops loses nothing that is still held.
 
 It is let go of before a release is confirmed, on a withdrawal, on an uninstall, at a sign-out and when the agent ends. Nothing is added
 while the screen is locked or while the bar is not on it, and a supervised study room has none of it, whatever the server asks.

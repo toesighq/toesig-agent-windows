@@ -131,8 +131,8 @@ All of it for the signed-in Windows user only, in that user's own folders and se
 - Four small records of its own: an update that failed, so it is not tried again at once; whether this computer's graphics
   hardware can make live video and Windows can make sound for a teacher; and, while the screen is being held in an assessment room,
   that it is, with the program's version, so that a graphics driver that crashes the program is not asked again. After such a crash that
-  one stays for as long as this version does, and after an end that nobody can explain, with their number and the time, until a recording
-  ends as it should. None of them holds anything that was on the screen. While an update is being checked, its download too, removed
+  one stays until a later recording ends as it should, which this version does not make. After an end that nobody can explain it stays, with
+  their number and the time, until a recording ends as it should or the program starts a day or more later. None of them holds anything that was on the screen. While an update is being checked, its download too, removed
   when the check ends; one a shutdown or a sign-out interrupts stays in the user's temporary folder (`%TEMP%\toesig-updates`), which
   nothing removes yet.
 - In Windows' settings for that user: the entry that starts it at sign-in, its entry in Settings > Apps and its registration with

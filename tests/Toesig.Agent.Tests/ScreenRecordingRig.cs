@@ -290,6 +290,9 @@ internal sealed class RecorderRig : IDisposable
 
     public List<RecordingChunkOut> Sent { get; } = [];
 
+    /// <summary>Called as a chunk is handed over, under the recording's own lock.</summary>
+    public Action? Taking { get; set; }
+
     public List<(Guid Membership, Guid? Recording, string Detail)> Failures { get; } = [];
 
     public List<string> Notes { get; } = [];
@@ -362,6 +365,7 @@ internal sealed class RecorderRig : IDisposable
             return false;
         }
 
+        Taking?.Invoke();
         Sent.Add(chunk);
         return true;
     }
