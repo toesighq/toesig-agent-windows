@@ -5,12 +5,20 @@ using System.Runtime.Intrinsics.X86;
 
 namespace Toesig.Agent.Core.Video;
 
+/// <summary>A picture for the hardware encoder: in ordinary memory (<see cref="Nv12Frame"/>) or on the graphics card (ADR-0120).</summary>
+public interface IVideoFrame
+{
+    int Width { get; }
+
+    int Height { get; }
+}
+
 /// <summary>
 /// A picture as the hardware encoder takes it (ADR-0089 decision 2): NV12, a full-size plane of brightness then a half-size plane of
 /// colour pairs, each row exactly the picture's width. Video range in BT.709, which the encoder is told, so a decoder shows the colours
 /// the screen had. The width and height are even, as the encoder needs.
 /// </summary>
-public sealed class Nv12Frame
+public sealed class Nv12Frame : IVideoFrame
 {
     public Nv12Frame(int width, int height)
     {

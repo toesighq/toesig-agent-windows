@@ -58,6 +58,7 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
     private readonly Lock _showGate = new();
     private Guid? _indicatorFor;
     private Guid? _liveVideoFor;
+    private volatile bool _saysLiveVideo;
 
     private Admission? _admitted;
 
@@ -69,6 +70,16 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
     /// indicator is shown for it and cleared only when the indicator is, so the icon never says less than the bar does.
     /// </summary>
     public Admission? Admitted => Volatile.Read(ref _admitted);
+
+    /// <summary>Whether the bar says that enhanced screen view is on, for the icon's menu to say the same (W60-S5-AC5, O36). Read without a lock.</summary>
+    public bool SaysLiveVideo => _saysLiveVideo;
+
+    // Called holding the gate the bar is drawn under.
+    private void SetLiveVideo(Guid? membership)
+    {
+        _liveVideoFor = membership;
+        _saysLiveVideo = membership is not null;
+    }
 
     /// <summary>Applies an admission's effects for the membership it names.</summary>
     public EffectOutcome ApplyAdmission(Admission admission, IEnumerable<string> effects)
@@ -193,7 +204,7 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
                     return null;
                 }
 
-                _liveVideoFor = null;
+                SetLiveVideo(null);
             }
             else if (_indicatorFor != membership || _admitted is null || !_indicator.IsShowing)
             {
@@ -201,7 +212,7 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
             }
             else
             {
-                _liveVideoFor = membership;
+                SetLiveVideo(membership);
             }
 
             if (_admitted is not { } admission || _indicatorFor != membership)
@@ -219,7 +230,7 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
                 // Refused, and nothing claimed: the line is not on, so live video does not start (or, for an off, the next showing of the
                 // banner leaves it off). Capture is left as it is, as when the banner is covered between admissions; it is never ended
                 // here, unreported, from a timer's thread.
-                _liveVideoFor = null;
+                SetLiveVideo(null);
                 return problem.Message;
             }
         }
@@ -374,7 +385,7 @@ public sealed class MembershipEffects(IIndicatorSurface indicator, ICaptureContr
         {
             _indicator.Clear();
             _indicatorFor = null;
-            _liveVideoFor = null;
+            SetLiveVideo(null);
             Volatile.Write(ref _admitted, null);
             return chat;
         }

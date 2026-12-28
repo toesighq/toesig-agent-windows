@@ -56,6 +56,13 @@ public static class ProtocolMessages
         ["LiveVideoStopDirective"] = MessageRole.Receives,
         ["LiveVideoKeyframeDirective"] = MessageRole.Receives,
 
+        // Protocol 1.19 (ADR-0111, ADR-0120): the last minutes of the screen, kept and sent for a flag. Asked only of an agent whose hello
+        // says screenRecording.
+        ["RecordingKeepDirective"] = MessageRole.Receives,
+        ["RecordingStartDirective"] = MessageRole.Receives,
+        ["RecordingStopDirective"] = MessageRole.Receives,
+        ["RecordingAck"] = MessageRole.Receives,
+
         // From the relay, and left alone as the macOS agent leaves it: updates come from the release feed (ADR-0012).
         ["UpdateNotice"] = MessageRole.ReceivesAndIgnores,
 
@@ -82,6 +89,7 @@ public static class ProtocolMessages
         ["ExamEndAck"] = MessageRole.Sends,
         ["ListenFailed"] = MessageRole.Sends,
         ["LiveVideoFailed"] = MessageRole.Sends,
+        ["RecordingFailed"] = MessageRole.Sends,
 
         // Protocol 1.17 (ADR-0093, 2026-12-07): the exam camera stopping itself. The Windows agent sends it; the macOS agent's half is a Mac
         // session's.

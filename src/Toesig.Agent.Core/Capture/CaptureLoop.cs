@@ -99,6 +99,9 @@ public sealed record Interrupted(int Display) : CaptureTick(Display);
 
 public sealed record CaptureFailed(int Display, string Reason) : CaptureTick(Display);
 
+/// <summary>Windows has drawn nothing on the display since capture began, so there is no picture of it yet: nothing failed (W60-S5-AC4, O25).</summary>
+public sealed record NoPictureYet(int Display) : CaptureTick(Display);
+
 /// <summary>Why a capture did or did not start.</summary>
 public enum StartOutcome
 {
@@ -390,6 +393,11 @@ public sealed class CaptureLoop(ICaptureSource source)
             Unsettle(display, detector);
             _interrupted.Add(display);
             return new Interrupted(display);
+        }
+        catch (Windows.NoPictureYetException)
+        {
+            Unsettle(display, detector);
+            return new NoPictureYet(display);
         }
 #pragma warning disable CA1031 // A source or surface failing in a way nobody foresaw is reported for this display, and the loop goes on.
         catch (Exception problem)

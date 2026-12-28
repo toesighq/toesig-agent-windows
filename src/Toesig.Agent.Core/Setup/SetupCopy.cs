@@ -151,7 +151,9 @@ public static class SetupCopy
 
     // The Mac's words (W18-S8-AC13, W35-S22-AC3): until W35-S22 this said "It is a preview now: nothing is being captured", which setup
     // cannot know, since it can be opened while the agent runs and a student is admitted; the Mac removed the same claim in W20.
-    public const string IndicatorBody = "Whenever a teacher is watching, a notice like this stays on the screen. If it is not there, nothing is being watched.";
+    // Until W60-S5 a second sentence said that nothing is watched when the notice is not there, which a banner covered by another window
+    // makes untrue (the owner's D318, ADR-0106).
+    public const string IndicatorBody = "Whenever a teacher is watching, a notice like this stays on the screen.";
 
     /// <summary>The first line of the indicator's preview, in the Mac's words: what the picture is, never whether anything is being watched.</summary>
     public const string IndicatorPreviewMarker = "Preview. This is only what the notice will look like.";

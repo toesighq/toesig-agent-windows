@@ -1,3 +1,4 @@
+using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text.RegularExpressions;
@@ -32,14 +33,15 @@ internal static class IndicatorTests
         h.Expect(IndicatorContent.Clean("Grade 9\nMaths" + (char)0x200B + (char)0x202E) == "Grade 9Maths" && IndicatorContent.Clean(((char)0x200B).ToString()) is null, "line breaks and invisible or reversing characters from the server are removed, and a name of only those is no name");
         h.Expect(IndicatorContent.Colour("#ef8667") == (0xEF, 0x86, 0x67) && IndicatorContent.Colour("ef8667") is null && IndicatorContent.Colour("#ef866") is null && IndicatorContent.Colour("#gggggg") is null && IndicatorContent.Colour("xef8667") is null, "a colour is read only as #rrggbb; anything else falls back to Toesig's own");
 
+        Kept(h, full);
         h.Section("the indicator is a real window above the others, never taking the keyboard, and taken away only by the agent (W35-S6-AC2)");
 
         using var ui = new InterfaceThread();
         using var indicator = new WindowsIndicator(ui);
-        h.Expect(!indicator.IsShowing, "nothing is on the screen before it is shown");
+        h.Expect(!indicator.IsShowing && !indicator.ShowsNow, "nothing is on the screen before it is shown");
         indicator.Show(full);
         IntPtr window = indicator.Handle;
-        h.Expect(indicator.IsShowing && NativeMethods.IsWindowVisible(window), "shown, Windows says it is on the screen and it is the window at its own centre and corners");
+        h.Expect(indicator.IsShowing && indicator.ShowsNow && NativeMethods.IsWindowVisible(window), "shown, Windows says it is on the screen and it is the window at its own centre and corners");
         long extended = NativeMethods.GetWindowLongPtrW(window, -20).ToInt64();
         h.Expect((extended & 0x8) != 0, "above other windows");
         h.Expect((extended & 0x80) != 0 && (extended & 0x08000000) != 0, "a tool window that never takes activation, so not in the taskbar or Alt+Tab, and never the keyboard's");
@@ -120,7 +122,7 @@ internal static class IndicatorTests
         h.Expect(Regex.IsMatch(program, @"_indicator = new WindowsIndicator\(_ui\);") && Regex.IsMatch(program, @"new AgentSession\(\s*connection,\s*connection\.Tenant,\s*_indicator,"), "and the agent hands the session this very indicator, unwrapped, so the session that follows a change of displays hears this window");
 
         indicator.Clear();
-        h.Expect(!indicator.IsShowing && !NativeMethods.IsWindowVisible(window), "cleared, Windows says it is gone");
+        h.Expect(!indicator.IsShowing && !indicator.ShowsNow && !NativeMethods.IsWindowVisible(window), "cleared, Windows says it is gone");
         NativeMethods.SendMessageW(window, DisplayChange, new IntPtr(32), new IntPtr((1080 << 16) | 1920));
         Thread.Sleep(300);
         h.Expect(Volatile.Read(ref heard) == 1, "and with no banner on the screen, so nothing captured, a change of displays is not passed on");
@@ -132,6 +134,67 @@ internal static class IndicatorTests
         h.Expect(indicator.IsShowing, "and it can be shown again afterwards");
         indicator.Clear();
         h.Expect(ui.Faults == 0, "and nothing on the interface thread failed throughout");
+    }
+
+    // @ac(W60-S5-AC2) and @ac(W59-S2-AC2): what lies over the banner, and what the recording asks of it meanwhile.
+    private static void Kept(Harness h, IndicatorContent content)
+    {
+        h.Section("the banner stays where the student left it when a lock screen has been over it (W60-S5-AC2, F44)");
+        using var ui = new InterfaceThread();
+        using var others = new InterfaceThread();
+        bool locked = false;
+        int wide = 1000;
+        using var indicator = new WindowsIndicator(ui, IndicatorSettings.Windows, () => Volatile.Read(ref wide) == 1000 ? new Rectangle(0, 0, 1000, 700) : new Rectangle(0, 0, 640, 360)) { Locked = () => Volatile.Read(ref locked) };
+        indicator.Show(content);
+        NativeMethods.GetWindowRect(indicator.Handle, out Rect centre);
+        indicator.DragBy(90, 300);
+        NativeMethods.GetWindowRect(indicator.Handle, out Rect left);
+        bool There(Rect where)
+        {
+            NativeMethods.GetWindowRect(indicator.Handle, out Rect now);
+            return (now.Left, now.Top) == (where.Left, where.Top);
+        }
+
+        // Something that keeps itself above everything where the banner is, as the lock screen does.
+        System.Windows.Forms.Form Cover() => others.Run(() =>
+        {
+            var cover = new System.Windows.Forms.Form { FormBorderStyle = System.Windows.Forms.FormBorderStyle.None, StartPosition = System.Windows.Forms.FormStartPosition.Manual, ShowInTaskbar = false, TopMost = true, BackColor = Color.SlateGray, Text = "Toesig test" };
+            cover.Bounds = Rectangle.FromLTRB(left.Left - 4, left.Top - 4, left.Right + 4, left.Bottom + 4);
+            var raise = new System.Windows.Forms.Timer { Interval = 40 };
+            raise.Tick += (_, _) => NativeMethods.SetWindowPos(cover.Handle, new IntPtr(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10);
+            cover.Disposed += (_, _) => raise.Dispose();
+            NativeMethods.ShowWindow(cover.Handle, 4);
+            raise.Start();
+            return cover;
+        });
+
+        Volatile.Write(ref locked, true);
+        System.Windows.Forms.Form over = Cover();
+        bool hidden = Eventually.Reaches(() => indicator.IsShowing ? 0 : 1, 1);
+        Thread.Sleep(3_300);
+        h.Expect(hidden && !indicator.IsShowing && indicator.ShowsNow && There(left), "under a lock screen for three seconds it is put back where it was each time, and nowhere else, while its window is still said to be there");
+        others.Run(over.Dispose);
+        Volatile.Write(ref locked, false);
+        h.Expect(Eventually.Reaches(() => indicator.IsShowing && There(left) ? 1 : 0, 1), "and once that has gone it is seen where the student left it");
+        Thread.Sleep(1_200);
+        h.Expect(There(left), "and stays there");
+
+        over = Cover();
+        h.Expect(Eventually.Reaches(() => There(centre) && indicator.IsShowing ? 1 : 0, 1), "what keeps itself over it with no lock is not outwaited there: it goes to the top centre, where it is seen");
+        others.Run(over.Dispose);
+
+        indicator.DragBy(90, 300);
+        Volatile.Write(ref wide, 640);
+        NativeMethods.SendMessageW(indicator.Handle, DisplayChange, new IntPtr(32), new IntPtr((360 << 16) | 640));
+        h.Expect(Eventually.Reaches(() => { NativeMethods.GetWindowRect(indicator.Handle, out Rect now); return now.Bottom <= 360 && now.Right <= 640 && now.Top >= 0 && now.Left >= 0 ? 1 : 0; }, 1), "on a smaller display it is wholly on it");
+        Volatile.Write(ref wide, 1000);
+        NativeMethods.SendMessageW(indicator.Handle, DisplayChange, new IntPtr(32), new IntPtr((700 << 16) | 1000));
+        h.Expect(Eventually.Reaches(() => There(left) ? 1 : 0, 1), "and where the student left it again once the display is as it was");
+        NativeMethods.ShowWindow(indicator.Handle, 6);
+        h.Expect(Eventually.Reaches(() => indicator.ShowsNow && indicator.IsShowing ? 1 : 0, 1) && There(left), "minimised by another program, it is put back there too");
+        indicator.Clear();
+        indicator.Show(content);
+        h.Expect(There(centre), "the next admission begins at the top centre");
     }
 
     private static Rect WorkArea()

@@ -17,8 +17,8 @@ The rules the agent is built to keep:
   after release, not on a schedule and not because the computer happens to be connected.
 - **It shows a persistent indicator on the screen whenever it is capturing**, so the student always knows.
 - **It uses the camera only in an exam a teacher has started**, after the student has been told and has allowed it, and never otherwise
-  (an agent started again inside that exam opens it again on the student's own answer, kept for that exam, or, without one, on the
-  school's server's word that the student allowed it).
+  (an agent started again inside that exam opens it again only on the student's own answer, kept on the computer for that exam; without
+  one it asks the student again).
 - **It opens the microphone only while a teacher listens**, in an exam a teacher has started, after the student has been told that the
   teacher can hear the room and has allowed it. A notice says for the whole of that exam that the teacher can listen. What is heard is
   sent to the school's server for the teacher: nothing on the computer keeps it, writes it down or works out what was said, and

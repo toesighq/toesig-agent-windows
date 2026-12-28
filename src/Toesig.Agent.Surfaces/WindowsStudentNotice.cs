@@ -12,12 +12,13 @@ namespace Toesig.Agent.Surfaces;
 /// holds back in front of a full-screen program by default and never shows at all where its notifications are switched off, while the agent
 /// counted it as shown once Windows had taken it.
 /// <para>
-/// The Mac's card: the bone surface and one hairline, the headline bold in ink and the sentence in the muted colour, both in Windows' own
+/// The Mac's card: the bone surface, the headline bold in ink and the sentence in the muted colour, both in Windows' own
 /// face as the Mac's are in its system's, 420 wide, or 520 or 640 where a long one would not otherwise fit the screen's height; at the top
 /// centre of the main display's work area, 80 down, clear of the banner and of the notices still up, and beneath the banner in Windows' order
 /// where the screen has no clear place left, never over it (the Mac's D229). Above other windows and over a full-screen program, as the banner
 /// is; it never takes the keyboard or the mouse, so the student's work goes on beneath it; and it goes after the time its words take to read
-/// (NoticeTiming). Narrator is told it is there. It is shown only while the student's own desktop takes the input: a notice drawn behind the
+/// (NoticeTiming). Its edge is a heavy frame in ink and not the Mac's hairline, which on a white window filling the screen went unnoticed at the
+/// Windows sitting (O34, W60-S5-AC6). Narrator is told it is there. It is shown only while the student's own desktop takes the input: a notice drawn behind the
 /// lock screen would be gone before anyone could read it, so it is refused, and the block list tells the student again at its next pass.
 /// </para>
 /// </summary>
@@ -241,6 +242,7 @@ public sealed class WindowsStudentNotice : IDisposable
         public const int Below = 14;
         public const int FromTop = 80;
         public const int Between = 12;
+        public const int Frame = 4;
         private const float HeadlinePoints = 15f;
         private const float SentencePoints = 13f;
         private const TextFormatFlags Wrapping = TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
@@ -345,7 +347,7 @@ public sealed class WindowsStudentNotice : IDisposable
         public StudentNoticeDrawing Drawing()
         {
             long extended = NativeMethods.GetWindowLongPtrW(Handle, NativeMethods.ExtendedStyle).ToInt64();
-            return new StudentNoticeDrawing(_title, _detail, Bounds, _headlineAt, _sentenceAt, _headline.SizeInPoints, _sentence.SizeInPoints, _headline.Bold, BackColor, _colours.Ink, _colours.Muted, _colours.Hairline,
+            return new StudentNoticeDrawing(_title, _detail, Bounds, _headlineAt, _sentenceAt, _headline.SizeInPoints, _sentence.SizeInPoints, _headline.Bold, BackColor, _colours.Ink, _colours.Muted, _colours.Ink, Px(Frame),
                 (extended & NativeMethods.Topmost) != 0, (extended & NativeMethods.NoActivate) != 0, (extended & NativeMethods.Transparent) != 0 && (extended & NativeMethods.Layered) != 0, (extended & NativeMethods.ToolWindow) != 0,
                 AccessibleRole, AccessibleName ?? "", WorkArea(), Dpi());
         }
@@ -362,9 +364,9 @@ public sealed class WindowsStudentNotice : IDisposable
         {
             Graphics g = e.Graphics;
             g.Clear(BackColor);
-            using (var hairline = new Pen(_colours.Hairline, 1))
+            using (var frame = new Pen(_colours.Ink, Px(Frame)) { Alignment = System.Drawing.Drawing2D.PenAlignment.Inset })
             {
-                g.DrawRectangle(hairline, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+                g.DrawRectangle(frame, 0, 0, ClientSize.Width, ClientSize.Height);
             }
 
             TextRenderer.DrawText(g, _title, _headline, _headlineAt, _colours.Ink, BackColor, Wrapping);
@@ -558,7 +560,8 @@ internal sealed record StudentNoticeDrawing(
     Color Back,
     Color HeadlineColour,
     Color SentenceColour,
-    Color Hairline,
+    Color Frame,
+    int FrameWidth,
     bool TopMost,
     bool NoActivate,
     bool ClickThrough,

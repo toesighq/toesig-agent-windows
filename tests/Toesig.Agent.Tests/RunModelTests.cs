@@ -77,6 +77,9 @@ internal static class RunModelTests
             h.Expect(ExtractIconExW(program, -1, 0, 0, 0) == 1 && CarriesIcon(image, File.ReadAllBytes(Path.Combine(root, "src", "Toesig.ico"))), $"{project}.exe carries one icon, by Windows' own count, and it is Toesig's, every size of it");
             string? itself = File.Exists(program) ? FileVersionInfo.GetVersionInfo(program).FileDescription : null;
             h.Equal(itself ?? "none", "Toesig", $"{project}.exe describes itself to Windows as Toesig");
+
+            // @ac(W60-S5-AC1) And who made it, which Windows' Startup list and Task Manager say under its name (F43).
+            h.Equal(File.Exists(program) ? FileVersionInfo.GetVersionInfo(program).CompanyName ?? "none" : "not built", "Toesig", $"{project}.exe names Toesig as its maker");
         }
 
         h.Section("the bridge: a console program, as native messaging needs, never elevated, no startup hooks (W35-S14-AC5)");
@@ -165,8 +168,8 @@ internal static class RunModelTests
         h.Section("a crash: no error box on the student's screen, and logged by its kind, never its message");
 
         bool reporting = Crashes.Quietly(new AgentLog(Path.Combine(Path.GetTempPath(), "toesig-crash-" + Guid.NewGuid().ToString("N") + ".log")), "the test");
-        h.Expect((Crashes.ErrorMode() & Crashes.QuietErrorMode) == Crashes.QuietErrorMode, "Windows shows no box for a critical error or a missing file, so nothing waits on the student");
-        h.Expect(reporting && Crashes.ReportingShowsNothing(), "and Windows Error Reporting shows no dialog, so a crash ends the process for the supervisor to restart");
+        h.Expect((Crashes.ErrorMode() & 0x8003) == 0x8003, "Windows shows no box for a critical error or a missing file, so nothing waits on the student, and begins no report of a crash, which could hold a child's screen (W59-S2-AC1)");
+        h.Expect(reporting && Crashes.ReportingShowsNothing(), "and Windows Error Reporting shows no dialog and would hold no heap, so a crash ends the process for the supervisor to restart");
         string described = Crashes.Describe(Caught(() => throw new InvalidOperationException(@"C:\Users\someone\AppData\Local\Toesig")));
         h.Expect(described.StartsWith("InvalidOperationException in ", StringComparison.Ordinal) && !described.Contains("someone", StringComparison.Ordinal), $"a crash is described by its kind and where it was thrown, never its message ({described})");
 

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Toesig.Agent.Core.Video;
 
 namespace Toesig.Agent.Core.Protocol;
 
@@ -13,7 +14,7 @@ public sealed class ProtocolSchema
 
     private static readonly Lazy<ProtocolSchema> _embedded = new(() => Load(EmbeddedBytes()));
 
-    private ProtocolSchema(Dictionary<string, SchemaNode> messages, string protocolVersion, int headerBytes, int maxPayloadBytes, Dictionary<string, byte> streamKinds, int maxVideoPayloadBytes, VideoRules video)
+    private ProtocolSchema(Dictionary<string, SchemaNode> messages, string protocolVersion, int headerBytes, int maxPayloadBytes, Dictionary<string, byte> streamKinds, int maxVideoPayloadBytes, VideoRules video, RecordingRules recording)
     {
         Messages = messages;
         ProtocolVersion = protocolVersion;
@@ -22,6 +23,7 @@ public sealed class ProtocolSchema
         StreamKinds = streamKinds;
         MaxVideoPayloadBytes = maxVideoPayloadBytes;
         Video = video;
+        Recording = recording;
     }
 
     /// <summary>The copy this build carries.</summary>
@@ -44,6 +46,9 @@ public sealed class ProtocolSchema
 
     /// <summary>Live video's payload, as the relay checks it before any decoder sees it (W35-S12).</summary>
     public VideoRules Video { get; }
+
+    /// <summary>A recording's constants (W59-S2): its capability's word and the shape of its chunks.</summary>
+    public RecordingRules Recording { get; }
 
     /// <summary>The embedded copy's bytes, exactly as the refresh wrote them.</summary>
     public static byte[] EmbeddedBytes()
@@ -98,7 +103,7 @@ public sealed class ProtocolSchema
                 throw new SchemaLoadException("the protocol schema's $frame does not give the protocol version, header size and payload limit");
             }
 
-            return new ProtocolSchema(messages, version.GetString()!, headerBytes, maxPayloadBytes, StreamKindsOf(f), Whole(f, "maxVideoPayloadBytes", 1, int.MaxValue), VideoOf(f));
+            return new ProtocolSchema(messages, version.GetString()!, headerBytes, maxPayloadBytes, StreamKindsOf(f), Whole(f, "maxVideoPayloadBytes", 1, int.MaxValue), VideoOf(f), RecordingOf(f));
         }
     }
 
@@ -150,6 +155,25 @@ public sealed class ProtocolSchema
             Whole(video, "maxWidthPx", 1, int.MaxValue),
             Whole(video, "maxFps", 1, int.MaxValue),
             Whole(video, "maxBitsPerSecond", 1, int.MaxValue));
+    }
+
+    // A recording's constants, every one present and in range, or the schema does not load.
+    private static RecordingRules RecordingOf(JsonElement frame)
+    {
+        if (!frame.TryGetProperty("recording", out JsonElement recording) || recording.ValueKind != JsonValueKind.Object
+            || !recording.TryGetProperty("capability", out JsonElement capability) || capability.ValueKind != JsonValueKind.String)
+        {
+            throw new SchemaLoadException("the protocol schema's $frame does not give a recording's constants");
+        }
+
+        return new RecordingRules(
+            capability.GetString()!,
+            Whole(recording, "payloadVersion", 0, 255),
+            Whole(recording, "chunkHeaderBytes", 20, 20),
+            Whole(recording, "recordedFrameHeaderBytes", 8, 8),
+            Whole(recording, "chunkTargetBytes", 1, int.MaxValue),
+            Whole(recording, "maxFramesPerChunk", 1, ushort.MaxValue),
+            Whole(recording, "unackedChunks", 1, 16));
     }
 
     private static int Whole(JsonElement parent, string name, int least, int most) =>

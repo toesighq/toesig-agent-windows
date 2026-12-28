@@ -25,7 +25,7 @@ public static class WindowsExamMode
     /// <param name="microphone">Makes the microphone, given what the notice allows; none when there is none to open. The one who gives it
     /// disposes of it.</param>
     /// <param name="answers">Where the child's answer is kept for the exam it was given in; none, and an agent that starts again asks as for
-    /// a new exam or follows the server's word about the camera.</param>
+    /// a new exam, whatever the server says was answered (D322).</param>
     public static (ExamController Controller, WindowsExamNotice Notice, ExamCamera? Camera) Make(InterfaceThread ui, Func<ThemeTokens?> theme, Func<(PrivacyState Camera, PrivacyState Microphone)> privacy, Func<Func<NoticeSight>, ExamCamera>? camera = null, IExamAsk? ask = null, Action<string>? log = null, Func<Func<NoticeSight>, ExamMicrophone>? microphone = null, ExamAnswers? answers = null)
     {
         ArgumentNullException.ThrowIfNull(theme);
@@ -88,6 +88,59 @@ public static class WindowsExamMode
     {
         ArgumentNullException.ThrowIfNull(names);
         return (out string? why) => names(out why)?.Count;
+    }
+}
+
+/// <summary>
+/// Looks every five seconds at whether this computer still has a microphone, while an exam whose student allowed one is held and it is not
+/// open (W60-S5-AC5, O33): a headset pulled out left the notice and the icon saying that a teacher can listen. It counts Windows' list and
+/// opens nothing. A list that cannot be read changes nothing, since it says nothing about the microphone.
+/// </summary>
+public sealed class MicrophoneWatch : IDisposable
+{
+    /// <summary>How often it looks.</summary>
+    public static readonly TimeSpan Every = TimeSpan.FromSeconds(5);
+
+    private readonly ExamController _exam;
+    private readonly MicrophoneLister _microphones;
+    private readonly ITimer _timer;
+    private int _looking;
+
+    public MicrophoneWatch(ExamController exam, MicrophoneLister microphones, TimeProvider time)
+    {
+        ArgumentNullException.ThrowIfNull(time);
+        _exam = exam ?? throw new ArgumentNullException(nameof(exam));
+        _microphones = microphones ?? throw new ArgumentNullException(nameof(microphones));
+        _timer = time.CreateTimer(_ => Look(), null, Every, Every);
+    }
+
+    public void Dispose() => _timer.Dispose();
+
+    // One look at a time: a driver slow to answer is never asked again beside itself.
+    private void Look()
+    {
+        if (Interlocked.Exchange(ref _looking, 1) == 1)
+        {
+            return;
+        }
+
+        try
+        {
+            if (_exam.MicrophoneMatters && _microphones(out _) is { } listed)
+            {
+                _exam.MicrophoneListed(listed > 0);
+            }
+        }
+#pragma warning disable CA1031 // A list or a notice that fails in a way nobody foresaw is looked at again in five seconds, and never ends the agent from a timer's thread.
+        catch (Exception)
+#pragma warning restore CA1031
+        {
+            // Looked at again at the next turn.
+        }
+        finally
+        {
+            Volatile.Write(ref _looking, 0);
+        }
     }
 }
 

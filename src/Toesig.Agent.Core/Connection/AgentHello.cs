@@ -44,7 +44,14 @@ public static class AgentHello
     /// when this Windows can make the sound, whatever is plugged in, since the relay reads the list from a hello and at no other time. The
     /// list is written when there is anything in it, each word for a reason of its own.
     /// </summary>
-    public static byte[] Build(Guid tenant, Guid device, string agentVersion, string distributionTier, string screenPermission, Guid? activeMembership, string signatureStatus, bool liveVideo, Guid? activeExam, bool examMicrophone)
+    public static byte[] Build(Guid tenant, Guid device, string agentVersion, string distributionTier, string screenPermission, Guid? activeMembership, string signatureStatus, bool liveVideo, Guid? activeExam, bool examMicrophone) =>
+        Build(tenant, device, agentVersion, distributionTier, screenPermission, activeMembership, signatureStatus, liveVideo, activeExam, examMicrophone, screenRecording: false);
+
+    /// <summary>
+    /// The hello saying as well that this agent can keep the last minutes of its screen for a flag (W59-S2, protocol 1.19):
+    /// <paramref name="screenRecording"/>. Without the word the server asks for nothing and a flag keeps still pictures.
+    /// </summary>
+    public static byte[] Build(Guid tenant, Guid device, string agentVersion, string distributionTier, string screenPermission, Guid? activeMembership, string signatureStatus, bool liveVideo, Guid? activeExam, bool examMicrophone, bool screenRecording)
     {
         signatureStatus = signatureStatus is "valid" or "mismatch" or "unsigned" ? signatureStatus : "unknown";
         using var body = new MemoryStream();
@@ -77,7 +84,7 @@ public static class AgentHello
 
             writer.WriteString("screenPermission", screenPermission);
             writer.WriteString("distributionTier", distributionTier);
-            if (liveVideo || examMicrophone)
+            if (liveVideo || examMicrophone || screenRecording)
             {
                 writer.WriteStartArray("capabilities");
                 if (liveVideo)
@@ -88,6 +95,11 @@ public static class AgentHello
                 if (examMicrophone)
                 {
                     writer.WriteStringValue("examMicrophone");
+                }
+
+                if (screenRecording)
+                {
+                    writer.WriteStringValue(Protocol.ProtocolSchema.Embedded.Recording.Capability);
                 }
 
                 writer.WriteEndArray();

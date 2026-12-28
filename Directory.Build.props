@@ -7,6 +7,9 @@
     <Deterministic>true</Deterministic>
     <!-- The product every program names in its version information, which the updater checks a new build by (ADR-0085). -->
     <Product>Toesig</Product>
+    <!-- Who made it, as Windows' Startup list and Task Manager say under the program's name; the project's own name until W60-S5 (F43). -->
+    <Company>Toesig</Company>
+    <Authors>Toesig</Authors>
     <!-- A program's symbols inside it, so a crash still gives line numbers and the signature on the program covers them: no loose
          symbol file ships that the updater would have to take on trust. -->
     <DebugType>embedded</DebugType>

@@ -42,6 +42,11 @@ public sealed class AgentSession : IFrameSink, IDisposable
     private readonly ExamController? _exam;
     private readonly Video.LiveVideoController? _video;
 
+    // The screen's last minutes for a flag (W59), and which connection this is: one more at each greeting, so a chunk or an acknowledgement
+    // of an earlier one is known for what it is.
+    private readonly Video.ScreenRecording? _recording;
+    private long _connections;
+
     // Exam work one at a time and in the order the relay sent it, off the relay's receive loop: asking the student can take as long as they
     // take, and an end or a stop must never overtake the start it follows.
     private readonly System.Threading.Channels.Channel<Func<Task>> _examWork = System.Threading.Channels.Channel.CreateUnbounded<Func<Task>>(new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true });
@@ -98,7 +103,11 @@ public sealed class AgentSession : IFrameSink, IDisposable
     /// Live video's encoder (W35-S12), made with the session as the sink its frames go to; none when not given, and live video is not
     /// answered.
     /// </param>
-    public AgentSession(RelayConnection connection, Guid tenant, IIndicatorSurface indicator, Func<IFrameSink, CaptureService> capture, Action<string> log, ThemeCache? theme = null, ChatController? chat = null, EvasionScanner? scanner = null, IAppInventory? inventory = null, TimeProvider? time = null, ExtensionChannel? extension = null, PolicyController? policy = null, ExamController? exam = null, Func<IFrameSink, Video.ILiveVideoEncoder>? liveVideo = null)
+    /// <param name="recording">
+    /// The screen's last minutes, held and sent for a flag (W59-S2), made with what this session answers and does for it; none when not
+    /// given, and the relay's orders for one are not answered.
+    /// </param>
+    public AgentSession(RelayConnection connection, Guid tenant, IIndicatorSurface indicator, Func<IFrameSink, CaptureService> capture, Action<string> log, ThemeCache? theme = null, ChatController? chat = null, EvasionScanner? scanner = null, IAppInventory? inventory = null, TimeProvider? time = null, ExtensionChannel? extension = null, PolicyController? policy = null, ExamController? exam = null, Func<IFrameSink, Video.ILiveVideoEncoder>? liveVideo = null, Func<Video.RecordingSurroundings, Video.ScreenRecording>? recording = null)
     {
         _exam = exam;
         if (exam is not null)
@@ -122,6 +131,14 @@ public sealed class AgentSession : IFrameSink, IDisposable
         _indicator = indicator;
         indicator.DisplaysChanged += IndicatorDisplaysChanged;
         _video = liveVideo is null ? null : new Video.LiveVideoController(liveVideo(this), time ?? TimeProvider.System, LiveVideoFailed, (membership, on) => _effects.ShowLiveVideo(membership, on));
+        _recording = recording?.Invoke(new Video.RecordingSurroundings
+        {
+            StillHeld = StillHeld,
+            BannerShows = () => _effects.Admitted is not null && indicator.ShowsNow,
+            Send = SendRecording,
+            Failed = RecordingFailed,
+            Note = log,
+        });
         if (policy is not null)
         {
             policy.Closed += ReportClosed;
@@ -142,6 +159,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
             };
         }
 
+        connection.NewConnection += CountConnection;
         connection.Received += Handle;
         connection.NewConnection += _capture.SayTopology;
         connection.ConnectionLost += ExamConnectionLost;
@@ -186,6 +204,12 @@ public sealed class AgentSession : IFrameSink, IDisposable
     /// <summary>Whether a teacher may listen in the exam held, as its notice says, for the notification-area icon (W57-S4).</summary>
     public bool MayListen => _exam?.SaysMayListen ?? false;
 
+    /// <summary>Whether an exam is running on this computer, for the icon's menu (W60-S5-AC5).</summary>
+    public bool ExamIsRunning => _exam?.ExamIsRunning ?? false;
+
+    /// <summary>Whether the bar says that enhanced screen view is on, for the icon's menu (W60-S5-AC5).</summary>
+    public bool SaysLiveVideo => _effects.SaysLiveVideo;
+
     /// <summary>Whether the exam's microphone is open now, for the icon's menu (W57-S4).</summary>
     public bool MicrophoneIsOpen => _exam?.MicrophoneIsOpen ?? false;
 
@@ -211,6 +235,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
         _appTimer?.Dispose();
         _indicator.DisplaysChanged -= IndicatorDisplaysChanged;
         _connection.Received -= Handle;
+        _connection.NewConnection -= CountConnection;
         _connection.NewConnection -= _capture.SayTopology;
         _connection.ConnectionLost -= ExamConnectionLost;
         if (_exam is not null)
@@ -222,6 +247,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
 
         _examWork.Writer.TryComplete();
         _video?.Dispose();
+        _ = Guarded(() => { _recording?.Dispose(); return true; }, false, "letting go of the screen that was held as the session ended");
         _ = Guarded(() => _exam?.StopForRelease() ?? true, false, "stopping the exam as the session ended");
         if (_policy is not null)
         {
@@ -350,6 +376,34 @@ public sealed class AgentSession : IFrameSink, IDisposable
                 }
 
                 break;
+            case "RecordingKeepDirective":
+                if (_recording is not null && Video.RecordingWire.Keep(message.Body) is { } keep)
+                {
+                    KeepScreen(keep);
+                }
+
+                break;
+            case "RecordingStartDirective":
+                if (_recording is not null && Video.RecordingWire.Start(message.Body) is { } begin && MayRecord(begin.Membership, begin.Recording))
+                {
+                    _recording.Start(begin, Interlocked.Read(ref _connections));
+                }
+
+                break;
+            case "RecordingStopDirective":
+                if (Video.RecordingWire.Stop(message.Body) is { } over)
+                {
+                    _recording?.Stop(over);
+                }
+
+                break;
+            case "RecordingAck":
+                if (Video.RecordingWire.Ack(message.Body) is { } taken)
+                {
+                    _recording?.Taken(taken, Interlocked.Read(ref _connections));
+                }
+
+                break;
             case "PolicyBundle":
                 if (_policy is not null && RoomPolicy.Read(message.Body) is { } bundle)
                 {
@@ -399,6 +453,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
             // In a release's order, and what did not stop said as a release would say it (the reviews of W35's fifty-first milestone):
             // nothing is acknowledged, since no release was sent for it, so the log is the only place a partial one could show.
             string? videoRunning = Guarded(() => _video?.StopAll(), "stopping live video threw", "stopping live video for the withdrawal");
+            string? recordingRunning = LetGoOfScreen("consent was withdrawn");
             bool examStopped = Guarded(() => _exam?.StopForRelease() ?? true, false, "stopping the exam for the withdrawal");
             EffectOutcome outcome = _effects.ApplyRelease(id, [MembershipEffects.CaptureStop, MembershipEffects.PolicyLift, MembershipEffects.IndicatorClear]);
             foreach (FailedEffect failed in outcome.Failed)
@@ -409,6 +464,11 @@ public sealed class AgentSession : IFrameSink, IDisposable
             if (videoRunning is not null)
             {
                 _log($"letting the membership go for the withdrawal, live video did not stop: {videoRunning}");
+            }
+
+            if (recordingRunning is not null)
+            {
+                _log($"letting the membership go for the withdrawal, {recordingRunning}");
             }
 
             if (!examStopped)
@@ -893,6 +953,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
                 if (!_disposed)
                 {
                     _capture.DisplaysChanged();
+                    _recording?.DisplaysChanged();
                 }
             }
             catch (Exception error) when (error is not OutOfMemoryException)
@@ -907,8 +968,9 @@ public sealed class AgentSession : IFrameSink, IDisposable
     private void ExamConnectionLost()
     {
         // Live video stops first, with the connection it was asked on, and is never resumed on the next (W35-S12-AC2): nothing the
-        // microphone's stop throws can keep it running.
+        // microphone's stop throws can keep it running. What is held for a flag stays held, and the server asks for the rest (W59-S2-AC4).
         _ = _video?.StopAll();
+        _recording?.LinkDropped();
         _exam?.ConnectionLost();
     }
 
@@ -924,6 +986,83 @@ public sealed class AgentSession : IFrameSink, IDisposable
         {
             SendExam(Video.LiveVideoController.Failed(_tenant, device, span, detail), "LiveVideoFailed", "live video's failure");
         }
+    }
+
+    private void CountConnection() => _ = Interlocked.Increment(ref _connections);
+
+    /// <summary>What the relay is told when it asks for a recording of a room that is not captured whole.</summary>
+    public const string StudyRoomNotRecorded = "this computer is not capturing the whole desktop, so a recording would hold more than the room allows";
+
+    // The server asks for it in an assessment room alone; this is the agent's own hold on it (W59-S2-AC5). A recording is of the whole
+    // display, and a study room's pictures are of its study windows (ADR-0020), so whatever is held for one goes as well.
+    private bool MayRecord(Guid membership, Guid? recording)
+    {
+        if (_effects.Admitted is not { } admitted || admitted.Membership != membership || admitted.Scope == CaptureScope.FullDesktop)
+        {
+            return true;
+        }
+
+        _ = _recording?.LetGo(StudyRoomNotRecorded);
+        _log($"the screen is not kept: {StudyRoomNotRecorded}");
+        RecordingFailed(membership, recording, StudyRoomNotRecorded);
+        return false;
+    }
+
+    private void KeepScreen(Video.RecordingKeep keep)
+    {
+        if (MayRecord(keep.Membership, null))
+        {
+            _recording?.Keep(keep);
+        }
+    }
+
+    // Everything that is held of the screen for a flag, let go of before a release is confirmed: null when it is done, else what to say.
+    private string? LetGoOfScreen(string why) =>
+        Guarded(() => _recording?.LetGo(why) ?? true, false, "letting go of the screen that was held") ? null : "the recording of the screen did not stop in time, and nothing it still brings is kept";
+
+    // One chunk, on the connection it is for and no other: false where that has gone, and the server asks for it again on the next. Called
+    // under the recording's own lock, so it hands the chunk over and waits for nothing.
+    private bool SendRecording(Video.RecordingChunkOut chunk)
+    {
+        if (chunk.Connection != Interlocked.Read(ref _connections) || !_connection.Connected || _connection.Device is not { } device || device == Guid.Empty
+            || Held is not { } held || held.Id != chunk.Membership)
+        {
+            return false;
+        }
+
+        byte[]? frame = FrameEnvelope.Encode(FrameKind.Recording, new FrameIdentity(_tenant, device, held), 0, chunk.Sequence, _time.GetUtcNow().ToUnixTimeMilliseconds(), chunk.BeginsWithKeyframe, 0, chunk.Payload);
+        if (frame is null)
+        {
+            return false;
+        }
+
+        _ = _connection.SendBinaryAsync(frame);
+        return true;
+    }
+
+    private void RecordingFailed(Guid membership, Guid? recording, string detail)
+    {
+        if (_connection.Device is not { } device || device == Guid.Empty)
+        {
+            return;
+        }
+
+        byte[] message = Video.RecordingWire.Failed(_tenant, device, membership, recording, detail);
+        if (Video.RecordingWire.Problem(message) is { } wrong)
+        {
+            _log($"the recording's failure does not meet the schema ({wrong}), so it was not sent");
+            return;
+        }
+
+        _ = _connection.SendTextAsync(message).ContinueWith(
+            sent =>
+            {
+                if (sent.IsFaulted || sent.IsCanceled || !sent.Result)
+                {
+                    _log("the recording's failure could not be written");
+                }
+            },
+            TaskScheduler.Default);
     }
 
     private void ExamStarted(JsonElement body)
@@ -1120,6 +1259,12 @@ public sealed class AgentSession : IFrameSink, IDisposable
         if (_effects.Held is not { IsActive: true })
         {
             _ = Guarded(() => _video?.StopAll(), "stopping live video threw", "stopping live video when the indicator could not be shown");
+            _ = LetGoOfScreen("the student is not admitted here");
+        }
+        else if (_effects.Admitted?.Membership == membership)
+        {
+            // Nothing held for any other membership outlives an admission to this one; the same one again keeps all of it.
+            _ = Guarded(() => { _recording?.Admitted(membership); return true; }, false, "letting go of the screen held for another room");
         }
 
         // A re-admission after a reconnect finds capture already running: the topology is said again for the connection that now has
@@ -1163,16 +1308,11 @@ public sealed class AgentSession : IFrameSink, IDisposable
         // Guarded, so nothing either throws keeps the release's own effects from running or its acknowledgement from going: a throw is taken as
         // not stopped, the release stays owed and is sent again (the independent review, W35-S18-AC6, R2-1).
         string? videoRunning = forHeld ? Guarded(() => _video?.StopAll(), "stopping live video threw", "stopping live video for the release") : null;
+        string? recordingRunning = forHeld ? LetGoOfScreen("release") : null;
         bool examStopped = Guarded(() => _exam is not { } exam || (forHeld ? exam.StopForRelease() : exam.StopLeftOver(membership)), false, "stopping the exam for the release");
         EffectOutcome outcome = _effects.ApplyRelease(membership, Effects(body));
-        string? notStopped = (examStopped, videoRunning) switch
-        {
-            (true, null) => null,
-            (false, null) => "the exam's camera or microphone did not stop, or its notice did not clear",
-            (true, { } video) => video,
-            (false, { } video) => $"the exam's camera or microphone did not stop, or its notice did not clear; {video}",
-        };
-        if (notStopped is not null)
+        string notStopped = string.Join("; ", new[] { examStopped ? null : "the exam's camera or microphone did not stop, or its notice did not clear", videoRunning, recordingRunning }.OfType<string>());
+        if (notStopped.Length > 0)
         {
             outcome = new EffectOutcome([.. outcome.Applied.Where(effect => effect != MembershipEffects.CaptureStop)], [.. outcome.Failed, new FailedEffect(MembershipEffects.CaptureStop, notStopped)]);
         }

@@ -96,7 +96,7 @@ using (mutex)
         // What answers the relay is attached before the link starts: the indicator on its own interface thread (ADR-0083), the Windows
         // capture source (ADR-0082), and the session that applies admissions and releases and sends capture on the connection. The hello
         // reports the screen permission and the beat says locked while the screen is locked or capture is interrupted.
-        using var surfaces = new AgentSurfaces(log.Write);
+        using var surfaces = new AgentSurfaces(log.Write, LastAgent.ExitCode(args));
         using AgentRelay? relay = AgentRelay.Start(
             DevelopmentHooks.ConfigurationPath ?? LaunchConfigurationFile.DefaultPath,
             DevelopmentHooks.CredentialPath ?? CredentialStore.DefaultPath,
@@ -159,7 +159,7 @@ return ExitCodes.SessionEnded;
 /// cannot start, say), the agent ends with a crash's code and the supervisor starts it again: an agent that could capture without being
 /// able to show the indicator must not run.
 /// </summary>
-internal sealed class AgentSurfaces(Action<string> log) : IDisposable
+internal sealed class AgentSurfaces(Action<string> log, int? lastExit) : IDisposable
 {
     private InterfaceThread? _ui;
     private WindowsIndicator? _indicator;
@@ -173,6 +173,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
     private Toesig.Agent.Core.Exam.ExamCamera? _examCamera;
     private Toesig.Agent.Core.Exam.ExamMicrophone? _examMicrophone;
     private WindowsExamQuestion? _examQuestion;
+    private MicrophoneWatch? _microphoneWatch;
     private readonly CancellationTokenSource _themeStop = new();
     private HttpMessageInvoker? _themeHttp;
     private Task? _themeRunning;
@@ -199,6 +200,23 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
     {
         MediaFoundationH264? encoder = MediaFoundationH264.Open(width, height, fps, ceiling, pictures, failed, out string? why);
         log(encoder is null ? $"live video's encoder did not open: {why}" : $"live video's encoder: {encoder.Name}, {width} by {height}");
+        return (encoder, why);
+    };
+
+    // The same encoder for the recording (W59, ADR-0120), its pictures from the main display's own graphics card where that is asked and to be
+    // had.
+    private static RecordingEncoders OpenRecordingEncoder(DesktopDuplicationSource source, Action<string> log) => (width, height, fps, ceiling, onCard, pictures, failed) =>
+    {
+        string? noCard = null;
+        using CardDevice? card = onCard ? source.OpenCard(out noCard) : null;
+        if (onCard && card is null)
+        {
+            log($"recording: its pictures go through memory, since the graphics card will not have them: {noCard}");
+            return (null, noCard);
+        }
+
+        MediaFoundationH264? encoder = MediaFoundationH264.Open(width, height, fps, ceiling, pictures, failed, out string? why, card);
+        log(encoder is null ? $"recording: the encoder did not open: {why}" : $"recording: {encoder.Name}, {width} by {height}, {(encoder.OnCard ? "on the graphics card" : "through memory")}");
         return (encoder, why);
     };
 
@@ -268,6 +286,15 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         log(noVideo is null ? "live video: a hardware H.264 encoder starts on this computer" : $"live video is not offered: {noVideo}");
         connection.LiveVideo = noVideo is null;
 
+        // The last minutes of the screen, held for a flag (W59, ADR-0120): offered where the encoder starts. Where recording has crashed this
+        // version on this computer it is still offered, and refused in words a teacher is told, never left unsaid.
+        connection.ScreenRecording = noVideo is null;
+        var recordingGuard = new RecordingGuard(Path.Combine(data, "screen-recording-running"), version, lastExit);
+        if (recordingGuard.Never is { } never)
+        {
+            log($"recording: {never}");
+        }
+
         // The sound of an exam's microphone (W57-S1, D293): whether this Windows can make it, asked now with silence of the program's own and
         // no microphone, under the same guards. The hello says it, and no child is asked about a microphone where it cannot.
         string? noSound = EncoderCheck.Run(MediaFoundationAac.Check, Path.Combine(data, "exam-sound-check"), version, ScreenLiveVideo.OpenPatience, "Windows' own sound encoder");
@@ -292,7 +319,12 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             extensions,
             policy,
             Exam(theme, connection, log, screenLock, noSound, data),
-            sink => new ScreenLiveVideo(source, OpenEncoder(log), sink, connection.Tenant, () => connection.Device, TimeProvider.System, noVideo, log, screenLock));
+            sink => new ScreenLiveVideo(source, OpenEncoder(log), sink, connection.Tenant, () => connection.Device, TimeProvider.System, noVideo, log, screenLock),
+            around => new ScreenRecording(
+                new ScreenRecorder(source, OpenRecordingEncoder(source, log), screenLock, recordingGuard, log),
+                around with { ScreenLock = screenLock, MainDisplay = source.MainDisplay },
+                TimeProvider.System,
+                recordingGuard.Never));
         OpenExtensionChannel(extensions, _session, policy);
         StartUpdates(connection, _session);
 
@@ -368,8 +400,8 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         _status = new WindowsStatusIcon(
             _ui,
             () => session.Admitted is var admitted && admitted is not null
-                ? new PanelSituation(connection.Connected, admitted, session.Capture.Gap, session.Capture.IsRunning, chat.Teacher, chat.Away, session.CameraMayBeOn, gaps.Missing, gaps.PrivateWindowsOff, session.MayListen, session.MicrophoneIsOpen)
-                : new PanelSituation(connection.Connected, null, null, session.Capture.IsRunning, CameraOn: session.CameraMayBeOn, WithoutToesig: gaps.Missing, PrivateWindowsOff: gaps.PrivateWindowsOff, MayListen: session.MayListen, MicrophoneOn: session.MicrophoneIsOpen),
+                ? new PanelSituation(connection.Connected, admitted, session.Capture.Gap, session.Capture.IsRunning, chat.Teacher, chat.Away, session.CameraMayBeOn, gaps.Missing, gaps.PrivateWindowsOff, session.MayListen, session.MicrophoneIsOpen, session.ExamIsRunning, session.SaysLiveVideo)
+                : new PanelSituation(connection.Connected, null, null, session.Capture.IsRunning, CameraOn: session.CameraMayBeOn, WithoutToesig: gaps.Missing, PrivateWindowsOff: gaps.PrivateWindowsOff, MayListen: session.MayListen, MicrophoneOn: session.MicrophoneIsOpen, Exam: session.ExamIsRunning, LiveVideo: session.SaysLiveVideo),
             theme.Read,
             () => chat.UnreadCount,
             () =>
@@ -406,6 +438,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
             log,
             notice => _examMicrophone = WindowsExamMode.SessionMicrophone(ThisComputersMicrophone.Make, MediaFoundationAac.Open, privacy.Microphone, () => _session, connection, TimeProvider.System, log, screenLock)(notice),
             answers);
+        _microphoneWatch = new MicrophoneWatch(controller, WindowsExamMode.MicrophoneList, TimeProvider.System);
         return controller;
     }
 
@@ -418,6 +451,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
 
         // Which browser a connection is from, as Windows says: the program that started the bridge.
         // Only a client that is the installed bridge is asked about: another program of the student's that opened the pipe covers nothing.
+        var arrivals = new ExtensionArrivals(TimeProvider.System, () => session.InMembership, log);
         ExtensionPipe pipe = _extensionPipe ?? throw new InvalidOperationException("the extension's pipe is made before the session");
         pipe.Opened += (connection, pid) => extensions.Opened(
             connection,
@@ -445,6 +479,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
                 if (inbound is ExtensionHello && !heard)
                 {
                     policy.Hello();
+                    arrivals.Connected(extensions.NameOf(connection));
                 }
 
                 session.FromExtension(inbound, extensions.TokenOf(connection));
@@ -587,6 +622,7 @@ internal sealed class AgentSurfaces(Action<string> log) : IDisposable
         _chatPanel?.Dispose();
         _session?.Dispose();
         _withdrawalNotice?.Dispose();
+        _microphoneWatch?.Dispose();
         _examQuestion?.Dispose();
         _examCamera?.Dispose();
         _examMicrophone?.Dispose();

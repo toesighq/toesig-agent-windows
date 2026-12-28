@@ -351,7 +351,7 @@ internal static class MicrophoneQuestionTests
     // Each restart is a new controller over the same folder, as a new agent is.
     private static void Again(Harness h)
     {
-        h.Section("the agent started again in the middle of an exam: nobody asked twice, a no stays a no, and no microphone opened that the child was not asked about here, whatever the server says (W57-S1-AC4, trap 5)");
+        h.Section("the agent started again in the middle of an exam: nobody asked twice, a no stays a no, and no camera or microphone opened that the child was not asked about here, whatever the server says (W57-S1-AC4, trap 5; W60-S3-AC1)");
 
         string folder = Path.Combine(Path.GetTempPath(), "toesig-again-" + Guid.NewGuid().ToString("N"));
         try
@@ -373,7 +373,8 @@ internal static class MicrophoneQuestionTests
                 var second = new Agent(folder) { Answer = new(GrantState.Granted, GrantState.Granted) };
                 ExamStarted? back = second.Start(exam, given);
                 h.Expect(first.Asked == 1 && second.Asked == 0 && back is not null && back.Grant.Camera == camera && back.Grant.Mic == microphone && second.Camera == (camera == GrantState.Granted), $"{what}: nobody is asked again, the camera is {ExamGrant.Wire(camera)} and the microphone {ExamGrant.Wire(microphone)}");
-                h.Expect(back!.ReportGrant == !given && (second.Controller.Listen(exam, "span-1") is null) == (microphone == GrantState.Granted), $"{(given ? "not reported again, since the server has it" : "reported again, since the first report may have been lost")}, and a teacher can{(microphone == GrantState.Granted ? "" : "not")} listen");
+                bool told = !given || camera == GrantState.Refused;
+                h.Expect(back!.ReportGrant == told && (second.Controller.Listen(exam, "span-1") is null) == (microphone == GrantState.Granted), $"{(told ? given ? "reported again, since the server has it wrong" : "reported again, since the first report may have been lost" : "not reported again, since the server has it")}, and a teacher can{(microphone == GrantState.Granted ? "" : "not")} listen");
                 h.Expect(second.Notice == StudentExamCopy.Notice("Greenside High", StudentExamCopy.Allowance(back.Grant)), "the notice saying what was answered");
             }
 
@@ -392,7 +393,9 @@ internal static class MicrophoneQuestionTests
             Guid lost = Guid.NewGuid();
             var word = new Agent(folder) { Answer = new(GrantState.Granted, GrantState.Granted) };
             ExamStarted? taken = word.Start(lost, given: true);
-            h.Expect(word.Asked == 0 && taken is { ReportGrant: false, Grant: { Camera: GrantState.Granted, Mic: GrantState.Unavailable, MicDetail: MicrophoneCopy.NoRecord } } && word.Controller.Listen(lost, "span-1") == "the microphone was not granted for this exam" && word.Microphone.IsOn == false, "no record, and the server's word that the camera was allowed: the camera as before, and never the microphone");
+            h.Expect(word.Asked == 1 && taken is { ReportGrant: true, Grant: { Camera: GrantState.Granted, Mic: GrantState.Granted } }, "no record, and the server's word that the camera was allowed: the child is asked, and what they answer now is what counts and is told");
+            var since = new Agent(folder) { Answer = new(GrantState.Refused, GrantState.Refused) };
+            h.Expect(since.Start(lost, given: true) is { ReportGrant: false, Grant.Camera: GrantState.Granted } && since.Asked == 0 && since.Camera, "and is followed after the next restart, with nobody asked");
             var asked = new Agent(folder) { Answer = new(GrantState.Granted, GrantState.Granted) };
             h.Expect(asked.Start(Guid.NewGuid(), given: false) is { Grant.Mic: GrantState.Granted } && asked.Asked == 1, "no record, and the server saying nothing: the child is asked, as for a new exam");
 

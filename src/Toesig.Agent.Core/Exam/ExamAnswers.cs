@@ -9,11 +9,11 @@ public sealed record ExamAnswer(Guid Exam, GrantState Camera, GrantState Microph
 
 /// <summary>
 /// The child's own answer, kept for the exam it was given in (W57-S1-AC4, D297), so an agent that starts again in the middle of an exam
-/// asks nobody twice, a no stays a no, and a microphone never opens on a server's word. One small file in the agent's own folder: the
+/// asks nobody twice, a no stays a no, and neither the camera nor the microphone opens on a server's word. One small file in the agent's own folder: the
 /// exam's id, the answer for each device and the time, with no name, no school and no computer in it. It is written whole or not at all,
 /// through to the disk, since the power goes without warning where this runs. It goes with the exam's end or a release, a record more than a
 /// day old is no record and is deleted, and the uninstall takes the folder. A file that does not read as one this wrote is no record. No
-/// failure here stops an exam: without a record a child is asked, or nothing of the microphone is opened.
+/// failure here stops an exam: without a record the child is asked again.
 /// </summary>
 /// <param name="folder">The agent's own data folder.</param>
 /// <param name="time">The clock.</param>
@@ -74,7 +74,7 @@ public sealed class ExamAnswers(string folder, TimeProvider time, Action<string>
             }
             catch (Exception problem) when (problem is IOException or UnauthorizedAccessException)
             {
-                log?.Invoke($"the exam's answer could not be kept on this computer ({problem.GetType().Name}): if Toesig starts again in this exam, the student is asked again or nothing of the microphone is opened");
+                log?.Invoke($"the exam's answer could not be kept on this computer ({problem.GetType().Name}): if Toesig starts again in this exam, the student is asked again");
                 Delete(Unfinished);
             }
         }

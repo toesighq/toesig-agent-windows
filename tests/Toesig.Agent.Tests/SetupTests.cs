@@ -1723,7 +1723,7 @@ internal static class SetupTests
         h.Section("the preview and the hand-over's refusal in the Mac's words: never whether anything is being captured, never another school (W35-S22-AC3, AC4)");
 
         h.Equal(SetupCopy.IndicatorPreviewMarker, "Preview. This is only what the notice will look like.", "the preview's first line is the Mac's, saying what the picture is");
-        h.Equal(SetupCopy.IndicatorBody, "Whenever a teacher is watching, a notice like this stays on the screen. If it is not there, nothing is being watched.", "and the step's words are the Mac's");
+        h.Equal(SetupCopy.IndicatorBody, "Whenever a teacher is watching, a notice like this stays on the screen.", "@ac(W60-S5-AC3) and the step says when the notice is there, never that nothing is watched without it (D318)");
         string[] preview = [SetupCopy.IndicatorPreviewMarker, SetupCopy.IndicatorBody, SetupCopy.IndicatorPreviewFailed];
         h.Expect(!preview.Any(text => text.Contains("being captured", StringComparison.OrdinalIgnoreCase) || text.Contains("preview now", StringComparison.OrdinalIgnoreCase)), "none of the preview's words says whether anything is being captured now, which setup cannot know with the agent running");
         string refused = SetupCopy.ForEnrolment(new EnrolmentResult(EnrolmentOutcome.Refused, "computer_still_supervised"));

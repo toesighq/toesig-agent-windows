@@ -291,6 +291,11 @@ public sealed class WindowsExamQuestion : IExamAsk, IDisposable
             }
         }
 
+        if (drawn is not null)
+        {
+            _log($"the exam's question is on the screen, about {(words.Camera && words.Microphone ? "the camera and the microphone" : words.Camera ? "the camera" : "the microphone")}");
+        }
+
         using CancellationTokenRegistration registration = takenDown.Register(() => TakeDown(() => drawn));
         return await answered.Task.ConfigureAwait(false);
     }

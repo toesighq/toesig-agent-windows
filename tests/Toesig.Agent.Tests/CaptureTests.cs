@@ -395,6 +395,15 @@ internal static class CaptureTests
         h.Expect(heavy.Tick(2000) is [CaptureFailed], "one still too large is a failure, never sent");
         h.Expect(heavy.Tick(2001) is [FrameReady], "and is not counted as sent, so the next tick tries again at once");
 
+        // @ac(W60-S5-AC4) Nothing drawn on a display yet is no picture yet, never a failure (O25), and the first one is sent when it comes.
+        var still = new FakeSource { Throw = new Toesig.Agent.Core.Capture.Windows.NoPictureYetException() };
+        var waiting = new CaptureLoop(still);
+        var waited = new HeldMembership(Guid.NewGuid());
+        waiting.Start(waited, Configuration(waited.Id), _one);
+        h.Expect(waiting.Tick(0) is [NoPictureYet { DisplayIndex: 0 }] && !waiting.IsInterrupted, "a display Windows has drawn nothing on yet: no picture yet, and neither a failure nor an interruption");
+        still.Throw = null;
+        h.Expect(waiting.Tick(1) is [FrameReady { Frame.IsKeyframe: true }], "and its first picture goes at the next tick, whole");
+
         var broken = new FakeSource { Throw = new InvalidOperationException("a message that may hold a path") };
         var failing = new CaptureLoop(broken);
         var any = new HeldMembership(Guid.NewGuid());

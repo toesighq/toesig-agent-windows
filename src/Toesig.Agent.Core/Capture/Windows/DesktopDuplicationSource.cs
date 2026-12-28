@@ -50,7 +50,7 @@ internal enum FrameAction
 /// duplication reads blank.
 /// </remarks>
 [SupportedOSPlatform("windows")]
-public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideoScreen, IDisposable
+public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideoScreen, IRecordingScreen, IDisposable
 {
     private const int NotCurrentlyAvailable = unchecked((int)0x887A0022);
     private const int DeviceRemoved = unchecked((int)0x887A0005);
@@ -250,14 +250,85 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
     {
         lock (_lock)
         {
-            if (!_listed)
+            return Main().Video(maximumWidth);
+        }
+    }
+
+    /// <summary>The recording's picture of the main display (W59, ADR-0120): see <see cref="IRecordingScreen.TakeRecording"/>.</summary>
+    public IVideoFrame? TakeRecording(int maximumWidth, bool onCard)
+    {
+        lock (_lock)
+        {
+            return Main().Recording(maximumWidth, onCard);
+        }
+    }
+
+    /// <summary>Forgets the recording's account of what it last took, and what was kept to take it with.</summary>
+    public void RestartRecording()
+    {
+        lock (_lock)
+        {
+            foreach (Display display in _displays)
             {
-                Relist();
+                display.ForgetRecording();
+            }
+        }
+    }
+
+    /// <summary>The main display's graphics card for an encoder, or null with why where its pictures cannot be made there.</summary>
+    public CardDevice? OpenCard(out string? why)
+    {
+        lock (_lock)
+        {
+            try
+            {
+                why = null;
+                return Main().OpenCard();
+            }
+            catch (Exception problem) when (problem is ComFailedException or CaptureInterruptedException or DllNotFoundException or EntryPointNotFoundException)
+            {
+                why = problem is ComFailedException ? problem.Message : "the main display's graphics card could not be asked";
+                return null;
+            }
+        }
+    }
+
+    /// <summary>Which display is the main one and at what size, in words that change when either does; empty when none is attached or Windows does not say.</summary>
+    public string MainDisplay()
+    {
+        try
+        {
+            List<(IntPtr Adapter, IntPtr Output, OutputDesc Desc)> found = Enumerate();
+            string main = "";
+            foreach (var (adapter, output, desc) in found)
+            {
+                if (main.Length == 0 && desc.Left == 0 && desc.Top == 0)
+                {
+                    main = $"{desc.DeviceName} {desc.Right}x{desc.Bottom} {desc.Rotation}";
+                }
+
+                IntPtr a = adapter, o = output;
+                Com.Release(ref a);
+                Com.Release(ref o);
             }
 
-            Display main = _displays.FirstOrDefault(d => d.Info.Index == 0) ?? throw new CaptureInterruptedException("no display is attached now");
-            return main.Video(Nv12.Halving(main.Info.WidthPx, maximumWidth));
+            return main;
         }
+        catch (ComFailedException)
+        {
+            return "";
+        }
+    }
+
+    // Under the lock.
+    private Display Main()
+    {
+        if (!_listed)
+        {
+            Relist();
+        }
+
+        return _displays.FirstOrDefault(d => d.Info.Index == 0) ?? throw new CaptureInterruptedException("no display is attached now");
     }
 
     /// <summary>Forgets live video's account of what it last took from each display.</summary>
@@ -488,6 +559,30 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
         }
     }
 
+    /// <summary>What live video or the recording last took of a display, and what it is read back with.</summary>
+    private sealed class VideoTaker
+    {
+        public TakenAccount Took;
+        public long Pointer = -1;
+        public IntPtr Staging;
+        public TextureDesc StagingDesc;
+        public Nv12Frame? Frame;
+
+        public void Forget()
+        {
+            Took.Forget();
+            Pointer = -1;
+        }
+
+        public void Close()
+        {
+            Forget();
+            Com.Release(ref Staging);
+            StagingDesc = default;
+            Frame = null;
+        }
+    }
+
     /// <summary>One display: its adapter's device, its duplication, the copy of its last frame on the card and the picture kept for it.</summary>
     private sealed class Display(DisplayInfo info, Rectangle bounds, string identity, int rotation, IntPtr adapter, IntPtr output) : IDisposable
     {
@@ -506,11 +601,10 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
         private Picture? _kept;
         private bool _copied;
 
-        // Frames copied to the card, counted, and the frame the stills' kept picture and live video's last picture were each made from,
-        // so neither takes a change the other saw as no change (ADR-0089 decision 1).
+        // Frames copied to the card, counted, and the frame the stills' kept picture and live video's and the recording's last pictures were
+        // each made from, so none takes a change another saw as no change (ADR-0089 decision 1).
         private long _frames;
         private TakenAccount _stillsTook;
-        private TakenAccount _videoTook;
 
         // The pointer, which Desktop Duplication leaves out of its frames: where it is and its shape, as Windows last told either of the two
         // (it tells each change once, to whichever asks first), counted so live video draws it again when it moves on a still screen, and
@@ -518,10 +612,8 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
         // (ADR-0089 as amended).
         private readonly PointerTracker _pointer = new();
         private PointerTracker.ShapeReader? _readShape;
-        private long _videoPointer = -1;
-        private IntPtr _videoStaging;
-        private TextureDesc _videoStagingDesc;
-        private Nv12Frame? _video;
+        private readonly VideoTaker _live = new(), _recording = new();
+        private CardConverter? _card;
 
         public DisplayInfo Info { get; private set; } = info;
 
@@ -540,21 +632,38 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
             _kept = null;
             _lastMask = null;
             LastView = null;
-            ForgetVideo();
+            _live.Forget();
+            _recording.Forget();
         }
 
-        public void ForgetVideo()
+        public void ForgetVideo() => _live.Forget();
+
+        public void ForgetRecording()
         {
-            _videoTook.Forget();
-            _videoPointer = -1;
+            // Between two recordings nothing of the last one's pictures is left in memory.
+            _recording.Close();
+        }
+
+        /// <summary>The manager of the device this display is captured on, once its video processor has shown that it can make the pictures.</summary>
+        public CardDevice OpenCard()
+        {
+            OpenDevice();
+            _card ??= new CardConverter(_device, _context);
+            return CardDevice.Of(_device);
         }
 
         /// <summary>
         /// Live video's picture at the halving given, when the display changed since live video last took it; null when it did not. The
         /// frame is this display's own, reused at the next call.
         /// </summary>
-        public Nv12Frame? Video(int level)
+        public Nv12Frame? Video(int maximumWidth) => (Nv12Frame?)Take(_live, maximumWidth, onCard: false);
+
+        /// <summary>The same for the recording, which has an account of its own and its picture on the card where it was asked for there.</summary>
+        public IVideoFrame? Recording(int maximumWidth, bool onCard) => Take(_recording, maximumWidth, onCard);
+
+        private IVideoFrame? Take(VideoTaker taker, int maximumWidth, bool onCard)
         {
+            int level = Nv12.Halving(Info.WidthPx, maximumWidth);
             if (rotation is not (0 or 1))
             {
                 throw new ComFailedException("a rotated display is not captured yet");
@@ -562,7 +671,7 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
 
             try
             {
-                return AcquireVideo(level);
+                return AcquireVideo(taker, level, onCard);
             }
             catch (Exception problem) when (problem is CaptureInterruptedException or NoPictureYetException)
             {
@@ -690,8 +799,8 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
             }
         }
 
-        // Live video's turn at the duplication: the same frames as the stills', with its own account of the one it last took.
-        private Nv12Frame? AcquireVideo(int level)
+        // Live video's turn at the duplication, or the recording's: the same frames as the stills', each with its own account of the one it last took.
+        private IVideoFrame? AcquireVideo(VideoTaker taker, int level, bool onCard)
         {
             Open();
             FrameInfo frame = default;
@@ -706,13 +815,13 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
 
                 // Decide's "kept at this width" is live video's last picture being of the newest frame, at this halving, with the pointer
                 // where it was drawn: a pointer that moved on a screen that did not is a new picture too.
-                bool current = _video is not null && _videoTook.Current(_frames, level) && _videoPointer == _pointer.Changes;
+                bool current = taker.Took.Current(_frames, level) && taker.Pointer == _pointer.Changes;
                 switch (Decide(result, frame.LastPresentTime, _copied, current ? 1 : null, 1))
                 {
                     case FrameAction.UseKept:
                         return null;
                     case FrameAction.RereadCopy:
-                        return ReadVideo(level);
+                        return MakeVideo(taker, level, onCard);
                     case FrameAction.NoPictureYet:
                         throw new NoPictureYetException();
                     case FrameAction.Interrupted:
@@ -738,7 +847,7 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
                     Com.Release(ref texture);
                 }
 
-                return ReadVideo(level);
+                return MakeVideo(taker, level, onCard);
             }
             finally
             {
@@ -750,8 +859,23 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
             }
         }
 
-        // The halving read back into live video's own staging texture and converted to NV12, pixel for pixel: nothing scaled here.
-        private Nv12Frame ReadVideo(int level)
+        private IVideoFrame MakeVideo(VideoTaker taker, int level, bool onCard)
+        {
+            if (!onCard)
+            {
+                return ReadVideo(taker, level);
+            }
+
+            _card ??= new CardConverter(_device, _context);
+            (int width, int height) = Nv12.SizeFor(Math.Max(1, (int)_mipsDesc.Width >> level), Math.Max(1, (int)_mipsDesc.Height >> level));
+            CardFrame made = _card.Convert(_mips, level, width, height, _pointer.Position.Visible ? _pointer.Shape : null, _pointer.Position.X, _pointer.Position.Y);
+            taker.Took.Took(_frames, level);
+            taker.Pointer = _pointer.Changes;
+            return made;
+        }
+
+        // The halving read back into the taker's own staging texture and converted to NV12, pixel for pixel: nothing scaled here.
+        private Nv12Frame ReadVideo(VideoTaker taker, int level)
         {
             int levels = 1;
             while ((Math.Max(_mipsDesc.Width, _mipsDesc.Height) >> levels) > 0)
@@ -766,21 +890,21 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
                 throw new ComFailedException("the display is too small for live video");
             }
 
-            if (_videoStaging == IntPtr.Zero || _videoStagingDesc.Width != w || _videoStagingDesc.Height != h)
+            if (taker.Staging == IntPtr.Zero || taker.StagingDesc.Width != w || taker.StagingDesc.Height != h)
             {
-                Com.Release(ref _videoStaging);
-                _videoStagingDesc = default;
+                Com.Release(ref taker.Staging);
+                taker.StagingDesc = default;
                 var desc = new TextureDesc { Width = w, Height = h, MipLevels = 1, ArraySize = 1, Format = Bgra, SampleCount = 1, Usage = 3, CpuAccessFlags = 0x20000 };
                 IntPtr staging;
                 Com.Check(((delegate* unmanaged[Stdcall]<IntPtr, TextureDesc*, IntPtr, IntPtr*, int>)Com.Slot(_device, 5))(_device, &desc, IntPtr.Zero, &staging), "CreateTexture2D(live video)");
-                _videoStaging = staging;
-                _videoStagingDesc = desc;
+                taker.Staging = staging;
+                taker.StagingDesc = desc;
             }
 
             // ID3D11DeviceContext: CopySubresourceRegion slot 46, Map slot 14, Unmap slot 15.
-            ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, uint, uint, uint, IntPtr, uint, IntPtr, void>)Com.Slot(_context, 46))(_context, _videoStaging, 0, 0, 0, 0, _mips, (uint)level, IntPtr.Zero);
+            ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, uint, uint, uint, IntPtr, uint, IntPtr, void>)Com.Slot(_context, 46))(_context, taker.Staging, 0, 0, 0, 0, _mips, (uint)level, IntPtr.Zero);
             Mapped mapped;
-            Com.Check(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, int, uint, Mapped*, int>)Com.Slot(_context, 14))(_context, _videoStaging, 0, 1, 0, &mapped), "Map(live video)");
+            Com.Check(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, int, uint, Mapped*, int>)Com.Slot(_context, 14))(_context, taker.Staging, 0, 1, 0, &mapped), "Map(live video)");
             try
             {
                 if (mapped.RowPitch < w * 4)
@@ -789,27 +913,27 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
                 }
 
                 (int width, int height) = Nv12.SizeFor((int)w, (int)h);
-                if (_video is null || _video.Width != width || _video.Height != height)
+                if (taker.Frame is null || taker.Frame.Width != width || taker.Frame.Height != height)
                 {
-                    _video = new Nv12Frame(width, height);
+                    taker.Frame = new Nv12Frame(width, height);
                 }
 
                 var read = new ReadOnlySpan<byte>(mapped.Data, checked((int)((mapped.RowPitch * (h - 1)) + (w * 4))));
-                Nv12.Convert(read, (int)w, (int)h, (int)mapped.RowPitch, _video);
+                Nv12.Convert(read, (int)w, (int)h, (int)mapped.RowPitch, taker.Frame);
             }
             finally
             {
-                ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, void>)Com.Slot(_context, 15))(_context, _videoStaging, 0);
+                ((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, uint, void>)Com.Slot(_context, 15))(_context, taker.Staging, 0);
             }
 
             if (_pointer.Position.Visible && _pointer.Shape is { } shape)
             {
-                PointerDrawing.Draw(_video, shape, _pointer.Position.X, _pointer.Position.Y, level);
+                PointerDrawing.Draw(taker.Frame, shape, _pointer.Position.X, _pointer.Position.Y, level);
             }
 
-            _videoTook.Took(_frames, level);
-            _videoPointer = _pointer.Changes;
-            return _video;
+            taker.Took.Took(_frames, level);
+            taker.Pointer = _pointer.Changes;
+            return taker.Frame;
         }
 
         // What a frame says of the pointer, taken by whichever of the two acquired it: where its shape's top-left corner is, and its shape
@@ -832,17 +956,29 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
             return got >= 0;
         }
 
-        private void Open()
+        private void OpenDevice()
         {
             if (_device == IntPtr.Zero)
             {
                 IntPtr device, context;
 
-                // On the adapter that drives this display (driver type unknown, as Windows requires with an adapter), able to read BGRA.
-                Com.Check(NativeMethods.D3D11CreateDevice(_adapter, 0, IntPtr.Zero, 0x20, IntPtr.Zero, 0, 7, &device, null, &context), "D3D11CreateDevice");
+                // On the adapter that drives this display (driver type unknown, as Windows requires with an adapter), able to read BGRA and, where
+                // the driver has it, to make video's pictures (0x800, ADR-0120).
+                int made = NativeMethods.D3D11CreateDevice(_adapter, 0, IntPtr.Zero, 0x820, IntPtr.Zero, 0, 7, &device, null, &context);
+                if (made < 0)
+                {
+                    made = NativeMethods.D3D11CreateDevice(_adapter, 0, IntPtr.Zero, 0x20, IntPtr.Zero, 0, 7, &device, null, &context);
+                }
+
+                Com.Check(made, "D3D11CreateDevice");
                 _device = device;
                 _context = context;
             }
+        }
+
+        private void Open()
+        {
+            OpenDevice();
 
             if (_duplication == IntPtr.Zero)
             {
@@ -861,6 +997,8 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
 
                     if (result is DeviceRemoved or DeviceReset)
                     {
+                        _card?.Dispose();
+                        _card = null;
                         Com.Release(ref _context);
                         Com.Release(ref _device);
                     }
@@ -889,13 +1027,14 @@ public sealed unsafe class DesktopDuplicationSource : ICaptureSource, ILiveVideo
         {
             _kept = null;
             _copied = false;
-            _videoTook.Forget();
 
             // A new duplication tells the pointer again with its first frame, as Microsoft's own sample relies on: until it does, none is drawn,
             // never the last one at its old place (the reviews of the pointer).
             _pointer.Clear();
-            Com.Release(ref _videoStaging);
-            _videoStagingDesc = default;
+            _live.Close();
+            _recording.Close();
+            _card?.Dispose();
+            _card = null;
             Com.Release(ref _duplication);
             Com.Release(ref _staging);
             Com.Release(ref _view);

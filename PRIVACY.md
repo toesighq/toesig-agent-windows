@@ -77,15 +77,15 @@ the notice they accepted.
 - how many displays the computer has and their size, and a short technical reason when something could not be done as the room
   asked, such as a picture, enhanced screen view or the room's rules.
 
-**Only in an exam a teacher has started**, after the student has been asked (or, when the program starts again inside that exam, on
-the school's server's word that the student already allowed the camera), and with a notice on the screen for the whole of the exam:
+**Only in an exam a teacher has started**, after the student has been asked, and with a notice on the screen for the whole of the exam:
 
 - pictures from the camera, if the student allowed it;
 - sound from the microphone, if the student allowed it, and only while a teacher has pressed Listen for that student. It is what the
   room sounds like: other people in it, and conversations elsewhere in the home, can be heard. The microphone is opened when the
   teacher starts to listen and closed when they stop, when the connection is lost and when the exam or the room ends. Nothing is sent
-  while the screen is locked. Windows shows a microphone of its own beside the clock while it is open. A microphone is never opened
-  on the school's server's word alone: only on the student's own answer, given on this computer for that exam. The school's server
+  while the screen is locked. Windows shows a microphone of its own beside the clock while it is open. Neither the camera nor the
+  microphone is ever opened on the school's server's word alone: only on the student's own answer, given on this computer for that
+  exam. When the program starts again inside an exam and that answer is gone, the student is asked again. The school's server
   holds the last five minutes of an exam in its memory, sound included, and keeps them as a recording only if the teacher flags a
   moment.
 

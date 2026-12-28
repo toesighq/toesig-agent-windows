@@ -1,6 +1,8 @@
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using Toesig.Agent.Core.Capture;
+using Toesig.Agent.Core.Capture.Windows;
 using Toesig.Agent.Core.Surfaces;
 using Toesig.Agent.Core.Theme;
 
@@ -47,6 +49,11 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
     private readonly Func<IntPtr, int>? _scaleOf;
     private IndicatorForm? _form;
 
+    /// <summary>Whether the screen is locked, as Windows says it; the tests say it for themselves.</summary>
+    internal Func<bool> Locked { get; init; } = () => ScreenLock.Read(_screenLock);
+
+    private static readonly WindowsScreenLock _screenLock = new();
+
     /// <summary>
     /// Windows said the displays changed, to the banner while it is on the screen (W35-S23-AC5): raised on the interface thread once the
     /// banner has been laid out for the new screen, for capture to follow the displays as the macOS agent's display-change observer has it.
@@ -65,6 +72,20 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
             {
                 return false;
             }
+        }
+    }
+
+    // The banner's window while it is meant to be on the screen, or none: read by any thread, and written as it is shown and taken away.
+    private IntPtr _meantWindow;
+
+    /// <summary>Asked of Windows about the window alone, from whichever thread asks: none of the three waits for the interface thread.</summary>
+    public bool ShowsNow
+    {
+        get
+        {
+            IntPtr window = Volatile.Read(ref _meantWindow);
+            return window != IntPtr.Zero && NativeMethods.IsWindowVisible(window) && !NativeMethods.IsIconic(window)
+                && NativeMethods.DwmGetWindowAttribute(window, 14, out int cloaked, sizeof(int)) == 0 && cloaked == 0;
         }
     }
 
@@ -132,8 +153,9 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
                     _form = null;
                 }
 
-                _form ??= new IndicatorForm(_settings, _workingArea, _scaleOf) { HeardDisplayChange = () => DisplaysChanged?.Invoke() };
+                _form ??= new IndicatorForm(_settings, _workingArea, _scaleOf) { HeardDisplayChange = () => DisplaysChanged?.Invoke(), Locked = Locked };
                 _form.Present(content);
+                Volatile.Write(ref _meantWindow, _form.Handle);
                 return _form.Unseen();
             });
         }
@@ -151,6 +173,7 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
     public void Clear()
     {
         bool gone;
+        Volatile.Write(ref _meantWindow, IntPtr.Zero);
         try
         {
             gone = _ui.Run(() =>
@@ -177,6 +200,7 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
 
     public void Dispose()
     {
+        Volatile.Write(ref _meantWindow, IntPtr.Zero);
         try
         {
             _ui.Run(() =>
@@ -234,6 +258,9 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
         private long _lastToggle;
         private IndicatorSize _size = IndicatorSize.Full;
         private Point? _placed;
+
+        // Since when it has been out of sight with no lock over it, however often it was put back meanwhile.
+        private long? _unseenSince;
         private Point _dragFrom;
         private Point _dragStart;
         private bool _dragging;
@@ -401,6 +428,7 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
 
             var wanted = new Point(_dragStart.X + pointer.X - _dragFrom.X, _dragStart.Y + pointer.Y - _dragFrom.Y);
             _placed = IndicatorLayout.Clamp(wanted, Size, PrimaryArea());
+            _unseenSince = null;
             _moving = true;
             try
             {
@@ -423,6 +451,10 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
         /// <summary>Told when Windows says the displays changed while the banner is meant to be on the screen, after it is laid out again.</summary>
         [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public Action? HeardDisplayChange { get; init; }
+
+        /// <summary>Whether the screen is locked.</summary>
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public required Func<bool> Locked { get; init; }
 
         protected override bool ShowWithoutActivation => true;
 
@@ -816,8 +848,15 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
                         Apply(_content);
                     }
 
-                    // A repair puts it back at the top centre: where the student had moved it is where it stopped being seen.
-                    _placed = null;
+                    // It is put back where the student left it first. The lock screen is a window over it like any other, and what lies under
+                    // that is not lost from sight for being where it is (W60-S5-AC2, F44). Still unseen at the next look, with no lock
+                    // over it, something keeps it from being seen there, and it goes to the top centre.
+                    _unseenSince = Locked() ? null : _unseenSince ?? Environment.TickCount64;
+                    if (Environment.TickCount64 - _unseenSince >= 800)
+                    {
+                        _placed = null;
+                    }
+
                     Place();
                     Show();
                     NativeMethods.SetWindowPos(Handle, NativeMethods.TopmostWindow, Left, Top, 0, 0, NativeMethods.NoSize | NativeMethods.NoActivateFlag | NativeMethods.ShowWindowFlag);
@@ -828,6 +867,7 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
                 }
             }
 
+            _unseenSince = seen ? null : _unseenSince;
             _wasSeen = seen;
         }
 
@@ -1074,8 +1114,8 @@ public sealed class WindowsIndicator(InterfaceThread ui) : IIndicatorSurface, ID
         {
             if (_placed is { } placed)
             {
-                _placed = IndicatorLayout.Clamp(placed, Size, PrimaryArea());
-                Location = _placed.Value;
+                // Wholly on the screen there is now, the place itself kept: a display asleep behind a lock can be a smaller one until it wakes.
+                Location = IndicatorLayout.Clamp(placed, Size, PrimaryArea());
                 return;
             }
 

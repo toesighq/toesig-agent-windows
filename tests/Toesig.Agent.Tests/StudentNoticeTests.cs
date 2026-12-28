@@ -36,14 +36,14 @@ internal static class StudentNoticeTests
 
     private static void Timing(Harness h)
     {
-        h.Section("how long a notice stays: the Mac's NoticeTiming, by its words at two and a half a second, between eight seconds and two minutes (W52-S15-AC2)");
+        h.Section("how long a notice stays: the Mac's NoticeTiming, by its words at two and a half a second, between twelve seconds and two minutes (W52-S15-AC2, @ac(W60-S5-AC6))");
 
-        h.Expect(NoticeTiming.Shortest == TimeSpan.FromSeconds(8) && NoticeTiming.Longest == TimeSpan.FromSeconds(120) && NoticeTiming.WordsPerSecond == 2.5, "the Mac's eight seconds, two minutes and two and a half words a second");
-        h.Equal(NoticeTiming.OnScreen(Title, Detail), TimeSpan.FromSeconds(8), "a \"was closed\" line, sixteen words, stays the eight seconds every notice is given at least");
+        h.Expect(NoticeTiming.Shortest == TimeSpan.FromSeconds(12) && NoticeTiming.Longest == TimeSpan.FromSeconds(120) && NoticeTiming.WordsPerSecond == 2.5, "twelve seconds, the Mac's two minutes and two and a half words a second");
+        h.Equal(NoticeTiming.OnScreen(Title, Detail), TimeSpan.FromSeconds(12), "a \"was closed\" line, sixteen words, stays the twelve seconds every notice is given at least");
         string fifty = string.Join(' ', Enumerable.Repeat("word", 48));
         h.Equal(NoticeTiming.OnScreen("Two words", fifty), TimeSpan.FromSeconds(20), "fifty words stay twenty seconds");
         h.Equal(NoticeTiming.OnScreen(Title, string.Join(' ', Enumerable.Repeat("word", 600))), TimeSpan.FromSeconds(120), "and nothing stays more than two minutes, since it cannot be closed");
-        h.Equal(NoticeTiming.OnScreen("  Spaced   out  ", "\tby\nany   space "), TimeSpan.FromSeconds(8), "words counted across any space, as the Mac counts them");
+        h.Equal(NoticeTiming.OnScreen("  Spaced   out  ", "\tby\nany   space "), TimeSpan.FromSeconds(12), "words counted across any space, as the Mac counts them");
     }
 
     private static void Card(Harness h)
@@ -68,7 +68,21 @@ internal static class StudentNoticeTests
         h.Expect(drawn.Bounds.Width == Px(420), $"420 of the Mac's points wide at the window's scale ({drawn.Bounds.Width} at {scale} dpi)");
         h.Expect(drawn.Headline.Left == Px(18) && drawn.Headline.Top == Px(16) && drawn.Sentence.Top == drawn.Headline.Bottom + Px(6) && drawn.Bounds.Height == drawn.Sentence.Bottom + Px(14), "18 at each side, 16 above the headline, 6 between it and the sentence and 14 below, as tall as its words");
         h.Expect(Math.Abs(drawn.HeadlinePoints - (15f * 0.75f * scale / 96f)) < 0.2f && drawn.HeadlineBold && Math.Abs(drawn.SentencePoints - (13f * 0.75f * scale / 96f)) < 0.2f, $"the headline 15 of the Mac's points, bold, and the sentence 13 ({drawn.HeadlinePoints} and {drawn.SentencePoints} points)");
-        h.Expect(drawn.Back == ToesigPalette.Surface && drawn.HeadlineColour == ToesigPalette.Ink && drawn.SentenceColour == ToesigPalette.Muted && drawn.Hairline == ToesigPalette.Hairline, "on the bone surface with one hairline, the headline in ink and the sentence muted, as the Mac's");
+        h.Expect(drawn.Back == ToesigPalette.Surface && drawn.HeadlineColour == ToesigPalette.Ink && drawn.SentenceColour == ToesigPalette.Muted, "on the bone surface, the headline in ink and the sentence muted, as the Mac's");
+
+        // @ac(W60-S5-AC6) The frame that has it noticed over a white window filling the screen (O34): its pixels, not its settings, since a
+        // hairline was what went unnoticed. Whether it is noticed is a person's to judge on a real screen.
+        using Bitmap picture = ui.Run(() =>
+        {
+            Control card = Control.FromHandle(notice.Handles()[0])!;
+            var bitmap = new Bitmap(card.Width, card.Height);
+            card.DrawToBitmap(bitmap, new Rectangle(Point.Empty, card.Size));
+            return bitmap;
+        });
+        int width = Px(4), middle = picture.Height / 2;
+        bool Framed(Func<int, Color> at, int length) => Enumerable.Range(0, width).All(i => Near(at(i), ToesigPalette.Ink) && Near(at(length - 1 - i), ToesigPalette.Ink)) && Near(at(width + 1), ToesigPalette.Surface) && Near(at(length - 2 - width), ToesigPalette.Surface);
+        h.Expect(drawn.Frame == ToesigPalette.Ink && drawn.FrameWidth == width && Framed(x => picture.GetPixel(x, middle), picture.Width) && Framed(y => picture.GetPixel(picture.Width / 2, y), picture.Height), $"framed in ink {width} pixels wide on all four sides, as drawn, with the surface inside it");
+        h.Expect(ToesigPalette.Contrast(ToesigPalette.Ink, Color.White) > 7, "which stands out against a white window more than seven to one");
         h.Expect(drawn.TopMost && drawn.ToolWindow, "above other windows, a tool window out of the taskbar and Alt+Tab");
         h.Expect(drawn.NoActivate && GetForegroundWindow() == before, "never taking the keyboard from whatever the student is typing in");
         h.Expect(drawn.ClickThrough, "and letting the mouse through to the student's work beneath, as the Mac's ignores it");
@@ -89,6 +103,8 @@ internal static class StudentNoticeTests
         h.Expect(contrast.Show(Title, Detail) && contrast.Drawings().SingleOrDefault() is { } high && high.Back == SystemColors.Window && high.HeadlineColour == SystemColors.WindowText, "with a high-contrast theme on, in Windows' own colours");
         h.Expect(ui.Faults == 0, "nothing on the interface thread failed");
     }
+
+    private static bool Near(Color a, Color b) => Math.Abs(a.R - b.R) <= 2 && Math.Abs(a.G - b.G) <= 2 && Math.Abs(a.B - b.B) <= 2;
 
     private static void Placement(Harness h)
     {

@@ -37,7 +37,7 @@ internal static class InboundMessagesTests
         h.Expect(unclassified.Length == 0, unclassified.Length == 0 ? $"every one of the copy's {schema.Messages.Count} messages is classified" : "not classified: " + string.Join(", ", unclassified));
         h.Expect(vanished.Length == 0, vanished.Length == 0 ? "and every classified message is in the copy" : "classified but not in the copy: " + string.Join(", ", vanished));
         InboundMessages inbound = InboundMessages.ForThisAgent();
-        h.Equal(inbound.ActedOnTypes.Count(), 20, "the agent acts on twenty message types from the relay, as the macOS agent's receive loop did on 2026-12-02");
+        h.Equal(inbound.ActedOnTypes.Count(), 24, "the agent acts on twenty-four message types from the relay: the twenty the macOS agent's receive loop acted on on 2026-12-02 and the four for a recording (W59)");
 
         // @ac(W35-S22-AC2) Every message the copy says the agent acts on has a case where it is acted on: the session's own switch, or the
         // connection's for its greeting and the beat's acknowledgement. Read from the source, since a switch cannot be listed, so a type the

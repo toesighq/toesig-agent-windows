@@ -106,6 +106,14 @@ public interface IIndicatorSurface
     /// <summary>Whether the indicator is on the screen now, as Windows says.</summary>
     bool IsShowing { get; }
 
+    /// <summary>
+    /// Whether it is meant to be on the screen and Windows has it there: visible, not minimised and on this desktop. Asked for every picture
+    /// that is recorded, so unlike <see cref="IsShowing"/> it never waits for the interface thread and does not look for a window over it
+    /// (the owner accepted a banner covered once capture has begun, ADR-0106); what covers or alters it the banner's own watch puts right.
+    /// By default what <see cref="IsShowing"/> says.
+    /// </summary>
+    bool ShowsNow => IsShowing;
+
     /// <summary>Puts the indicator on the screen with this content, or changes what it says; throws if it is not showing afterwards.</summary>
     void Show(IndicatorContent content);
 

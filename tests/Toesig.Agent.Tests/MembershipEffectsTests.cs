@@ -135,15 +135,15 @@ internal static class MembershipEffectsTests
         h.Expect(lineEffects.ShowLiveVideo(watched.Membership, true) is { } unnamed && unnamed.Contains("does not name this room", StringComparison.Ordinal), "before the indicator names the room, the line is refused, so live video does not start");
         _ = lineEffects.ApplyAdmission(watched, _admit);
         h.Expect(lineEffects.ShowLiveVideo(Guid.NewGuid(), true) is not null && lineIndicator.Shown?.LiveVideo == false, "nor for another membership than the one the indicator names");
-        h.Expect(lineEffects.ShowLiveVideo(watched.Membership, true) is null && lineIndicator.Shown?.Lines.Contains(IndicatorContent.LiveVideoLine) == true, "for the room it names, the indicator says enhanced screen view is on");
+        h.Expect(lineEffects.ShowLiveVideo(watched.Membership, true) is null && lineIndicator.Shown?.Lines.Contains(IndicatorContent.LiveVideoLine) == true && lineEffects.SaysLiveVideo, "for the room it names, the indicator says enhanced screen view is on, and the icon's menu is told the same (@ac(W60-S5-AC5))");
         _ = lineEffects.ApplyAdmission(watched, _admit);
         h.Expect(lineIndicator.Shown?.LiveVideo == true, "and keeps saying so when the indicator is shown again for the same room");
         h.Expect(lineEffects.ShowLiveVideo(Guid.NewGuid(), false) is null && lineIndicator.Shown?.LiveVideo == true, "an off for another membership changes nothing");
         _ = lineEffects.ApplyAdmission(watched, _admit);
         h.Expect(lineIndicator.Shown?.LiveVideo == true, "not even at the banner's next showing");
-        h.Expect(lineEffects.ShowLiveVideo(watched.Membership, false) is null && lineIndicator.Shown?.LiveVideo == false, "an off takes the line away");
+        h.Expect(lineEffects.ShowLiveVideo(watched.Membership, false) is null && lineIndicator.Shown?.LiveVideo == false && !lineEffects.SaysLiveVideo, "an off takes the line away, in the menu too");
         lineIndicator.Refuses = true;
-        h.Expect(lineEffects.ShowLiveVideo(watched.Membership, true) is not null, "an indicator that will not change: refused, with why, so live video does not start");
+        h.Expect(lineEffects.ShowLiveVideo(watched.Membership, true) is not null && !lineEffects.SaysLiveVideo, "an indicator that will not change: refused, with why, so live video does not start");
         h.Expect(lineEffects.Held?.IsActive == true && lineCapture.IsCapturing, "and nothing else is changed from here: what is held and captured is the admission's and the release's to change");
         lineIndicator.Refuses = false;
         _ = lineEffects.ApplyAdmission(watched, _admit);

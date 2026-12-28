@@ -75,6 +75,17 @@ public static class StudentExamCopy
         _ => allowance,
     };
 
+    /// <summary>The same allowance with nobody able to listen, as when the microphone the student allowed has gone (W60-S5-AC5, O33).</summary>
+    public static ExamAllowance WithoutMicrophone(ExamAllowance allowance) => allowance switch
+    {
+        ExamAllowance.CameraAndMic => ExamAllowance.CameraOnly,
+        ExamAllowance.MicOnly => ExamAllowance.Neither,
+        _ => allowance,
+    };
+
+    /// <summary>The same allowance with the microphone there again.</summary>
+    public static ExamAllowance WithMicrophone(ExamAllowance allowance) => HasCamera(allowance) ? ExamAllowance.CameraAndMic : ExamAllowance.MicOnly;
+
     /// <summary>Whether <paramref name="allowance"/> says the camera is on.</summary>
     public static bool HasCamera(ExamAllowance allowance) => allowance is ExamAllowance.CameraAndMic or ExamAllowance.CameraOnly;
 

@@ -74,9 +74,6 @@ public static class MicrophoneCopy
     /// <summary>The exam's grant after the agent started again: there was none to ask about, by its own record of that exam.</summary>
     public const string NoneThen = "this computer had no microphone it could use when the student was asked";
 
-    /// <summary>The exam's grant after the agent started again with no record of the child's answer (W57-S1-AC4).</summary>
-    public const string NoRecord = "this computer kept no record of the student being asked about the microphone";
-
     public const string Gone = "this computer has no microphone now";
     public const string Refused = "Windows' privacy settings refuse the microphone to this agent";
     public const string InUse = "another program is using the microphone and will not share it";

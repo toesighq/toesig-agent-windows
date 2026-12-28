@@ -86,16 +86,16 @@ internal static class ExamTests
         _ = scanning.StartAsync(new ExamStart(Guid.NewGuid(), _membership, _startEffects, false, ScanRequired: true), _held).GetAwaiter().GetResult();
         h.Expect(scanned.AskedScan && !windows.AskedScan, "and it is told whether the exam scans the room, so the scan is said before it happens (W9-S2-AC3c)");
 
+        // @ac(W60-S3-AC1) D322: the server's word that the student allowed the camera opened it until W60, on an agent that started again
+        // with no record of the answer (ADR-0094's proposed amendment). Now the child is asked, and nothing is open or said to be meanwhile
+        // (what is kept on this computer, and followed, is MicrophoneQuestionTests').
         (ExamController resumed, Fakes again) = Make();
-        var back = resumed.StartAsync(new ExamStart(_session, _membership, _startEffects, true), _held).GetAwaiter().GetResult();
-        h.Expect(back is { Grant.Camera: GrantState.Granted } && !again.Events.Contains("asked") && again.Camera.IsOn, "restarted inside an exam the student already answered: not asked again");
-        // @ac(W44-S2-AC2) The independent review before the first release to a family (W35-S18-AC6, R4-1): a resume read Windows' own microphone setting as
-        // the student's answer, so the notice told the child "your teacher can listen at any time" on an agent with no microphone, and a
-        // listening span would have been let in. The relay's word that the student allowed the camera covers the camera alone (ADR-0094),
-        // so a resume grants no microphone. Since W57 the student's own answer, kept on this computer, is what grants one (Remembered, below).
-        h.Expect(back is { Grant: { Mic: GrantState.Unavailable, Detail: MicrophoneCopy.NoRecord } }, "a resume with no record of the student's own answer grants the microphone nothing, and says that is why");
-        h.Expect(again.Events.Contains("notice: Greenside High: your camera is on for this exam, and your microphone is off") && !again.Events.Any(e => e.Contains("can listen", StringComparison.Ordinal)), "and the notice says the microphone is off, never that a teacher can listen");
-        h.Expect(!resumed.MayListen(_session) && !again.Mic.IsOn, "and a listening span is refused");
+        again.Hold = new TaskCompletionSource<ExamGrant?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<ExamStarted?> back = resumed.StartAsync(new ExamStart(_session, _membership, _startEffects, true), _held);
+        h.Expect(Eventually.Reaches(() => again.Events.Count(e => e == "asked"), 1) && !again.Camera.IsOn && !resumed.CameraMayBeOn && !resumed.MayListen(_session), "restarted inside an exam with no record of an answer, the server saying it was allowed: the student is asked, and until they answer the camera is shut and nobody may listen");
+        again.Hold.SetResult(new ExamGrant(GrantState.Refused, GrantState.Refused));
+        h.Expect(back.GetAwaiter().GetResult() is { ReportGrant: true, Grant.Camera: GrantState.Refused } && !again.Camera.IsOn && !resumed.MayListen(_session), "a no then is a no, told to the server whatever it said it had");
+        h.Expect(again.Events.Contains("notice: Greenside High: this exam is running, and your camera and microphone are off"), "and the notice says so");
 
         // @ac(W44-S2-AC1) Both reviews of W44's own diff: what the notice said an exam allowed outlived the exam, so a later exam's question,
         // before any answer, had the notification-area icon say the camera was watched; and a notice still drawn for an exam a new one
@@ -376,10 +376,6 @@ internal static class ExamTests
         ExamStarted? thrown = throwing.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
         h.Expect(thrown is { Grant: { Camera: GrantState.Unavailable, Mic: GrantState.Unavailable } } && throwing.Listen(_session, "span-x") is { } stuck && !stuck.Contains("still being asked", StringComparison.Ordinal), "a question that cannot be shown is the computer unable to ask, and never leaves the exam stuck asking");
 
-        (ExamController resuming, Fakes back) = Make();
-        ExamStarted? resumedAgain = resuming.StartAsync(new ExamStart(_session, _membership, _startEffects, true), _held).GetAwaiter().GetResult();
-        h.Expect(resumedAgain is { ReportGrant: false }, "a resumed exam's grant is not reported again: nobody was asked");
-
         (ExamController spans, Fakes ears) = Make();
         ears.Answer = new ExamGrant(GrantState.Granted, GrantState.Granted);
         _ = spans.StartAsync(new ExamStart(_session, _membership, _startEffects, false), _held).GetAwaiter().GetResult();
@@ -469,7 +465,7 @@ internal static class ExamTests
         return document.RootElement.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     }
 
-    private sealed class Fakes
+    internal sealed class Fakes
     {
         public List<string> Events { get; } = [];
 

@@ -6,7 +6,7 @@ namespace Toesig.Agent.Core.Capture;
 
 /// <summary>
 /// The binary envelope a frame travels in, as the schema copy's <c>$frame</c> describes it and the protocol package lays it out: 76
-/// bytes, big-endian, then the payload: a still's JPEG, a live video picture (W35-S12) or a chunk of sound (W57). Every frame names its membership, so the relay
+/// bytes, big-endian, then the payload: a still's JPEG, a live video picture (W35-S12), a chunk of sound (W57) or a chunk of a recording (W59). Every frame names its membership, so the relay
 /// checks the boundary before it reads a byte of the picture (ADR-0006). A payload over the copy's limit for its stream is refused here,
 /// never sent to be refused there.
 /// </summary>
@@ -27,9 +27,9 @@ public static class FrameEnvelope
     /// <summary>The largest picture a still may carry, from the schema copy.</summary>
     public static int MaximumPayloadBytes => ProtocolSchema.Embedded.MaxPayloadBytes;
 
-    /// <summary>The largest payload a frame of <paramref name="kind"/> may carry, from the schema copy: live video's is larger.</summary>
+    /// <summary>The largest payload a frame of <paramref name="kind"/> may carry, from the schema copy: live video's and a recording's are larger.</summary>
     public static int MaximumPayloadBytesFor(FrameKind kind) =>
-        kind == FrameKind.Video ? ProtocolSchema.Embedded.MaxVideoPayloadBytes : ProtocolSchema.Embedded.MaxPayloadBytes;
+        kind is FrameKind.Video or FrameKind.Recording ? ProtocolSchema.Embedded.MaxVideoPayloadBytes : ProtocolSchema.Embedded.MaxPayloadBytes;
 
     /// <summary>
     /// A still's envelope and its picture, or null when the membership has been released, the picture is empty or larger than the limit
@@ -80,6 +80,7 @@ public static class FrameEnvelope
         FrameKind.Video => "video",
         FrameKind.Camera => "camera",
         FrameKind.Audio => "audio",
+        FrameKind.Recording => "recordedVideo",
         _ => null,
     };
 
@@ -91,13 +92,14 @@ public static class FrameEnvelope
     }
 }
 
-/// <summary>The streams this agent sends: the screen's stills, live video (W35-S12), and Exam Mode's camera (W35-S11) and microphone (W57).</summary>
+/// <summary>The streams this agent sends: the screen's stills, live video (W35-S12), Exam Mode's camera (W35-S11) and microphone (W57), and the screen's recording for a flag (W59).</summary>
 public enum FrameKind
 {
     Screen,
     Video,
     Camera,
     Audio,
+    Recording,
 }
 
 /// <summary>Who a frame belongs to: the tenant, the device and the membership that authorises it, which must still be held.</summary>

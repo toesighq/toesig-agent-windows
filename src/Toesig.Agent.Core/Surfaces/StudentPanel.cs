@@ -38,9 +38,11 @@ public enum PanelState
 /// A teacher may listen: an exam is held and its notice says so, whether or not anybody is listening (W57-S4-AC2).
 /// </param>
 /// <param name="MicrophoneOn">The microphone is open now, or Windows has not let it go yet.</param>
+/// <param name="Exam">An exam is held, whatever it opened (W60-S5-AC5, O26).</param>
+/// <param name="LiveVideo">The bar says that enhanced screen view is on, and the menu says no less (W60-S5-AC5, O36).</param>
 /// <param name="WithoutToesig">The supported browsers open for a minute with no Toesig extension in them, by the names a family knows.</param>
 /// <param name="PrivateWindowsOff">The browsers with Toesig whose private windows it may not run in, by the names a family knows.</param>
-public sealed record PanelSituation(bool Connected, Admission? Membership = null, string? CaptureGap = null, bool Capturing = false, string? Teacher = null, bool Away = false, bool CameraOn = false, IReadOnlyList<string>? WithoutToesig = null, IReadOnlyList<string>? PrivateWindowsOff = null, bool MayListen = false, bool MicrophoneOn = false);
+public sealed record PanelSituation(bool Connected, Admission? Membership = null, string? CaptureGap = null, bool Capturing = false, string? Teacher = null, bool Away = false, bool CameraOn = false, IReadOnlyList<string>? WithoutToesig = null, IReadOnlyList<string>? PrivateWindowsOff = null, bool MayListen = false, bool MicrophoneOn = false, bool Exam = false, bool LiveVideo = false);
 
 /// <summary>The icon's menu as words, built from the situation: one layout, three states.</summary>
 public sealed record PanelContent(
@@ -58,6 +60,12 @@ public sealed record PanelContent(
     string StatusLabel,
     int UnreadMessages)
 {
+    /// <summary>The line that says an exam is running, or null (W60-S5-AC5).</summary>
+    public string? ExamLine { get; init; }
+
+    /// <summary>The line that says enhanced screen view is on, in the bar's own words, or null (W60-S5-AC5).</summary>
+    public string? LiveVideoLine { get; init; }
+
     /// <summary>The line about the browsers open without Toesig, or null (W50-S4-AC1).</summary>
     public string? BrowserLine { get; init; }
 
@@ -70,7 +78,7 @@ public sealed record PanelContent(
         get
         {
             List<string> lines = [SchoolName, RoomLine, Heading, Body];
-            lines.AddRange(new[] { ConnectionLine, AwayLine, GapLine, AlsoWatching, StudentPanelCopy.UnreadLine(UnreadMessages), ChatNotice, Notice, BrowserLine, PrivateWindowsLine }.OfType<string>());
+            lines.AddRange(new[] { ExamLine, LiveVideoLine, ConnectionLine, AwayLine, GapLine, AlsoWatching, StudentPanelCopy.UnreadLine(UnreadMessages), ChatNotice, Notice, BrowserLine, PrivateWindowsLine }.OfType<string>());
             lines.Add(StudentPanelCopy.Attribution);
             return lines;
         }
@@ -133,8 +141,10 @@ public static class StudentPanel
         bool teacherSees = situation.Connected && membership is not null;
         string? browsers = situation.WithoutToesig is { Count: > 0 } missing ? StudentPanelCopy.BrowsersWithoutToesig(missing, teacherSees) : null;
         string? privately = situation.PrivateWindowsOff is { Count: > 0 } off ? StudentPanelCopy.PrivateWindowsNotAllowed(off, teacherSees) : null;
-        return new PanelContent(state, Capped(school), notice, Capped(roomLine), heading, body, gap, connection, away is null ? null : Capped(away), watching is null ? null : Capped(watching), chat, StudentPanelCopy.StatusLabel(state, study, situation.Connected, camera, mayListen), Math.Max(0, unreadMessages))
+        return new PanelContent(state, Capped(school), notice, Capped(roomLine), heading, body, gap, connection, away is null ? null : Capped(away), watching is null ? null : Capped(watching), chat, StudentPanelCopy.StatusLabel(state, study, situation.Connected, camera, mayListen, situation.Exam), Math.Max(0, unreadMessages))
         {
+            ExamLine = state == PanelState.InRoom && situation.Exam ? StudentPanelCopy.ExamRunning : null,
+            LiveVideoLine = state == PanelState.InRoom && situation.LiveVideo ? $"{IndicatorContent.LiveVideoLine}." : null,
             BrowserLine = browsers,
             PrivateWindowsLine = privately,
         };
@@ -180,6 +190,9 @@ public static class StudentPanelCopy
     /// <summary>Why there is no one to message outside a room (ADR-0006).</summary>
     public const string NoChat = "There is no one to message while you are not in a room.";
 
+    /// <summary>An exam held, whatever it opened: until W60-S5 the menu named one only while the camera was on or a teacher could listen (O26).</summary>
+    public const string ExamRunning = "An exam is running.";
+
     /// <summary>An exam's camera on: the Mac's heading (StudentPanelCopy.examHeading).</summary>
     public const string ExamHeading = "Your screen and camera are being watched";
 
@@ -223,7 +236,7 @@ public static class StudentPanelCopy
     /// What Narrator reads from the icon, and its tooltip, per state: in a study room, the schoolwork, as the menu says; and for the whole
     /// of an exam that allows it, that a teacher can listen, the same whether or not anybody is (W57-S4-AC1).
     /// </summary>
-    public static string StatusLabel(PanelState state, bool study = false, bool connected = true, bool camera = false, bool mayListen = false) => state switch
+    public static string StatusLabel(PanelState state, bool study = false, bool connected = true, bool camera = false, bool mayListen = false, bool exam = false) => state switch
     {
         PanelState.NotInRoom => "Toesig - connected, not in a room",
         PanelState.InRoom when !connected => "Toesig - in a room, reconnecting to your school",
@@ -231,6 +244,8 @@ public static class StudentPanelCopy
         PanelState.InRoom when camera => $"Toesig - in an exam, your screen and camera are being watched{CanListen(mayListen)}",
         PanelState.InRoom when mayListen && study => $"Toesig - in an exam, your schoolwork is being watched{CanListen(mayListen)}",
         PanelState.InRoom when mayListen => $"Toesig - in an exam, your screen is being watched{CanListen(mayListen)}",
+        PanelState.InRoom when exam && study => "Toesig - in an exam, your schoolwork is being watched",
+        PanelState.InRoom when exam => "Toesig - in an exam, your screen is being watched",
         PanelState.InRoom when study => "Toesig - in a room, your schoolwork is being watched",
         PanelState.InRoom => "Toesig - in a room, your screen is being watched",
         _ => "Toesig - not connected to your school",
@@ -298,6 +313,8 @@ public static class StudentPanelCopy
     /// (browsersWithoutToesig, W54-S8-AC1), a statement and never a button. It cannot tell a browser Toesig was never added to from one
     /// where it is switched off, so it says what to do about each (the owner's D242, W55-S1-AC1). During a room it also says the teacher
     /// can see it (the owner's D191), which is true: the proctor's card lists that browser as running without the extension.
+    /// While Toesig is added by hand, a browser lets go of it when its Developer mode is switched off, and it cannot be switched on again
+    /// until that is (F46, W60-S5-AC7); not so in Firefox, whose copy Mozilla signed.
     /// </summary>
     public static string BrowsersWithoutToesig(IReadOnlyList<string> browsers, bool inRoom)
     {
@@ -305,8 +322,11 @@ public static class StudentPanelCopy
         string either = Listed(browsers, "or");
         bool one = browsers.Count == 1;
         return $"Toesig is not running in {either}, so your school's website rules do not apply in {(one ? "it" : "them")}{TeacherCanSee(inRoom)}. "
-            + $"If Toesig is switched off in {(one ? either : "one of them")}, switch it on again. If it was never added, ask your school: they add it in person.";
+            + $"If Toesig is switched off in {(one ? either : "one of them")}, switch it on again. {(browsers.All(name => name == "Firefox") ? "" : $"{DeveloperMode} ")}If it was never added, ask your school: they add it in person.";
     }
+
+    /// <summary>What works when a browser let go of Toesig because its Developer mode was switched off (F46, W60-S5-AC7).</summary>
+    public const string DeveloperMode = "If it cannot be switched on, switch on Developer mode on the same page first. You can also ask your school.";
 
     /// <summary>
     /// A browser with Toesig in it whose private windows Toesig may not run in (W50-S3-AC3): the Mac's own words

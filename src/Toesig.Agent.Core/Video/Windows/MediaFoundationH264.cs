@@ -9,7 +9,8 @@ namespace Toesig.Agent.Core.Video.Windows;
 /// COM's own tables with no package (ADR-0073), as the capture source calls DirectX. Each hardware encoder Windows lists is tried in turn
 /// until one starts, since a listed one may not (the probe found one that would not, on a card driving no display). It is set as the Mac's
 /// is: High profile at level 5.1, low latency with no B pictures, keyframes only when asked (a GOP size of 0) and peak-constrained rate
-/// control at half the ceiling with a peak of 85% of it. Frames are NV12 in ordinary memory.
+/// control at half the ceiling with a peak of 85% of it. Frames are NV12 in ordinary memory or, for an encoder opened on the display's own
+/// graphics card (ADR-0120), the card's textures, of which nothing is copied through the processor.
 /// </summary>
 /// <remarks>
 /// A hardware encoder works by events: it says when it can take a frame and when it has a picture. One thread waits on its events and
@@ -19,12 +20,12 @@ namespace Toesig.Agent.Core.Video.Windows;
 /// and dropped.
 /// </remarks>
 [SupportedOSPlatform("windows")]
-public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
+public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding, IRecordingEncoding
 {
     private const int MediaFoundationVersion = 0x00020070;
     private const uint HardwareOnly = 0x4 | 0x40;
     private const uint NeedInput = 601, HaveOutput = 602, EventError = 1;
-    private const uint BeginStreaming = 0x10000000, EndStreaming = 0x10000001, StartOfStream = 0x10000003;
+    private const uint SetDevice = 0x2, BeginStreaming = 0x10000000, EndStreaming = 0x10000001, StartOfStream = 0x10000003;
     private const int StreamChange = unchecked((int)0xC00D6D61);
     private const int Shutdown = unchecked((int)0xC00D3E85);
     private const uint ProvidesSamples = 0x100;
@@ -39,6 +40,7 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
     private static readonly Guid _shutdown = new("97ec2ea4-0e42-4937-97ac-9d6d328824e1");
     private static readonly Guid _asyncUnlock = new("e5666d6b-3422-4eb6-a421-da7db1f8e207");
     private static readonly Guid _lowLatency = new("9c27891a-ed7a-40e1-88e8-b22727a024ee");
+    private static readonly Guid _texture2D = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
     private static readonly Guid _majorType = new("48eba18e-f8c9-4687-bf11-0a74c9f96a8f");
     private static readonly Guid _subtype = new("f7e34c9a-42e8-4714-b74b-cb29d72c35e5");
     private static readonly Guid _frameSize = new("1652c33d-d6b2-4012-b834-72030849a37d");
@@ -66,6 +68,8 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
     private readonly int _width, _height;
     private readonly Thread _events;
     private readonly byte[] _spare;
+    private CardFrame? _spareCard;
+    private IntPtr _manager;
     private IntPtr _activate, _encoder, _generator, _codec;
     private int _credits;
     private long? _waiting;
@@ -75,22 +79,27 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
     private bool _started;
     private bool _released;
 
-    private MediaFoundationH264(IntPtr activate, IntPtr encoder, IntPtr generator, IntPtr codec, int width, int height, Action<byte[], long> output, Action<string> failed)
+    private MediaFoundationH264(IntPtr activate, IntPtr encoder, IntPtr generator, IntPtr codec, int width, int height, bool onCard, Action<byte[], long> output, Action<string> failed)
     {
+        OnCard = onCard;
         (_activate, _encoder, _generator, _codec, _width, _height, _output, _failed) = (activate, encoder, generator, codec, width, height, output, failed);
-        _spare = new byte[width * height * 3 / 2];
+        _spare = onCard ? [] : new byte[width * height * 3 / 2];
         _events = new Thread(Events) { IsBackground = true, Name = "Toesig live video encoder" };
     }
 
     /// <summary>The friendly name of the encoder that started, for the agent's log.</summary>
     public string Name { get; private set; } = "";
 
+    /// <summary>Whether its frames are the graphics card's textures rather than bytes in memory.</summary>
+    public bool OnCard { get; }
+
     /// <summary>
     /// The first hardware encoder that starts, at <paramref name="width"/> by <paramref name="height"/> (each even) and
     /// <paramref name="fps"/> frames a second under <paramref name="ceiling"/> bits a second; null, with why, when none will. Each picture
-    /// goes to <paramref name="output"/> as Annex B with its time; a failure after the start goes once to <paramref name="failed"/>.
+    /// goes to <paramref name="output"/> as Annex B with its time; a failure after the start goes once to <paramref name="failed"/>. With
+    /// <paramref name="card"/>, only one that takes its frames on that card.
     /// </summary>
-    public static MediaFoundationH264? Open(int width, int height, int fps, int ceiling, Action<byte[], long> output, Action<string> failed, out string? why)
+    public static MediaFoundationH264? Open(int width, int height, int fps, int ceiling, Action<byte[], long> output, Action<string> failed, out string? why, CardDevice? card = null)
     {
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(failed);
@@ -135,7 +144,7 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
             for (uint i = 0; i < count; i++)
             {
                 IntPtr activate = activates[i];
-                MediaFoundationH264? opened = TryOne(activate, width, height, fps, ceiling, output, failed, out last);
+                MediaFoundationH264? opened = TryOne(activate, width, height, fps, ceiling, output, failed, card, out last);
                 if (opened is not null)
                 {
                     activates[i] = IntPtr.Zero;
@@ -176,9 +185,19 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
     /// A frame to encode, at <paramref name="time"/> in units of 100 nanoseconds (each later than the last); a keyframe when asked. Never
     /// blocks: a frame the encoder cannot take yet waits, replaced by any newer one.
     /// </summary>
-    public void Encode(Nv12Frame frame, long time, bool keyframe)
+    public void Encode(Nv12Frame frame, long time, bool keyframe) => Encode((IVideoFrame)frame, time, keyframe);
+
+    /// <summary>The same for a frame in memory or on the card, whichever this encoder was opened for; it shares the card's while it needs it.</summary>
+    public void Encode(IVideoFrame frame, long time, bool keyframe)
     {
         ArgumentNullException.ThrowIfNull(frame);
+        var memory = frame as Nv12Frame;
+        var card = frame as CardFrame;
+        if (OnCard ? card is null : memory is null)
+        {
+            throw new ArgumentException("the frame is not where the encoder was opened to read it", nameof(frame));
+        }
+
         if (frame.Width != _width || frame.Height != _height)
         {
             throw new ArgumentException("the frame is not the size the encoder was opened at", nameof(frame));
@@ -194,12 +213,14 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
             _keyframeAsked |= keyframe;
             if (_credits > 0)
             {
-                Feed(frame.Bytes, time);
+                Feed(memory?.Bytes, card, time);
             }
             else
             {
                 // Copied, since the caller makes its next frame in the same memory; a frame already waiting is replaced.
-                frame.Bytes.CopyTo(_spare, 0);
+                memory?.Bytes.CopyTo(_spare, 0);
+                _spareCard?.Dispose();
+                _spareCard = card?.Share();
                 _waiting = time;
             }
         }
@@ -220,6 +241,8 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
 
             _closing = true;
             _waiting = null;
+            _spareCard?.Dispose();
+            _spareCard = null;
             if (_encoder != IntPtr.Zero && _started)
             {
                 _ = Message(EndStreaming);
@@ -264,6 +287,7 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
             Com.Release(ref _codec);
             Com.Release(ref _generator);
             Com.Release(ref _encoder);
+            Com.Release(ref _manager);
             if (_activate != IntPtr.Zero)
             {
                 _ = ((delegate* unmanaged[Stdcall]<IntPtr, int>)Com.Slot(_activate, 34))(_activate);
@@ -274,7 +298,7 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
         }
     }
 
-    private static MediaFoundationH264? TryOne(IntPtr activate, int width, int height, int fps, int ceiling, Action<byte[], long> output, Action<string> failed, out string? why)
+    private static MediaFoundationH264? TryOne(IntPtr activate, int width, int height, int fps, int ceiling, Action<byte[], long> output, Action<string> failed, CardDevice? card, out string? why)
     {
         IntPtr encoder = IntPtr.Zero, attributes = IntPtr.Zero, generator = IntPtr.Zero, codec = IntPtr.Zero;
         why = null;
@@ -285,6 +309,12 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
             Com.Check(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr*, int>)Com.Slot(encoder, 8))(encoder, &attributes), "GetAttributes");
             Com.Check(SetUInt32(attributes, _asyncUnlock, 1), "unlock");
             _ = SetUInt32(attributes, _lowLatency, 1);
+            if (card is not null)
+            {
+                // Before the types: an encoder of another card refuses it here, and the next one is tried.
+                Com.Check(((delegate* unmanaged[Stdcall]<IntPtr, uint, nuint, int>)Com.Slot(encoder, 23))(encoder, SetDevice, (nuint)card.Manager), "the display's card");
+            }
+
             codec = Com.Query(encoder, _codecApi);
 
             // Before the types, as encoders read them when the stream is set up. B pictures are refused by some encoders; low latency
@@ -315,7 +345,14 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
             }
 
             generator = Com.Query(encoder, _eventGenerator);
-            var opened = new MediaFoundationH264(activate, encoder, generator, codec, width, height, output, failed);
+            var opened = new MediaFoundationH264(activate, encoder, generator, codec, width, height, card is not null, output, failed);
+            if (card is not null)
+            {
+                // Held for as long as the encoder is, whoever made it is done with it.
+                opened._manager = card.Manager;
+                _ = Marshal.AddRef(opened._manager);
+            }
+
             opened.Name = Text(activate, new Guid("314ffbae-5b41-4c95-9c19-4e7d586face3"));
             Com.Check(opened.Message(BeginStreaming), "begin streaming");
             Com.Check(opened.Message(StartOfStream), "start of stream");
@@ -429,7 +466,9 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
                         if (_waiting is { } time)
                         {
                             _waiting = null;
-                            Feed(_spare, time);
+                            using CardFrame? card = _spareCard;
+                            _spareCard = null;
+                            Feed(OnCard ? null : _spare, card, time);
                         }
                     }
                     else if (type == HaveOutput)
@@ -464,7 +503,7 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
     }
 
     // One frame into the encoder, under the gate, with a credit the encoder gave; a keyframe asked for since the last is asked for now.
-    private void Feed(byte[] frame, long time)
+    private void Feed(byte[]? frame, CardFrame? card, long time)
     {
         _credits--;
         if (_keyframeAsked)
@@ -474,6 +513,31 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
         }
 
         IntPtr buffer = IntPtr.Zero, sample = IntPtr.Zero;
+        try
+        {
+            buffer = card is null ? Memory(frame!) : OfCard(card);
+            Com.Check(NativeMethods.MFCreateSample(&sample), "MFCreateSample");
+            Com.Check(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)Com.Slot(sample, 42))(sample, buffer), "AddBuffer");
+            Com.Check(((delegate* unmanaged[Stdcall]<IntPtr, long, int>)Com.Slot(sample, 36))(sample, time), "SetSampleTime");
+            int taken = ((delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, uint, int>)Com.Slot(_encoder, 24))(_encoder, 0, sample, 0);
+            if (taken < 0)
+            {
+                // The encoder did not take it, so it still wants a frame: the credit is its again, or input would stop here.
+                _credits++;
+                throw new ComFailedException("ProcessInput", taken);
+            }
+        }
+        finally
+        {
+            Com.Release(ref sample);
+            Com.Release(ref buffer);
+        }
+    }
+
+    // A frame from memory, copied into a buffer of the encoder's.
+    private static IntPtr Memory(byte[] frame)
+    {
+        IntPtr buffer = IntPtr.Zero;
         try
         {
             Com.Check(NativeMethods.MFCreateMemoryBuffer((uint)frame.Length, &buffer), "MFCreateMemoryBuffer");
@@ -496,21 +560,30 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
             }
 
             Com.Check(((delegate* unmanaged[Stdcall]<IntPtr, uint, int>)Com.Slot(buffer, 6))(buffer, (uint)frame.Length), "SetCurrentLength");
-            Com.Check(NativeMethods.MFCreateSample(&sample), "MFCreateSample");
-            Com.Check(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)Com.Slot(sample, 42))(sample, buffer), "AddBuffer");
-            Com.Check(((delegate* unmanaged[Stdcall]<IntPtr, long, int>)Com.Slot(sample, 36))(sample, time), "SetSampleTime");
-            int taken = ((delegate* unmanaged[Stdcall]<IntPtr, uint, IntPtr, uint, int>)Com.Slot(_encoder, 24))(_encoder, 0, sample, 0);
-            if (taken < 0)
-            {
-                // The encoder did not take it, so it still wants a frame: the credit is its again, or input would stop here.
-                _credits++;
-                throw new ComFailedException("ProcessInput", taken);
-            }
+            return buffer;
         }
-        finally
+        catch
         {
-            Com.Release(ref sample);
             Com.Release(ref buffer);
+            throw;
+        }
+    }
+
+    // A frame on the card as a buffer that holds a reference to it until the encoder has read it.
+    private static IntPtr OfCard(CardFrame frame)
+    {
+        IntPtr buffer = IntPtr.Zero;
+        try
+        {
+            Guid iid = _texture2D;
+            Com.Check(NativeMethods.MFCreateDXGISurfaceBuffer(&iid, frame.Texture, 0, 0, &buffer), "MFCreateDXGISurfaceBuffer");
+            Com.Check(((delegate* unmanaged[Stdcall]<IntPtr, uint, int>)Com.Slot(buffer, 6))(buffer, (uint)(frame.Width * frame.Height * 3 / 2)), "SetCurrentLength");
+            return buffer;
+        }
+        catch
+        {
+            Com.Release(ref buffer);
+            throw;
         }
     }
 
@@ -679,6 +752,9 @@ public sealed unsafe class MediaFoundationH264 : ILiveVideoEncoding
 
         [DllImport("mfplat.dll")]
         public static extern int MFCreateMemoryBuffer(uint length, IntPtr* buffer);
+
+        [DllImport("mfplat.dll")]
+        public static extern int MFCreateDXGISurfaceBuffer(Guid* iid, IntPtr texture, uint part, int bottomUp, IntPtr* buffer);
 
         [DllImport("mfplat.dll")]
         public static extern int MFCreateSample(IntPtr* sample);

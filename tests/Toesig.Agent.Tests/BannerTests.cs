@@ -384,10 +384,11 @@ internal static class BannerTests
         h.Expect(indicator.CurrentSize == IndicatorSize.Full, "and the same words again leave it as it is");
 
         indicator.DragBy(0, 300);
+        NativeMethods.GetWindowRect(window, out Rect put);
         NativeMethods.ShowWindow(window, 6);
         h.Expect(Eventually.Reaches(() => indicator.IsShowing ? 1 : 0, 1), "minimised by another program, it is put back");
         NativeMethods.GetWindowRect(window, out Rect repaired);
-        h.Expect(Math.Abs(((repaired.Left + repaired.Right) / 2) - ((area.Left + area.Right) / 2)) <= 2 && repaired.Top < area.Top + 40, "and a repair puts it back at the top centre, not where it stopped being seen");
+        h.Expect(repaired.Left == put.Left && repaired.Top == put.Top, "where the student left it: only what keeps it from being seen there moves it to the top centre (W60-S5-AC2)");
 
         indicator.DragBy(0, 250);
         Thread.Sleep(350);

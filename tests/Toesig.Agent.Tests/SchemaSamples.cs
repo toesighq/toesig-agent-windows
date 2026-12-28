@@ -198,7 +198,8 @@ internal static class SchemaSamples
             case "integer" or "number":
                 if (node.Minimum is { } minimum)
                 {
-                    breaks.Add(new Break("below its minimum", path, "minimum", Replace(root, at, JsonValue.Create(minimum - 1))));
+                    // A minimum at JavaScript's smallest exact integer is reached by the integer check first, as the largest is below.
+                    breaks.Add(new Break("below its minimum", path, node.Type == "integer" && minimum <= -9007199254740991 ? "type" : "minimum", Replace(root, at, JsonValue.Create(minimum - 1))));
                 }
 
                 // A maximum at JavaScript's largest exact integer is reached by the integer check first, at the same path.

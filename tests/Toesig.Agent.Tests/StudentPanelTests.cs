@@ -107,6 +107,8 @@ internal static class StudentPanelTests
 
     // @ac(W55-S1-AC1) The line for a browser without Toesig is true of one it was never added to and of one where it is switched off, and says
     // what to do about each (D242, W54-S8-AC1).
+    // @ac(W60-S5-AC7) And what works when a browser let go of it because its Developer mode was switched off (F46), except where Firefox alone is
+    // named, whose copy Mozilla signed.
     // @ac(W50-S4-AC1) @ac(W50-S3-AC3) The family's two lines about browsers, the Mac's own (StudentPanelCopy.browsersWithoutToesig and
     // privateWindowsNotAllowed, W48-S8-AC2 and W48-S11-AC2), word for word: a supported browser open a minute with no Toesig in it, and a
     // browser whose private windows Toesig may not run in. During a room, connected, each also says the teacher can see it (the owner's
@@ -119,11 +121,12 @@ internal static class StudentPanelTests
         (string[] Browsers, bool InRoom, string Expected)[] without =
         [
             (["Firefox"], false, "Toesig is not running in Firefox, so your school's website rules do not apply in it. If Toesig is switched off in Firefox, switch it on again. If it was never added, ask your school: they add it in person."),
-            (["Firefox", "Opera"], false, "Toesig is not running in Firefox or Opera, so your school's website rules do not apply in them. If Toesig is switched off in one of them, switch it on again. If it was never added, ask your school: they add it in person."),
-            (["Firefox", "Opera", "Arc"], false, "Toesig is not running in Firefox, Opera or Arc, so your school's website rules do not apply in them. If Toesig is switched off in one of them, switch it on again. If it was never added, ask your school: they add it in person."),
+            (["Edge"], false, "Toesig is not running in Edge, so your school's website rules do not apply in it. If Toesig is switched off in Edge, switch it on again. If it cannot be switched on, switch on Developer mode on the same page first. You can also ask your school. If it was never added, ask your school: they add it in person."),
+            (["Firefox", "Opera"], false, "Toesig is not running in Firefox or Opera, so your school's website rules do not apply in them. If Toesig is switched off in one of them, switch it on again. If it cannot be switched on, switch on Developer mode on the same page first. You can also ask your school. If it was never added, ask your school: they add it in person."),
+            (["Firefox", "Opera", "Arc"], false, "Toesig is not running in Firefox, Opera or Arc, so your school's website rules do not apply in them. If Toesig is switched off in one of them, switch it on again. If it cannot be switched on, switch on Developer mode on the same page first. You can also ask your school. If it was never added, ask your school: they add it in person."),
             (["Firefox"], true, "Toesig is not running in Firefox, so your school's website rules do not apply in it, and your teacher can see that. If Toesig is switched off in Firefox, switch it on again. If it was never added, ask your school: they add it in person."),
-            (["Firefox", "Opera"], true, "Toesig is not running in Firefox or Opera, so your school's website rules do not apply in them, and your teacher can see that. If Toesig is switched off in one of them, switch it on again. If it was never added, ask your school: they add it in person."),
-            (["Firefox", "Opera", "Arc"], true, "Toesig is not running in Firefox, Opera or Arc, so your school's website rules do not apply in them, and your teacher can see that. If Toesig is switched off in one of them, switch it on again. If it was never added, ask your school: they add it in person."),
+            (["Firefox", "Opera"], true, "Toesig is not running in Firefox or Opera, so your school's website rules do not apply in them, and your teacher can see that. If Toesig is switched off in one of them, switch it on again. If it cannot be switched on, switch on Developer mode on the same page first. You can also ask your school. If it was never added, ask your school: they add it in person."),
+            (["Firefox", "Opera", "Arc"], true, "Toesig is not running in Firefox, Opera or Arc, so your school's website rules do not apply in them, and your teacher can see that. If Toesig is switched off in one of them, switch it on again. If it cannot be switched on, switch on Developer mode on the same page first. You can also ask your school. If it was never added, ask your school: they add it in person."),
         ];
         foreach ((string[] browsers, bool inRoom, string expected) in without)
         {
@@ -152,7 +155,7 @@ internal static class StudentPanelTests
         // teacher is shown it (connected, in a room the server admitted).
         var room = new Admission(Guid.NewGuid(), CaptureScope.FullDesktop, "Grade 9 Mathematics", null);
         PanelContent roomContent = StudentPanel.Build(_school, new PanelSituation(true, room, WithoutToesig: ["Firefox"], PrivateWindowsOff: ["Chrome"]));
-        h.Expect(roomContent.BrowserLine == without[3].Expected && roomContent.PrivateWindowsLine == StudentPanelCopy.PrivateWindowsNotAllowed(["Chrome"], inRoom: true), "in a room, connected: both lines, each with the teacher's clause");
+        h.Expect(roomContent.BrowserLine == without[4].Expected && roomContent.PrivateWindowsLine == StudentPanelCopy.PrivateWindowsNotAllowed(["Chrome"], inRoom: true), "in a room, connected: both lines, each with the teacher's clause");
         IReadOnlyList<string> lines = roomContent.Lines;
         int browserAt = lines.ToList().IndexOf(roomContent.BrowserLine!);
         h.Expect(browserAt > 0 && lines[browserAt + 1] == roomContent.PrivateWindowsLine && lines[^1] == StudentPanelCopy.Attribution && lines[browserAt + 2] == StudentPanelCopy.Attribution, "in the menu, the browsers' line, then the private windows' line, then the menu's footer");
@@ -161,7 +164,7 @@ internal static class StudentPanelTests
         PanelContent stopFailed = StudentPanel.Build(_school, new PanelSituation(true, null, Capturing: true, WithoutToesig: ["Firefox"]));
         h.Expect(stopFailed.BrowserLine == without[0].Expected, "after a release whose stop failed, with no room: without it too");
         PanelContent idle = StudentPanel.Build(_school, new PanelSituation(true, WithoutToesig: ["Firefox", "Opera"], PrivateWindowsOff: []));
-        h.Expect(idle.BrowserLine == without[1].Expected && idle.PrivateWindowsLine is null, "outside a room: the line as it is outside one, and no private windows' line for an empty list");
+        h.Expect(idle.BrowserLine == without[2].Expected && idle.PrivateWindowsLine is null, "outside a room: the line as it is outside one, and no private windows' line for an empty list");
         PanelContent none = StudentPanel.Build(_school, new PanelSituation(true, room));
         h.Expect(none.BrowserLine is null && none.PrivateWindowsLine is null && !none.Lines.Any(line => line.StartsWith("Toesig is not", StringComparison.Ordinal)), "and with no browser to name, neither line is in the menu");
     }

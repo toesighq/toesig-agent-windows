@@ -454,6 +454,7 @@ public sealed class CaptureService : ICaptureControl, IDisposable
         {
             CaptureFailed failed => $"capture failed on display {failed.DisplayIndex}: {failed.Reason}",
             Interrupted => $"capture is interrupted on display {tick.DisplayIndex}",
+            NoPictureYet => $"no picture yet on display {tick.DisplayIndex}: Windows has drawn nothing on it since capture began",
             _ => "",
         };
         if (_lastState.GetValueOrDefault(tick.DisplayIndex, "") != state)

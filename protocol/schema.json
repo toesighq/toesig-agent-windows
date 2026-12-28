@@ -3260,6 +3260,243 @@
     ],
     "additionalProperties": false
   },
+  "RecordingKeepDirective": {
+    "title": "RecordingKeepDirective",
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "type": {
+        "type": "string",
+        "const": "recordingKeep"
+      },
+      "membershipId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "keepSeconds": {
+        "type": "integer",
+        "minimum": 10,
+        "maximum": 300
+      },
+      "keyframeSeconds": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 60
+      },
+      "maxWidth": {
+        "type": "integer",
+        "minimum": 320,
+        "maximum": 1920
+      },
+      "maxFps": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 10
+      },
+      "maxBitsPerSecond": {
+        "type": "integer",
+        "minimum": 100000,
+        "maximum": 800000
+      },
+      "maxKeptBytes": {
+        "type": "integer",
+        "minimum": 1048576,
+        "maximum": 33554432
+      }
+    },
+    "required": [
+      "type",
+      "membershipId",
+      "keepSeconds",
+      "keyframeSeconds",
+      "maxWidth",
+      "maxFps",
+      "maxBitsPerSecond",
+      "maxKeptBytes"
+    ],
+    "additionalProperties": false
+  },
+  "RecordingStartDirective": {
+    "title": "RecordingStartDirective",
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "type": {
+        "type": "string",
+        "const": "recordingStart"
+      },
+      "membershipId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "recordingId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "elapsedMs": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "fromMs": {
+        "type": "integer",
+        "minimum": -9007199254740991,
+        "maximum": 9007199254740991
+      },
+      "endMs": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "firstSequence": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "maxSeconds": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 3600
+      }
+    },
+    "required": [
+      "type",
+      "membershipId",
+      "recordingId",
+      "elapsedMs",
+      "firstSequence",
+      "maxSeconds"
+    ],
+    "additionalProperties": false
+  },
+  "RecordingStopDirective": {
+    "title": "RecordingStopDirective",
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "type": {
+        "type": "string",
+        "const": "recordingStop"
+      },
+      "membershipId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "recordingId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "endMs": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "reason": {
+        "type": "string",
+        "enum": [
+          "STOPPED",
+          "EXAM_ENDED",
+          "TIME_LIMIT",
+          "STORAGE_FULL",
+          "REFUSED"
+        ]
+      }
+    },
+    "required": [
+      "type",
+      "membershipId",
+      "recordingId",
+      "endMs",
+      "reason"
+    ],
+    "additionalProperties": false
+  },
+  "RecordingAck": {
+    "title": "RecordingAck",
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "type": {
+        "type": "string",
+        "const": "recordingAck"
+      },
+      "recordingId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "sequence": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "fromMs": {
+        "type": "integer",
+        "minimum": -9007199254740991,
+        "maximum": 9007199254740991
+      }
+    },
+    "required": [
+      "type",
+      "recordingId",
+      "sequence"
+    ],
+    "additionalProperties": false
+  },
+  "RecordingFailed": {
+    "title": "RecordingFailed",
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "type": {
+        "type": "string",
+        "const": "recordingFailed"
+      },
+      "tenantId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "deviceId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "protocolVersion": {
+        "type": "string",
+        "minLength": 1
+      },
+      "membershipId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "recordingId": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+      },
+      "detail": {
+        "type": "string",
+        "maxLength": 200,
+        "pattern": "^[^\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F-\\u009F\\u061C\\u200B\\u200E\\u200F\\u2028\\u2029\\u202A-\\u202E\\u2066-\\u2069]*$"
+      }
+    },
+    "required": [
+      "type",
+      "tenantId",
+      "deviceId",
+      "protocolVersion",
+      "membershipId",
+      "detail"
+    ],
+    "additionalProperties": false
+  },
   "ExtensionHello": {
     "title": "ExtensionHello",
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -3954,7 +4191,7 @@
     ]
   },
   "$frame": {
-    "protocolVersion": "1.18",
+    "protocolVersion": "1.19",
     "headerBytes": 76,
     "maxPayloadBytes": 262144,
     "streamKinds": {
@@ -3962,7 +4199,8 @@
       "camera": 1,
       "audio": 2,
       "video": 3,
-      "cameraVideo": 4
+      "cameraVideo": 4,
+      "recordedVideo": 5
     },
     "maxVideoPayloadBytes": 1048576,
     "video": {
@@ -3992,6 +4230,15 @@
       "maxWidthPx": 3840,
       "maxFps": 15,
       "maxBitsPerSecond": 2000000
+    },
+    "recording": {
+      "capability": "screenRecording",
+      "payloadVersion": 1,
+      "chunkHeaderBytes": 20,
+      "recordedFrameHeaderBytes": 8,
+      "chunkTargetBytes": 131072,
+      "maxFramesPerChunk": 600,
+      "unackedChunks": 2
     }
   }
 }

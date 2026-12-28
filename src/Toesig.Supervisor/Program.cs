@@ -43,6 +43,7 @@ using (mutex)
         // keeps failing to start rolled back to the one before, and kept as failed so it is not installed again for a day (decision 7).
         string programs = AppContext.BaseDirectory;
         var rollback = new RollbackWatch();
+        int? lastExit = null;
         var loop = new SupervisorLoop(
             async stop =>
             {
@@ -56,6 +57,11 @@ using (mutex)
                     // Windows' own on the student's screen.
                     var start = new ProcessStartInfo(agent) { UseShellExecute = false };
                     start.Environment["DOTNET_DISABLE_GUI_ERRORS"] = "1";
+                    foreach (string argument in LastAgent.Arguments(lastExit))
+                    {
+                        start.ArgumentList.Add(argument);
+                    }
+
                     process = Process.Start(start) ?? throw new InvalidOperationException("no process was started");
                 }
                 catch (Exception error) when (error is Win32Exception or InvalidOperationException)
@@ -73,6 +79,7 @@ using (mutex)
                 using (process)
                 {
                     await process.WaitForExitAsync(stop).ConfigureAwait(false);
+                    lastExit = process.ExitCode;
                     if (rollback.Exited(current, process.ExitCode, DateTimeOffset.UtcNow) && current is not null && Version.TryParse(current, out Version? failed))
                     {
                         _ = UpdateFailures.Remember(programs, failed, DateTimeOffset.UtcNow);

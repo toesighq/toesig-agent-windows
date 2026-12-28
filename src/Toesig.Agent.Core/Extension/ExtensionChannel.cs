@@ -149,6 +149,15 @@ public sealed partial class ExtensionChannel(TimeProvider? time = null)
         }
     }
 
+    /// <summary>The same browser by the name a family knows it by, for the agent's log (W60-S5-AC4), or null when it is nobody's.</summary>
+    public string? NameOf(int connection)
+    {
+        lock (_gate)
+        {
+            return _peers.TryGetValue(connection, out Peer? peer) ? peer.Origin?.Name : null;
+        }
+    }
+
     /// <summary>A connection ended: what it covered and matched goes with it at once.</summary>
     public void Ended(int connection)
     {
