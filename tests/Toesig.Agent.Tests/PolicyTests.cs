@@ -510,7 +510,16 @@ internal static class PolicyTests
         closer.ToTray.Add(pid);
         h.Expect(Passes(policy, clock, 1), "opened again, it hides");
         policy.Received(Policy(null, "Chess", "Steam"));
-        h.Expect(Passes(policy, clock, 5) && Notices("Notepad is not allowed in Grade 9 Mathematics") == 0, "nor one on a list that has changed since");
+        h.Expect(Passes(policy, clock, 5) && Notices("Notepad is not allowed in Grade 9 Mathematics") == 0, "nor one that has been taken off the list since");
+
+        // The same, and the list only grew.
+        Open("Steam");
+        h.Expect(Passes(policy, clock, 1), "Steam is closed");
+        Open("Steam");
+        closer.ToTray.Add(pid);
+        h.Expect(Passes(policy, clock, 1), "opened again, it hides");
+        policy.Received(Policy(null, "Chess", "Steam", "Paint"));
+        h.Expect(Passes(policy, clock, 5) && Notices("Steam is not allowed in Grade 9 Mathematics") == 2, "one that the list still names, with another added to it, is told of all the same");
 
         // One that could not be shown is not a notice: the half minute does not count from it.
         told.Failures = 1;

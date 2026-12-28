@@ -137,7 +137,7 @@ public sealed partial class WindowsAppCloser : IAppCloser
 
         try
         {
-            return GetProcessTimes(process, out long started, out _, out _, out _) && started == app.Started && WaitForSingleObject(process, 0) != 0;
+            return GetProcessTimes(process, out long started, out _, out _, out _) && started == app.Started && WaitForSingleObject(process, 0) == StillGoing;
         }
         finally
         {
@@ -174,6 +174,9 @@ public sealed partial class WindowsAppCloser : IAppCloser
     }
 
     private const uint WmClose = 0x0010;
+
+    // What a wait of no time says of a process that has not ended (WAIT_TIMEOUT).
+    private const uint StillGoing = 0x102;
     private const uint Synchronize = 0x00100000;
     private const uint QueryLimited = 0x1000;
 

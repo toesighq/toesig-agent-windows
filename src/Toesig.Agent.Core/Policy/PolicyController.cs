@@ -671,7 +671,7 @@ public sealed class PolicyController : IDisposable
 
     // One that hid in the notification area is on no list of what is on the screen, so a notice still owed for it is told here: held because
     // the student had just been told that another copy was closed, or not shown at the time (the senior review of W61). One that has ended
-    // since is owed nothing, nor is one that a list changed since then may no longer name.
+    // since is owed nothing, nor is one that the list, with an entry taken out of it since, may no longer name.
     private void TellOfHidden(RoomPolicy policy, IReadOnlyList<ClosableApp> matched)
     {
         KeyValuePair<(int Pid, long Started), (ClosableApp App, IReadOnlyList<string> Blocked)>[] owed;
@@ -682,7 +682,7 @@ public sealed class PolicyController : IDisposable
 
         foreach (((int Pid, long Started) copy, (ClosableApp app, IReadOnlyList<string> blocked)) in owed)
         {
-            if (blocked.SequenceEqual(policy.BlockedApps, StringComparer.Ordinal) && _closer!.IsRunning(app))
+            if (!blocked.Except(policy.BlockedApps, StringComparer.Ordinal).Any() && _closer!.IsRunning(app))
             {
                 TellNotAllowed(policy, app.Name, copy);
                 continue;
