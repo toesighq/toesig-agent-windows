@@ -72,8 +72,7 @@ internal static class RunModelTests
             h.Expect(SwitchedOff(Path.Combine(output, project + ".runtimeconfig.json"), StartupHooks), $"{project} refuses .NET's startup hooks, so the variable that names them cannot load code into it");
 
             // @ac(W59-S1-AC1) With the five minutes held, the bench stood over the budget until both were off.
-            string settings = Path.Combine(output, project + ".runtimeconfig.json");
-            h.Expect(SwitchedOff(settings, "System.GC.Concurrent") && SwitchedOff(settings, "System.Runtime.TieredPGO"), $"{project} runs with no second collector thread and no instrumented code, which is the family's memory");
+            h.Expect(SavesMemory(Path.Combine(output, project + ".runtimeconfig.json")), $"{project} runs with no second collector thread and no instrumented code, which is the family's memory");
 
             // @ac(W55-S3-AC1) @ac(W55-S3-AC2) What Windows shows for a program is its icon and its own description: Settings' list of
             // applications, a SmartScreen prompt, the taskbar and the list of what starts at sign-in all read them from the file.
@@ -98,6 +97,7 @@ internal static class RunModelTests
         List<string> bridgeCarried = ManifestProblems(EmbeddedManifest(bridgeImage));
         h.Expect(bridgeCarried.Count == 0, $"Toesig.Bridge.exe carries that manifest{Listed(bridgeCarried)}");
         h.Expect(SwitchedOff(Path.Combine(bridgeOutput, "Toesig.Bridge.runtimeconfig.json"), StartupHooks), "and refuses .NET's startup hooks");
+        h.Expect(SavesMemory(Path.Combine(bridgeOutput, "Toesig.Bridge.runtimeconfig.json")), "and runs with the same two settings that save memory");
 
         h.Section("the build's guard, and every planted manifest it is shown refusing");
 
@@ -909,6 +909,8 @@ internal static class RunModelTests
         int length = BitConverter.ToInt32(image, entry + 4);
         return data < 0 || length <= 0 || data + length > image.Length ? null : Encoding.UTF8.GetString(image, data, length).TrimStart((char)0xFEFF);
     }
+
+    private static bool SavesMemory(string runtimeConfig) => SwitchedOff(runtimeConfig, "System.GC.Concurrent") && SwitchedOff(runtimeConfig, "System.Runtime.TieredPGO");
 
     private const string StartupHooks = "System.StartupHookProvider.IsSupported";
 
