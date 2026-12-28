@@ -786,7 +786,7 @@ public sealed class ScreenRecording : IDisposable
         // for dead yet, has worked for three seconds. Else each such failure would be a first one, and nobody told.
         if (_failures > 0 && _firstPictureAt is { } first && _lastPictureAt is { } latest && latest - first >= WorksAgainAfterMs)
         {
-            Note("the screen is being recorded again");
+            Note("pictures of the screen are held again");
             _failures = 0;
             _told = false;
         }

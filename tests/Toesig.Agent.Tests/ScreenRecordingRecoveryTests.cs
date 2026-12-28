@@ -98,7 +98,7 @@ internal static class ScreenRecordingRecoveryTests
             h.Expect(rig.Failures.Count == 3 && rig.Failures[^1].Recording == RecordingOrders.Recording, "and the next connection's order is answered once, for the recording that is waiting for pictures: the last answer may have gone with the link");
             rig.Screen.RefuseNext(0);
             rig.Run(75, acknowledging: true);
-            h.Expect(rig.Noted("the screen is being recorded again") && rig.Pictures[^1].AtMs > 60_000, "it works again when it can, and the recording has pictures from then on");
+            h.Expect(rig.Noted("pictures of the screen are held again") && rig.Pictures[^1].AtMs > 60_000, "it works again when it can, and the recording has pictures from then on");
             rig.Screen.RefuseNext(3);
             rig.Screen.Fail("the encoder refused a picture");
             rig.Run(8);
@@ -168,10 +168,10 @@ internal static class ScreenRecordingRecoveryTests
             }
 
             h.Equal(Rows.Of(begun.Skip(1).Zip(begun, (after, before) => after - before - 13)), "1, 2, 4, 8, 16, 32", "three seconds of working are not a recovery: thirteen to be known for dead, and then a wait that grows");
-            h.Expect(rig.Failures.Count == 1 && !rig.Noted("being recorded again"), "told once, with nothing in the log about its being recorded again");
+            h.Expect(rig.Failures.Count == 1 && !rig.Noted("held again"), "told once, with nothing in the log about its beginning again");
             rig.Screen.DiesAfterMs = null;
             rig.Run(80);
-            h.Expect(rig.Noted("the screen is being recorded again"), "one that lives is a recovery");
+            h.Expect(rig.Noted("pictures of the screen are held again"), "one that lives is a recovery");
         }
 
         using (var rig = new RecorderRig())
