@@ -170,9 +170,9 @@ and the agent's programs are never touched, and a list that would close open app
 Each running copy is asked once while the student is in the room, so an application with unsaved work does not ask to save every ten
 seconds; a copy opened again is asked again. One that stays (it refused, or runs with administrator rights, which Windows will not let
 the agent ask) or hides in the notification area with its program still running is still open: it is not asked again while it runs, it
-is never reported as closed and the agent's log says so. The student is shown a Windows notification in the macOS agent's words, once for
-each application while in the room: that it was closed, or that it is not allowed in the room and to save their work and close it.
-Windows may hold one back (during focus assist, say); one the agent could not hand to Windows at all is tried again ten seconds later.
+is never reported as closed and the agent's log says so. The student is told in a notice of Toesig's own, in the macOS agent's words, each time:
+that it was closed, or that it is not allowed in the room and to save their work and close it. About the same application they are told not
+more than once in half a minute. A notice that could not be shown is tried again ten seconds later.
 
 ## What it shows
 
