@@ -158,11 +158,14 @@ internal static partial class SittingFindingsTests
             listed = 1;
             clock.Advance(TimeSpan.FromSeconds(5));
             h.Expect(looks == 4 && exam.SaysMayListen, "nor does one that fails, and the next look finds it back");
+            listed = null;
+            clock.Advance(TimeSpan.FromSeconds(5));
+            h.Expect(looks == 5 && exam.SaysMayListen, "nor is a list that cannot be read taken for one with none in it");
             h.Expect(fake.Mic.Begun == 0, "and nothing was opened to find out");
         }
 
         clock.Advance(TimeSpan.FromSeconds(30));
-        h.Equal(looks, 4, "and it looks no more once the agent stops it");
+        h.Equal(looks, 5, "and it looks no more once the agent stops it");
         string program = File.ReadAllText(Path.Combine(Repository.Root(), "src", "Toesig.Agent", "Program.cs"));
         h.Expect(program.Contains("new MicrophoneWatch(controller, WindowsExamMode.MicrophoneList, TimeProvider.System)", StringComparison.Ordinal) && program.Contains("_microphoneWatch?.Dispose();", StringComparison.Ordinal), "the agent watches its own exam with Windows' list, and stops watching when it ends (its wiring, checked as text)");
     }

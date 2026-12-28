@@ -112,6 +112,17 @@ internal static class ScreenRecordingSessionTests
             rig.Admit(_here);
             h.Expect(rig.Service.Holding.Membership is null && !rig.Screen.IsRunning, "one whose banner could not be drawn again lets go of it");
         }
+
+        using (var rig = new Wire(folder, ticking: false))
+        {
+            rig.AdmitAndKeep();
+            rig.Admit(Guid.NewGuid());
+            h.Expect(rig.Service.Holding.Membership == _here && rig.Service.Holding.Pictures == 20, "an admission to another room is refused while this one is still held, so the banner still names this room and what is held is still this room's");
+            rig.Relay.Send(Release);
+            _ = LiveVideoTests.Until(rig.Relay, "releaseAck");
+            rig.Admit(Guid.NewGuid());
+            h.Expect(rig.Service.Holding == new RecordingHeld(null, 0, 0, 0, 0) && !rig.Screen.IsRunning, "and once this one is released the next begins with nothing held");
+        }
     }
 
     private static void Rooms(Harness h, string folder)
@@ -137,6 +148,14 @@ internal static class ScreenRecordingSessionTests
             rig.Indicator.Hidden = true;
             _ = rig.Screen.Picture();
             h.Equal(rig.Service.Holding.Pictures, 20, "a picture is not kept once the banner has gone from the screen, though nothing has cleared it");
+        }
+
+        using (var rig = new Wire(folder, ticking: false))
+        {
+            rig.AdmitAndKeep();
+            rig.MainDisplay = "2";
+            rig.Indicator.SayDisplaysChanged();
+            h.Expect(Eventually.Reaches(() => rig.Screen.Starts.Count, 2) && rig.Service.Holding.Pictures == 20, "another main display, as Windows says it to the banner's window: the capture begins again at once, and what is held stays (W59-S2-AC6)");
         }
 
         using (var rig = new Wire(folder, ticking: true))
@@ -187,6 +206,9 @@ internal static class ScreenRecordingSessionTests
         rig.Relay.Send(RecordingOrders.Keep());
         rig.Settle();
         h.Expect(rig.Relay.NextFrame(TimeSpan.FromMilliseconds(200)) is null, "nothing is sent on the new link before the server asks");
+        RecordingChunkOut Late(long connection) => new(connection, _here, RecordingOrders.Recording, 7, true, [1, 0, 0, 0]);
+        h.Expect(!rig.Around.Send(Late(1)) && rig.Relay.NextFrame(TimeSpan.FromMilliseconds(200)) is null, "a chunk made for the link that dropped is not handed to the one that came after it");
+        h.Expect(rig.Around.Send(Late(2)) && Sequence(rig.NextChunk()) == 7, "and one made for this link is");
         rig.Relay.Send(RecordingOrders.Start(elapsedMs: Elapsed(), fromMs: lastKeyframe.AtMs));
         byte[]? again = rig.NextChunk(), next = rig.NextChunk();
         h.Expect(Sequence(again) == 0 && Sequence(next) == 1 && ReadChunk.Of(again.AsSpan(76))!.Pictures[0].Number == lastKeyframe.Number, "asked, it goes on, numbered from 0 again, from the keyframe the server named");
@@ -237,7 +259,7 @@ internal static class ScreenRecordingSessionTests
                 _connection, tenant, Indicator,
                 sink => new CaptureService(new LiveVideoTests.NoSource(), () => displays, sink, tenant, () => _connection.Device ?? Guid.Empty, TimeProvider.System, TimeSpan.FromHours(1)),
                 line => { lock (Log) { Log.Add(line); } },
-                recording: around => Service = new ScreenRecording(Screen, around with { MainDisplay = () => "1" }, ticking ? TimeProvider.System : null));
+                recording: around => Service = new ScreenRecording(Screen, (Around = around) with { MainDisplay = () => MainDisplay }, ticking ? TimeProvider.System : null));
             _running = _connection.RunAsync(_stop.Token);
             Hello = LiveVideoTests.Until(Relay, "hello");
         }
@@ -249,6 +271,11 @@ internal static class ScreenRecordingSessionTests
         public FakeRecordedScreen Screen { get; } = new(() => Environment.TickCount64);
 
         public ScreenRecording Service { get; private set; } = null!;
+
+        /// <summary>What the session gave the recording.</summary>
+        public RecordingSurroundings Around { get; private set; } = null!;
+
+        public string MainDisplay { get; set; } = "1";
 
         public AgentSession Session { get; }
 
@@ -333,6 +360,8 @@ internal static class ScreenRecordingSessionTests
     {
         private volatile bool _shown;
 
+        public event Action? DisplaysChanged;
+
         public Action? OnClear { get; set; }
 
         public bool Refuses { get; set; }
@@ -342,6 +371,8 @@ internal static class ScreenRecordingSessionTests
         public bool IsShowing => _shown;
 
         public bool ShowsNow => _shown && !Hidden;
+
+        public void SayDisplaysChanged() => DisplaysChanged?.Invoke();
 
         public void Show(IndicatorContent content) => _shown = !Refuses ? true : throw new IndicatorException("refused by the test");
 

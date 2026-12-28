@@ -24,6 +24,8 @@ The rules the agent is built to keep:
   sent to the school's server for the teacher: nothing on the computer keeps it, writes it down or works out what was said, and
   nothing is sent while the screen is locked. The server holds an exam's last five minutes in memory and keeps them only if the teacher
   flags a moment. A student who says no is never listened to.
+- **In an assessment room it holds the last five minutes of the main display in memory**, on the school's server's request, and sends them
+  only when a teacher flags a moment. It never writes them to a disk, and lets go of them when the student is released.
 - **It is installed by a parent**, who reads a plain-language disclosure and consents before anything is captured. It
   installs for one Windows user, needs no administrator rights and can be removed from Settings > Apps at any time.
 - **It never locks the computer or takes it away from the child**, and it does not act on the computer uninvited. The only
@@ -91,7 +93,29 @@ Enhanced screen view is live video of the main display, which a teacher may open
 computer's own hardware encoder makes it, only for the room the computer is in, at most 3,840 pixels wide, 15 frames and 2,000,000
 bits a second. The bar says "Enhanced screen view is on" before it starts and until it has stopped, also when made smaller, and it
 stops when the teacher closes it, before a release is confirmed, at once on a lost connection (never resumed) and after ten and a half
-minutes at most. A computer with no hardware encoder offers no video and tells the school so. Nothing is recorded on the computer.
+minutes at most. A computer with no hardware encoder offers no video and tells the school so. Enhanced screen view itself is never recorded.
+
+## A flagged moment, as video
+
+In an assessment room, for a family whose consent names it, the school's server asks the agent to keep the last five minutes of the main
+display. The agent makes video of it on the hardware encoder, at most 1,920 pixels wide, ten pictures a second and 800,000 bits a second, a
+picture only when the screen changed and one a second while it is still, and holds it in this computer's memory: five minutes, and
+after a flag what has still to be sent and stored, never more than 32 MB. **When a teacher flags, it sends what it holds and what comes after,
+until the teacher stops.** When nobody flags, nothing of it leaves the computer. Two chunks at the most are on their way at once, so a heartbeat is
+never behind more, and a connection that drops loses nothing that is still held.
+
+It is let go of before a release is confirmed, on a withdrawal, on an uninstall, at a sign-out and when the agent ends. Nothing is added
+while the screen is locked or while the bar is not on it, and a supervised study room has none of it, whatever the server asks.
+
+**It is never written to a disk by the agent**, and what is held is in memory locked in place (`VirtualLock`), which Windows does not write to
+its page file; memory that Windows will not lock is not used. What that does not cover, said plainly: hibernation writes the whole of a
+computer's memory to its drive, and only the drive's own encryption protects that; a picture that is being made or sent is in ordinary
+memory for a moment; and a debugger that somebody set up on the computer can read any program of theirs. The agent asks Windows for no crash report
+and no dump of its own processes.
+
+A graphics driver that crashes the agent while it records does not do it twice: the supervisor starts the agent again, supervision goes on with
+still pictures, that version records no more on that computer and a teacher who flags is told that the computer could not make the
+video. A computer with no hardware encoder never offers it.
 
 ## What it reports about the computer
 

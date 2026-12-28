@@ -304,6 +304,7 @@ internal static class RunModelTests
             Process restarting = Start(supervisor, With(agent, "restarts.count", "1,1,0"));
             h.Expect(Ended(restarting, 30_000) && restarting.ExitCode == ExitCodes.Clean, "the supervisor stops cleanly after the agent's clean exit");
             h.Equal(Lines(Counted("restarts.count")), 3, "the agent was started three times: two crashes, each restarted, then the clean stop");
+            h.Equal(string.Join(", ", File.ReadAllLines(Counted("restarts.count"))), "run, run after 1, run after 1", "and each one but the first was told how the one before it ended (W59-S2-AC6)");
             string written = Shared(supervisorLog);
             h.Expect(Occurrences(written, "exited with code 1") == 2 && written.Contains("stopped cleanly", StringComparison.Ordinal), "with a line in the supervisor's log for every exit");
             h.Expect(!written.Contains("unexpected error", StringComparison.Ordinal), "and no unexpected error in it");

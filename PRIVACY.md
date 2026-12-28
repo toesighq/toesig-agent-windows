@@ -1,6 +1,6 @@
 # Privacy policy: Toesig Agent for Windows
 
-Effective 27 December 2026. Published by Toesig (Pty) Ltd, a company registered in South Africa (2026/959034/07), Cape Town.
+Effective 28 December 2026. Published by Toesig (Pty) Ltd, a company registered in South Africa (2026/959034/07), Cape Town.
 
 This policy covers the program in this repository, the Toesig Agent for Windows: the small program a family installs on their
 child's Windows computer so that the child's school can supervise study at home. It is written from what the program's code
@@ -67,6 +67,13 @@ the notice they accepted.
 - enhanced screen view, live video of the main display: started by the school's server only in an assessment room and only while
   a teacher has it open, stopped by the program after ten and a half minutes at most and announced by the bar on the screen
   while it runs;
+- a video of the main display, only in an assessment room and only when a teacher flags a moment. While the student is in the room
+  the program keeps up to the last five minutes of that display in this computer's memory, when the school's server asks for it, and
+  goes on throwing the oldest away. When a teacher flags, it sends what it holds and what comes after, until the teacher stops, the
+  student is released or an hour has passed. If nobody flags, none of it is sent. Nothing is added while the screen is locked or
+  the bar on the screen is not there, though what was on the screen before a lock may still be on its way to the school
+  after it. All of it is let go of when the student is released, when consent is withdrawn and when the program ends. The student is
+  not told at the moment of a flag;
 - the applications in the taskbar, with their window titles only in a room whose settings collect titles, such as an assessment.
   In any other room the titles are read on the computer and dropped there before anything is sent, and an app known only by its
   window's title, as a Microsoft Store app can be when minimised, is listed without it;
@@ -93,7 +100,13 @@ the notice they accepted.
 
 - It never captures anything outside a room a teacher admitted the student to, and it never watches another Windows user's
   account on the same computer.
-- It never records the screen or the camera on the computer: pictures go to the school's server and are not written to disk.
+- It never writes a picture of the screen or the camera to the computer's disk. The minutes of the screen that it holds in an
+  assessment room are in memory that it asks Windows never to write to the page file, and it keeps none where Windows refuses. A
+  picture that is being made or sent passes through ordinary memory for a moment. **Hibernation is the exception**: when the
+  computer hibernates, Windows itself writes all of its memory to the drive, whatever any program does, and only the
+  drive's own encryption protects that.
+- It asks Windows to make no report and no copy of its memory if it crashes, so that a crash leaves no picture behind. A debugging tool
+  that somebody has set up on the computer themselves is outside its reach.
 - It never records sound on the computer, never works out what was said and never opens the microphone outside an exam, or in one
   while nobody listens.
 - It never records keystrokes or opens the student's files.
@@ -112,8 +125,10 @@ All of it for the signed-in Windows user only, in that user's own folders and se
 - In an exam, the student's own answer about the camera and the microphone, with the exam's number and the time, so that a program
   that starts again in the middle of that exam does not ask again and a no stays a no. It is deleted when the exam or the room ends;
   one left behind, by a computer switched off for example, counts for nothing after a day and is deleted when the program next starts.
-- Three small records of its own: an update that failed, so it is not tried again at once, and whether this computer's graphics
-  hardware can make live video and Windows can make sound for a teacher. While an update is being checked, its download too, removed
+- Four small records of its own: an update that failed, so it is not tried again at once; whether this computer's graphics
+  hardware can make live video and Windows can make sound for a teacher; and, while the screen is being held in an assessment room,
+  that it is, with the program's version, so that a graphics driver that crashes the program is not asked again. None of them holds
+  anything that was on the screen. While an update is being checked, its download too, removed
   when the check ends; one a shutdown or a sign-out interrupts stays in the user's temporary folder (`%TEMP%\toesig-updates`), which
   nothing removes yet.
 - In Windows' settings for that user: the entry that starts it at sign-in, its entry in Settings > Apps and its registration with

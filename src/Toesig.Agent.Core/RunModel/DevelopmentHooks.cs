@@ -56,6 +56,18 @@ public static class DevelopmentHooks
     public static bool CrashIn(string program) => Read("TOESIG_TEST_CRASH") == program;
 
     /// <summary>
+    /// The crash of a graphics driver, where the test planted one ("recording", W59-S2-AC6): the processor sent to an address that holds
+    /// nothing, outside anything of ours, which no handler here can catch and which ends the process with Windows' own code for it.
+    /// </summary>
+    public static unsafe void CrashAsADriver()
+    {
+        if (CrashIn("recording"))
+        {
+            ((delegate* unmanaged<void>)0x10)();
+        }
+    }
+
+    /// <summary>
     /// Whether the test says the session is ending: while the file it names exists, so a test can end a session and let it go on
     /// again, and a planted end-of-session notice is taken as confirmed meanwhile.
     /// </summary>
@@ -94,7 +106,7 @@ public static class DevelopmentHooks
         }
     }
 
-    /// <summary>The exit code for this run of the agent, from a planted list and a file counting the runs; null when none.</summary>
+    /// <summary>The exit code for this run of the agent, from a planted list and a file counting the runs, each with the arguments it was started with; null when none.</summary>
     public static int? NextExitCode()
     {
         if (Read("TOESIG_TEST_EXIT_CODES") is not { } list || Read("TOESIG_TEST_COUNTER") is not { } counter)
@@ -102,7 +114,7 @@ public static class DevelopmentHooks
             return null;
         }
 
-        File.AppendAllText(counter, "run\n");
+        File.AppendAllText(counter, string.Join(' ', ["run", .. Environment.GetCommandLineArgs().Skip(1)]) + "\n");
         int run = File.ReadAllLines(counter).Length - 1;
         string[] codes = list.Split(',');
         return int.Parse(codes[Math.Min(run, codes.Length - 1)], System.Globalization.CultureInfo.InvariantCulture);
@@ -129,6 +141,10 @@ public static class DevelopmentHooks
     public static string? BrowserHookNames => null;
 
     public static bool CrashIn(string program) => false;
+
+    public static void CrashAsADriver()
+    {
+    }
 
     public static bool SessionEnding => false;
 

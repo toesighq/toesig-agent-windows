@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Toesig.Agent.Core.Capture;
+using Toesig.Agent.Core.Capture.Windows;
 
 namespace Toesig.Agent.Tests;
 
@@ -125,6 +126,12 @@ internal static class CaptureServiceTests
         failSource.Interrupt = true;
         Step(failClock, TimeSpan.FromSeconds(2));
         h.Expect(failSink.Reports.Count(r => r.Contains("interrupted", StringComparison.Ordinal)) == 1 && failures.IsInterrupted, "an interruption after it: said once, and the beat can say locked");
+        (failSource.Interrupt, failSource.NothingYet) = (false, true);
+        Step(failClock, TimeSpan.FromSeconds(2));
+        Step(failClock, TimeSpan.FromSeconds(2));
+        h.Expect(failSink.Reports.Count(r => r == "no picture yet on display 0: Windows has drawn nothing on it since capture began") == 1 && failSink.Reports.Count(r => r.StartsWith("capture failed", StringComparison.Ordinal)) == 1, "a display Windows has drawn nothing on yet: said once, and as that rather than as a failure (W60-S5-AC4, O25)");
+        failSource.Interrupt = true;
+        Step(failClock, TimeSpan.FromSeconds(2));
         failing.Release();
         Step(failClock, TimeSpan.FromSeconds(2));
         h.Expect(!failures.IsInterrupted, "and once the membership is released, though nobody stopped capture, the beat no longer says locked");
@@ -235,6 +242,8 @@ internal static class CaptureServiceTests
 
         public bool Interrupt { get; set; }
 
+        public bool NothingYet { get; set; }
+
         public ICaptureSurface Capture(int displayIndex, CaptureScope scope, int maximumWidth)
         {
             Interlocked.Increment(ref _captures);
@@ -246,6 +255,11 @@ internal static class CaptureServiceTests
             if (Interrupt)
             {
                 throw new CaptureInterruptedException();
+            }
+
+            if (NothingYet)
+            {
+                throw new NoPictureYetException();
             }
 
             return GapOn.Contains(displayIndex) ? throw new NoStudyWindowException() : new Surface(Level);

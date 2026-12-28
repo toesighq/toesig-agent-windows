@@ -190,9 +190,28 @@ internal static class IndicatorTests
         Volatile.Write(ref wide, 1000);
         NativeMethods.SendMessageW(indicator.Handle, DisplayChange, new IntPtr(32), new IntPtr((700 << 16) | 1000));
         h.Expect(Eventually.Reaches(() => There(left) ? 1 : 0, 1), "and where the student left it again once the display is as it was");
-        NativeMethods.ShowWindow(indicator.Handle, 6);
+        // What the recording asks (W59-S2-AC5), looked at while the interface thread is held, so the watchdog has not yet put it back.
+        IntPtr bar = indicator.Handle;
+        (bool Shown, bool Minimised, bool Cloaked) saw = ui.Run(() =>
+        {
+            bool shown = indicator.ShowsNow;
+            NativeMethods.ShowWindow(bar, 6);
+            bool minimised = indicator.ShowsNow;
+            NativeMethods.ShowWindow(bar, 4);
+            int on = 1, off = 0;
+            _ = DwmSetWindowAttribute(bar, 13, ref on, sizeof(int));
+            bool cloaked = indicator.ShowsNow;
+            _ = DwmSetWindowAttribute(bar, 13, ref off, sizeof(int));
+            return (shown, minimised, cloaked);
+        });
+        h.Expect(saw.Shown && !saw.Minimised, "while it is minimised the recording is told that it is not there");
+        h.Expect(!saw.Cloaked, "and while Windows hides it by cloaking, though it calls the window visible");
+        NativeMethods.ShowWindow(bar, 6);
         h.Expect(Eventually.Reaches(() => indicator.ShowsNow && indicator.IsShowing ? 1 : 0, 1) && There(left), "minimised by another program, it is put back there too");
         indicator.Clear();
+        NativeMethods.ShowWindow(bar, 4);
+        h.Expect(NativeMethods.IsWindowVisible(bar) && !indicator.ShowsNow, "once cleared, its window shown by something else is not the banner");
+        NativeMethods.ShowWindow(bar, 0);
         indicator.Show(content);
         h.Expect(There(centre), "the next admission begins at the top centre");
     }
@@ -203,6 +222,10 @@ internal static class IndicatorTests
         NativeMethods.SystemParametersInfoW(0x0030, 0, ref area, 0);
         return area;
     }
+
+    [DllImport("dwmapi.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect

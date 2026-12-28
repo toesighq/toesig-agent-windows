@@ -1,6 +1,7 @@
 using Toesig.Agent.Core.Capture;
 using Toesig.Agent.Core.Capture.Windows;
 using Toesig.Agent.Core.Protocol;
+using Toesig.Agent.Core.RunModel;
 
 namespace Toesig.Agent.Core.Video;
 
@@ -236,6 +237,7 @@ public sealed class ScreenRecorder(IRecordingScreen screen, RecordingEncoders en
                     bool keyframe = Interlocked.Exchange(ref run.Keyframe, 0) == 1 || first || now - keyframeAt >= limits.KeyframeSeconds * 1000L;
                     time = Math.Max((now - started) * TimeSpan.TicksPerMillisecond, time + 1);
                     encoder.Encode(last, time, keyframe);
+                    DevelopmentHooks.CrashAsADriver();
                     (first, encodedAt, failures) = (false, now, 0);
                     if (keyframe)
                     {
