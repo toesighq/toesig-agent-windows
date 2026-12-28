@@ -4,10 +4,12 @@ using System.Text;
 using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
+using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 using Toesig.Agent.Core.Configuration;
 using Toesig.Agent.Core.Diagnostics;
 using Toesig.Agent.Core.RunModel;
+using Toesig.Agent.Core.Setup;
 
 namespace Toesig.Agent.Tests;
 
@@ -275,22 +277,24 @@ internal static class RunModelTests
             return hooks;
         }
 
-        Process Start(string path, Dictionary<string, string> environment)
+        Process Start(string path, Dictionary<string, string> environment) =>
+            StartAs(new ProcessStartInfo(path) { UseShellExecute = false, CreateNoWindow = true }, environment);
+
+        Process StartAs(ProcessStartInfo start, Dictionary<string, string> environment)
         {
-            var start = new ProcessStartInfo(path) { UseShellExecute = false, CreateNoWindow = true };
             foreach ((string name, string value) in environment)
             {
                 start.Environment[name] = value;
             }
 
-            Process process = Process.Start(start) ?? throw new InvalidOperationException($"{Path.GetFileName(path)} did not start");
+            Process process = Process.Start(start) ?? throw new InvalidOperationException($"{Path.GetFileName(start.FileName)} did not start");
             started.Add(process);
 
             // Put in the job the moment it starts. A .NET program takes tens of milliseconds to reach its first line, so nothing it
             // starts can get out first; one that could not be put in, and is still running, is a failed check at the end.
             if (!job.Add(process) && !process.HasExited)
             {
-                outsideJob.Add(Path.GetFileName(path));
+                outsideJob.Add(Path.GetFileName(start.FileName));
             }
 
             return process;
@@ -345,6 +349,31 @@ internal static class RunModelTests
             h.Expect(Shared(supervisorLog).Contains("another supervisor is already running", StringComparison.Ordinal), "saying why in its log");
             File.WriteAllText(Counted("once.release"), "");
             h.Expect(Ended(chief, 15_000) && Lines(Counted("once.count")) == 1, "and the first goes on, its agent started once");
+
+            // @ac(W61-S12-AC1) Setup's own start of Toesig, with the entry in a key of this run's: the real supervisor starts from what the
+            // entry holds and starts its agent; and a second start, as a sign-in or setup run again would make, leaves one.
+            string keyName = @"Software\Toesig\Tests\" + Guid.NewGuid().ToString("N");
+            try
+            {
+                using RegistryKey entry = Registry.CurrentUser.CreateSubKey(keyName);
+                StartupEntry.Write(entry, supervisor);
+                Dictionary<string, string> first = With(agent, "first-start.count", "0", release: "first-start.release", logs: Counted("first-start"));
+                var made = new List<Process>();
+                var startLines = new List<string>();
+                var clock = Stopwatch.StartNew();
+                FirstStartOutcome AfterSetup() => FirstStart.Run(SetupStep.Done, entry, supervisor, Elevation.Now, EndOfSession.SessionIsEnding, start => made.Add(StartAs(start, first)), new NothingShown(startLines), startLines.Add);
+
+                FirstStartOutcome outcome = AfterSetup();
+                bool agentRuns = WaitFor(() => Lines(Counted("first-start.count")) == 1, TimeSpan.FromSeconds(10));
+                h.Expect(outcome == FirstStartOutcome.Started && agentRuns, $"setup finished: the program its startup entry names runs, and the agent with it, {clock.Elapsed.TotalSeconds:0.0} seconds later with nobody signing out");
+                h.Expect(AfterSetup() == FirstStartOutcome.Started && Ended(made[^1], 10_000) && made[^1].ExitCode == ExitCodes.Clean && !made[0].HasExited && Lines(Counted("first-start.count")) == 1, "and started once more, as at a sign-in, the second stops at once: one supervisor and one agent");
+                File.WriteAllText(Counted("first-start.release"), "");
+                h.Expect(Ended(made[0], 15_000), "the one that ran until it was let go");
+            }
+            finally
+            {
+                Registry.CurrentUser.DeleteSubKeyTree(keyName, throwOnMissingSubKey: false);
+            }
 
             // The lock-held code answered by the supervisor's slow retry, end to end (the wait shortened by the hook).
             Process retrying = Start(supervisor, With(agent, "retried.count", "75,0"));
@@ -520,6 +549,12 @@ internal static class RunModelTests
                 // A file still briefly held: the folder is left in the temporary folder, and the checks above stand.
             }
         }
+    }
+
+    // Nothing is to be shown by a start that went well; anything that is would be a line of its own in the record.
+    private sealed class NothingShown(List<string> said) : ILaunchNotice
+    {
+        public void Show(string title, string message) => said.Add("shown: " + title);
     }
 
     // Whether the process ended within the limit. One still running then is ended here, with everything it started, so a failing

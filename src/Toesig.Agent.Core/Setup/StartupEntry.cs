@@ -116,6 +116,22 @@ public static class StartupEntry
         }
     }
 
+    /// <summary>
+    /// The program this user's entry starts, exactly as the entry names it, when that is <paramref name="supervisor"/> with nothing after it;
+    /// null for no entry, one that starts something else and one Windows will not let be read (W61-S12).
+    /// </summary>
+    internal static string? ProgramStarted(RegistryKey root, string supervisor)
+    {
+        try
+        {
+            return Read(root) is { } command && Starts(command, supervisor) && Writable(command[1..^1]) ? command[1..^1] : null;
+        }
+        catch (Exception error) when (error is System.Security.SecurityException or UnauthorizedAccessException or IOException)
+        {
+            return null;
+        }
+    }
+
     // Whether an entry's command is the quoted path of this supervisor, the form Write gives it, the two paths compared in full and in any case.
     private static bool Starts(string? command, string supervisor)
     {

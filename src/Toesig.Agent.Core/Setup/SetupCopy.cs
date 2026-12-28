@@ -170,7 +170,8 @@ public static class SetupCopy
 
     public const string DoneTitle = "Toesig is set up";
 
-    public const string DoneBody = "Toesig will start when you sign in to Windows. It captures nothing until your child's teacher admits this computer to a school session.";
+    /// <summary>The last page. Until W61-S12 it said that Toesig starts at a sign-in, which sent a family out of Windows and back.</summary>
+    public const string DoneBody = "Toesig starts when you close this window, and by itself whenever you sign in to Windows. It captures nothing until your child's teacher admits this computer to a school session.";
 
     public const string StartAgain = "Your child's school no longer recognises this computer's enrolment. Please enter a code from the school again.";
 

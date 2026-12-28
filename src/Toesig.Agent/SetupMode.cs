@@ -113,7 +113,8 @@ internal static class SetupMode
             window.Show();
         });
         closed.Wait();
-        log.Write(flow.Step == SetupStep.Done ? "setup finished: the agent starts at the next sign-in" : $"setup was closed at {flow.Step}; reopened, it resumes from the credential and the server");
+        // Set up whole, Toesig starts now, as the startup entry will at every sign-in; closed before its end, nothing does (W61-S12).
+        _ = FirstStart.ForUser(flow.Step, AppContext.BaseDirectory, notice, log.Write);
         return Finished;
     }
 }
