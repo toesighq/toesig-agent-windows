@@ -15,7 +15,7 @@ using Toesig.Agent.Core.Video;
 namespace Toesig.Agent.Tests;
 
 /// <summary>
-/// @ac(W59-S2-AC2, W59-S2-AC3, W59-S2-AC4, W59-S2-AC5) The recording through the session and a real socket, as the server's messages arrive
+/// @ac(W59-S2-AC2) @ac(W59-S2-AC3) @ac(W59-S2-AC4) @ac(W59-S2-AC5) The recording through the session and a real socket, as the server's messages arrive
 /// (ADR-0111, ADR-0120): offered in the hello; kept only for the student admitted, in an assessment room and under the banner; let go of
 /// before a release is acknowledged; two chunks on their way while the heartbeat goes on; and a link that drops and comes back with nothing
 /// lost. The screen is a stand-in, and nothing is captured. Development build, for the test's trust anchor.

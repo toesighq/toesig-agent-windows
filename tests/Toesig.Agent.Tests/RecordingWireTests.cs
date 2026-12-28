@@ -7,7 +7,7 @@ using Toesig.Agent.Core.Video;
 namespace Toesig.Agent.Tests;
 
 /// <summary>
-/// @ac(W59-S2-AC1, W59-S2-AC3) A recording's messages and chunks as protocol 1.19 says them (ADR-0111), byte for byte as the protocol
+/// @ac(W59-S2-AC1) @ac(W59-S2-AC3) A recording's messages and chunks as protocol 1.19 says them (ADR-0111), byte for byte as the protocol
 /// package's own encoder wrote them and as the macOS agent's tests hold them: an order outside the contract's bounds refused by the schema
 /// copy, and what is taken held to its ceilings once more.
 /// </summary>

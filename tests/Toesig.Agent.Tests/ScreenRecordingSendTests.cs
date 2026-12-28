@@ -4,7 +4,7 @@ using Toesig.Agent.Core.Video;
 namespace Toesig.Agent.Tests;
 
 /// <summary>
-/// @ac(W59-S2-AC3, W59-S2-AC4) What is sent of the held screen, as the macOS agent's tests hold it (ADR-0111): a flag sends what is held,
+/// @ac(W59-S2-AC3) @ac(W59-S2-AC4) What is sent of the held screen, as the macOS agent's tests hold it (ADR-0111): a flag sends what is held,
 /// oldest first, and goes on; a stop sends what came before it and the last chunk says so; at most two chunks are on their way for all
 /// recordings together; what the server has taken is held until it is stored; and a link that drops loses nothing that is held.
 /// </summary>

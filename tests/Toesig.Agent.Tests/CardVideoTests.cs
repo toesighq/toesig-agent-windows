@@ -8,7 +8,7 @@ using Toesig.Agent.Core.Video.Windows;
 namespace Toesig.Agent.Tests;
 
 /// <summary>
-/// @ac(W59-S1-AC1, W59-S2-AC6) The recording's pictures made on the graphics card (ADR-0120), from pictures these tests draw and put there
+/// @ac(W59-S1-AC1) @ac(W59-S2-AC6) The recording's pictures made on the graphics card (ADR-0120), from pictures these tests draw and put there
 /// themselves: nothing is captured. The card's own conversion is held to the processor's, which the live video tests hold to BT.709, the
 /// pointer is drawn as it is there, and the hardware encoder takes the pictures where they are and makes what the server accepts. A computer
 /// whose card or encoder will not do it says so and skips off CI, as the recording itself goes through memory there.

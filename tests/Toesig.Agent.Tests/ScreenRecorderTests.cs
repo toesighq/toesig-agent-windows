@@ -6,7 +6,7 @@ using Toesig.Agent.Core.Video;
 namespace Toesig.Agent.Tests;
 
 /// <summary>
-/// @ac(W59-S1-AC1, W59-S2-AC1, W59-S2-AC5, W59-S2-AC6) The recording's own thread, between a screen and an encoder that are stand-ins and
+/// @ac(W59-S1-AC1) @ac(W59-S2-AC1) @ac(W59-S2-AC5) @ac(W59-S2-AC6) The recording's own thread, between a screen and an encoder that are stand-ins and
 /// refuse what Windows refuses (ADR-0120): a still screen once a second, nothing of a locked one, not even what was taken as it locked; a
 /// display that changes size; a card that fails, once and for good; a driver that hangs while it opens or never lets go; and the crash
 /// guard told of every turn's beginning and end. Its time is the computer's own, so what is checked is order and bounds, not moments.

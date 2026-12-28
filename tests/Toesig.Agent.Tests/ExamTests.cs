@@ -89,6 +89,7 @@ internal static class ExamTests
         // @ac(W60-S3-AC1) D322: the server's word that the student allowed the camera opened it until W60, on an agent that started again
         // with no record of the answer (ADR-0094's proposed amendment). Now the child is asked, and nothing is open or said to be meanwhile
         // (what is kept on this computer, and followed, is MicrophoneQuestionTests').
+        // @ac(W44-S2-AC2) What stands of it: with no answer there is no microphone, nobody may listen and the notice says that it is off.
         (ExamController resumed, Fakes again) = Make();
         again.Hold = new TaskCompletionSource<ExamGrant?>(TaskCreationOptions.RunContinuationsAsynchronously);
         Task<ExamStarted?> back = resumed.StartAsync(new ExamStart(_session, _membership, _startEffects, true), _held);

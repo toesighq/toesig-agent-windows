@@ -6,7 +6,7 @@ using Toesig.Agent.Core.Video.Windows;
 namespace Toesig.Agent.Tests;
 
 /// <summary>
-/// @ac(W59-S2-AC1, W59-S2-AC2, W59-S2-AC5) What is held of the screen, as the macOS agent's tests hold it (ADR-0111, ADR-0120): the last
+/// @ac(W59-S2-AC1) @ac(W59-S2-AC2) @ac(W59-S2-AC5) What is held of the screen, as the macOS agent's tests hold it (ADR-0111, ADR-0120): the last
 /// five minutes, whole keyframe groups at a time and no more than may be; nothing from behind a locked screen or from a screen without its
 /// banner; all of it let go of when the membership ends, whoever forgot to say so; and in memory that Windows was asked about.
 /// </summary>
