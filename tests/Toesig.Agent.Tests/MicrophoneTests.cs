@@ -19,7 +19,7 @@ using Toesig.Agent.Surfaces;
 namespace Toesig.Agent.Tests;
 
 /// <summary>
-/// @ac(W57-S3-AC1) @ac(W57-S3-AC2) @ac(W57-S3-AC3) @ac(W57-S3-AC4) @ac(W35-S11-AC4) @ac(W35-S11-AC5) The exam's microphone on Windows: open
+/// @ac(W57-S3-AC1) @ac(W57-S3-AC2) @ac(W57-S3-AC3) @ac(W57-S3-AC4) @ac(W35-S11-AC4) @ac(W35-S11-AC5) @ac(W60-S2-AC1) The exam's microphone on Windows: open
 /// only while a teacher listens, behind a door of its own asked before the device is touched and again before a sample is kept; closed at
 /// once by whatever ends the listening, also while it is still opening, and never said to be closed before Windows has let go; nothing heard
 /// behind a lock or out of the notice's sight sent then or later; and a failure said once, in a fixed sentence. With a stand-in that refuses
@@ -45,6 +45,7 @@ internal static class MicrophoneTests
         Errors(h);
         Doors(h);
         Controlled(h);
+        ToldWhy(h);
 #if TOESIG_DEVELOPMENT
         string folder = Path.Combine(Path.GetTempPath(), "toesig-microphone-" + Guid.NewGuid().ToString("N"));
         _ = Directory.CreateDirectory(folder);
@@ -759,6 +760,82 @@ internal static class MicrophoneTests
         }
     }
 
+    private static void ToldWhy(Harness h)
+    {
+        h.Section("a teacher who hears silence is told why: the reason at the first sound thrown away, again every five seconds, a change no sooner than two seconds after the last thing said, and that it is over, once (W60-S2-AC1, ADR-0116)");
+
+        const ListenDiscard Locked = ListenDiscard.ScreenLocked, Covered = ListenDiscard.NoticeOutOfSight, Over = ListenDiscard.None;
+
+        // Each step so many quarters of a second long, and what has been said by its end: at which quarter, counted from the opening, and what.
+        foreach ((string what, (bool Lock, bool Cover, int Quarters)[] steps, (int, ListenDiscard)[] expected) in new (string, (bool, bool, int)[], (int, ListenDiscard)[])[]
+        {
+            ("nothing thrown away for ten seconds: nothing is said", [(false, false, 40)], []),
+            ("the screen locked for eleven seconds: said at once, again at five and at ten, and over once it is heard again, a quarter of a second after it is in sight", [(false, false, 2), (true, false, 44), (false, false, 30)], [(3, Locked), (23, Locked), (43, Locked), (51, Over)]),
+            ("the notice covered for three seconds", [(false, false, 1), (false, true, 12), (false, false, 30)], [(2, Covered), (15, Over)]),
+            ("both at once: the lock, since a notice behind it is out of sight because of it", [(false, false, 1), (true, true, 4)], [(2, Locked)]),
+            ("a lock that comes over a covered notice: the change is said, two seconds after the last thing said", [(false, true, 2), (true, true, 10)], [(1, Covered), (9, Locked)]),
+            ("a window that flickers over it four times in two seconds: said once, and that it is over once", [(false, true, 1), (false, false, 1), (false, true, 1), (false, false, 1), (false, true, 1), (false, false, 1), (false, true, 1), (false, false, 30)], [(1, Covered), (9, Over)]),
+            ("covered again within two seconds of being over: said when the two seconds are up", [(false, true, 9), (false, false, 2), (false, true, 10)], [(1, Covered), (11, Over), (19, Covered)]),
+        })
+        {
+            using var exam = new Exam(opening: false);
+            string? refused = exam.Controller.Listen(exam.Session, "span-1");
+            var said = new List<(int, ListenDiscard)>();
+            int quarter = 0;
+            foreach ((bool locked, bool covered, int quarters) in steps)
+            {
+                exam.Situation.Lock.Locked = locked;
+                exam.Covered = covered;
+                for (int i = 0; i < quarters; i++)
+                {
+                    int before = exam.Discards.Count;
+                    exam.Situation.Next(exam.Microphone);
+                    quarter++;
+                    said.AddRange(exam.Discards.Skip(before).Select(told => (quarter, told.Reason)));
+                }
+            }
+
+            h.Expect(refused is null && said.SequenceEqual(expected) && exam.Discards.All(told => told.Exam == exam.Session && told.Span == "span-1") && exam.Microphone.IsOn, $"{what} ({string.Join(", ", said)})");
+        }
+
+        using (var exam = new Exam(opening: false))
+        {
+            // Another span, asked while the first one's microphone is still open and heard nothing of: it begins with nothing said.
+            _ = exam.Controller.Listen(exam.Session, "span-1");
+            exam.Covered = true;
+            exam.Situation.Next(exam.Microphone, 2);
+            exam.Covered = false;
+            string? second = exam.Controller.Listen(exam.Session, "span-2");
+            exam.Covered = true;
+            exam.Situation.Next(exam.Microphone);
+            h.Expect(second is null && exam.Discards.SequenceEqual([(exam.Session, "span-1", Covered), (exam.Session, "span-2", Covered)]), "a new listening begins with nothing said, so one whose sound is thrown away says so at once, under its own span");
+            exam.Controller.MicrophoneHeard(new Earlier(), Locked, TimeSpan.FromHours(1));
+            h.Equal(exam.Discards.Count, 2, "what an opening before this one still says of its own sound is not said of this one");
+            exam.Controller.StopListening("span-2");
+            exam.Covered = false;
+            _ = Off(exam.Microphone);
+            h.Equal(exam.Discards.Count, 2, "and once it has closed nothing more is said, not even that it is over");
+        }
+
+        using (var exam = new Exam(opening: false))
+        {
+            exam.Situation.Lock.Throws = true;
+            string? shut = exam.Controller.Listen(exam.Session, "span-1");
+            h.Expect(shut == MicrophoneCopy.Locked && exam.Discards.Count == 0, "one that begins behind a lock does not open, and its refusal says why, so nothing is said to be thrown away");
+        }
+
+        Guid session = Guid.NewGuid();
+        string span = Guid.NewGuid().ToString("D");
+        foreach ((ListenDiscard reason, string word) in new[] { (Locked, "screen_locked"), (Covered, "notice_out_of_sight"), (Over, "none") })
+        {
+            byte[] message = ExamWire.ListenDiscarding(_tenant, _device, session, span, reason);
+            using var read = System.Text.Json.JsonDocument.Parse(message);
+            string[] names = [.. read.RootElement.EnumerateObject().Select(field => field.Name)];
+            h.Expect(read.RootElement.GetProperty("reason").GetString() == word && read.RootElement.GetProperty("spanId").GetString() == span && ExamWire.Problem(message, "ListenDiscarding") is null, $"{word}: a message that meets the schema copy");
+            h.Expect(names.SequenceEqual(["type", "tenantId", "deviceId", "protocolVersion", "examSessionId", "spanId", "reason"]), "with the fields the relay takes and no other, so never which window it was");
+        }
+    }
+
 #if TOESIG_DEVELOPMENT
     private static readonly Guid _member = Guid.Parse("ccddeeff-0011-4223-8445-566778899aab");
 
@@ -843,6 +920,27 @@ internal static class MicrophoneTests
 
         relay.Send(Stop(first, "span-1"));
         h.Expect(Off(microphone) && Quiet(relay, null), "listenStop: closed, and nothing more comes");
+
+        // As a server names a span (W60-S2-AC1): told as soon as the lock has something thrown away, and that it is over.
+        string told = Guid.NewGuid().ToString("D");
+        relay.Send(Listen(first, told));
+        _ = Sound(relay);
+        screen.Locked = true;
+        string? why = LiveVideoTests.Until(relay, "listenDiscarding");
+        screen.Locked = false;
+        string? heardAgain = LiveVideoTests.Until(relay, "listenDiscarding");
+
+        // Another test's window, in a run beside this one, may lie over the notice for a moment: what is waited for is that it is over.
+        for (int i = 0; i < 10 && heardAgain is not null && LiveVideoTests.Field(heardAgain, "reason") != "none"; i++)
+        {
+            heardAgain = LiveVideoTests.Until(relay, "listenDiscarding");
+        }
+
+        h.Expect(why is not null && LiveVideoTests.Field(why, "spanId") == told && LiveVideoTests.Field(why, "examSessionId") == first.ToString("D") && LiveVideoTests.Field(why, "reason") == "screen_locked" && LiveVideoTests.Field(why, "protocolVersion") == "1.20" && ExamWire.Problem(Encoding.UTF8.GetBytes(why), "ListenDiscarding") is null, "the screen locked while a teacher listens: the relay is told that what is heard is thrown away, and why, naming the span");
+        h.Expect(heardAgain is not null && LiveVideoTests.Field(heardAgain, "reason") == "none" && LiveVideoTests.Field(heardAgain, "spanId") == told, "and unlocked, that it is over");
+        relay.Send(Stop(first, told));
+        _ = Off(microphone);
+        _ = Quiet(relay, null);
 
         source.OpenFails = unchecked((int)0x8889000A);
         relay.Send(Listen(first, "span-2"));
@@ -1200,13 +1298,15 @@ internal static class MicrophoneTests
         {
             Situation = new Situation { Source = new StandInMicrophones { HoldOpen = opening ? new ManualResetEventSlim() : null } };
             ExamController? controller = null;
-            Microphone = Situation.Make(patience: TimeSpan.FromSeconds(10), letGo: TimeSpan.FromMilliseconds(200), sight: () => controller is { SaysMayListen: true } && Notice.IsShowing ? NoticeSight.Seen : NoticeSight.Gone);
+            Microphone = Situation.Make(patience: TimeSpan.FromSeconds(10), letGo: TimeSpan.FromMilliseconds(200), sight: () => controller is { SaysMayListen: true } && Notice.IsShowing ? Covered ? NoticeSight.Unseen : NoticeSight.Seen : NoticeSight.Gone);
             Controller = controller = new ExamController(Notice, new NotYetBuilt(), Microphone, new Answering(() => Answer, () =>
             {
                 Asked++;
                 WhileAsked?.Invoke();
             }), () => (PrivacyState.Allowed, PrivacyState.Allowed), () => "Greenside High");
             Microphone.StoppedOnItsOwn += Controller.MicrophoneStopped;
+            Microphone.Heard += Controller.MicrophoneHeard;
+            Controller.ListeningDiscarded += (exam, span, reason) => Discards.Add((exam, span, reason));
             Controller.ListeningFailed += (exam, span, why) => Failures.Add((exam, span, why));
             _ = Controller.StartAsync(new ExamStart(Session, Situation.Membership!.Id, [ExamController.CameraIndicatorShow], false), _ => true).GetAwaiter().GetResult();
         }
@@ -1230,6 +1330,11 @@ internal static class MicrophoneTests
         public (bool MayListen, string Line) SaidWhileAsked { get; set; }
 
         public Told<(Guid Exam, string Span, string Why)> Failures { get; } = new();
+
+        /// <summary>Whether something lies over the notice.</summary>
+        public volatile bool Covered;
+
+        public Told<(Guid Exam, string Span, ListenDiscard Reason)> Discards { get; } = new();
 
         public void Dispose()
         {

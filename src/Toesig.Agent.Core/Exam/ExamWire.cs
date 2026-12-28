@@ -4,8 +4,8 @@ using Toesig.Agent.Core.Membership;
 
 namespace Toesig.Agent.Core.Exam;
 
-/// <summary>What the agent tells the relay about an exam (W35-S11): the grant, each acknowledgement, a listening span it could not open, and
-/// the camera stopping itself (W35-S21).</summary>
+/// <summary>What the agent tells the relay about an exam (W35-S11): the grant, each acknowledgement, a listening span it could not open, why
+/// what a teacher listens to is thrown away (W60-S2), and the camera stopping itself (W35-S21).</summary>
 public static class ExamWire
 {
     public static byte[] StartAck(Guid tenant, Guid device, Guid examSession, EffectOutcome outcome) => Ack("examStartAck", tenant, device, examSession, outcome);
@@ -37,6 +37,17 @@ public static class ExamWire
         });
     }
 
+    /// <summary>Why what the microphone hears for this listening is thrown away, or that it is sent again (protocol 1.20, ADR-0116).</summary>
+    public static byte[] ListenDiscarding(Guid tenant, Guid device, Guid examSession, string spanId, ListenDiscard reason)
+    {
+        ArgumentNullException.ThrowIfNull(spanId);
+        return Build("listenDiscarding", tenant, device, examSession, writer =>
+        {
+            writer.WriteString("spanId", spanId);
+            writer.WriteString("reason", Wire(reason));
+        });
+    }
+
     /// <summary>The exam's camera stopped itself (protocol 1.17, ADR-0093): the reason alone, from the protocol's list.</summary>
     public static byte[] CameraStopped(Guid tenant, Guid device, Guid examSession, CameraStopReason reason) =>
         Build("cameraStopped", tenant, device, examSession, writer => writer.WriteString("reason", Wire(reason)));
@@ -50,6 +61,15 @@ public static class ExamWire
         CameraStopReason.NoticeRemoved => "notice_removed",
         CameraStopReason.MembershipEnded => "membership_ended",
         CameraStopReason.CameraFailed => "camera_failed",
+        _ => throw new ArgumentOutOfRangeException(nameof(reason), reason, "not one of the protocol's reasons"),
+    };
+
+    // A word for each, that it is over included: the protocol has no null here.
+    private static string Wire(ListenDiscard reason) => reason switch
+    {
+        ListenDiscard.None => "none",
+        ListenDiscard.ScreenLocked => "screen_locked",
+        ListenDiscard.NoticeOutOfSight => "notice_out_of_sight",
         _ => throw new ArgumentOutOfRangeException(nameof(reason), reason, "not one of the protocol's reasons"),
     };
 
@@ -122,6 +142,12 @@ public sealed class NotYetBuilt : IExamNotice, IExamDevice, IExamMicrophone, IMi
     }
 
     public event Action<IMicrophoneOpening, string>? StoppedOnItsOwn
+    {
+        add { }
+        remove { }
+    }
+
+    public event Action<IMicrophoneOpening, ListenDiscard, TimeSpan>? Heard
     {
         add { }
         remove { }

@@ -31,7 +31,7 @@ internal static class RecordingWireTests
         h.Section("a chunk of a recording, byte for byte as the protocol package writes it (W59-S2-AC3)");
 
         ProtocolSchema schema = ProtocolSchema.Embedded;
-        h.Equal(schema.ProtocolVersion, "1.19", "the schema copy is protocol 1.19's");
+        h.Equal(schema.ProtocolVersion, "1.20", "the schema copy is protocol 1.20's, which has everything 1.19 said of a recording");
         h.Equal(schema.StreamKinds["recordedVideo"], (byte)5, "a recording's stream is kind 5");
         h.Equal(schema.Recording, new RecordingRules("screenRecording", 1, 20, 8, 131_072, 600, 2), "its constants are the contract's: chunks of about 128 KB, two on their way");
         h.Equal(schema.MaxVideoPayloadBytes, 1_048_576, "with the screen video's cap of 1 MiB");

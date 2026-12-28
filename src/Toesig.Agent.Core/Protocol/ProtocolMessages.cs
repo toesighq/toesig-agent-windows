@@ -95,6 +95,9 @@ public static class ProtocolMessages
         // session's.
         ["CameraStopped"] = MessageRole.Sends,
 
+        // Protocol 1.20 (ADR-0116): why a teacher who listens hears nothing.
+        ["ListenDiscarding"] = MessageRole.Sends,
+
         // Between the agent and the browser extension, never over the network.
         ["ExtensionHello"] = MessageRole.ExtensionChannel,
         ["LocalDirective"] = MessageRole.ExtensionChannel,

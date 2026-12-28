@@ -22,7 +22,8 @@ The rules the agent is built to keep:
 - **It opens the microphone only while a teacher listens**, in an exam a teacher has started, after the student has been told that the
   teacher can hear the room and has allowed it. A notice says for the whole of that exam that the teacher can listen. What is heard is
   sent to the school's server for the teacher: nothing on the computer keeps it, writes it down or works out what was said, and
-  nothing is sent while the screen is locked. The server holds an exam's last five minutes in memory and keeps them only if the teacher
+  nothing is sent while the screen is locked or something covers the notice: the teacher is then told which of the two it is, and never
+  what covered it. The server holds an exam's last five minutes in memory and keeps them only if the teacher
   flags a moment. A student who says no is never listened to.
 - **In an assessment room it holds the last five minutes of the main display in memory**, on the school's server's request, and sends them
   only when a teacher flags a moment. It never writes them to a disk, and lets go of them when the student is released.

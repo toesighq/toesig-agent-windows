@@ -12,6 +12,12 @@ internal sealed class FakeMicrophone(List<string>? events = null) : IExamMicroph
 
     public event Action<IMicrophoneOpening, string>? StoppedOnItsOwn;
 
+    public event Action<IMicrophoneOpening, ListenDiscard, TimeSpan>? Heard
+    {
+        add { }
+        remove { }
+    }
+
     public bool IsOn { get; private set; }
 
     /// <summary>Why it would not open, before anything is opened.</summary>

@@ -27,6 +27,12 @@ public interface IExamMicrophone
 
     /// <summary>Raised, holding nothing and once it has been let go, when an open microphone stopped by itself: which opening, and why.</summary>
     event Action<IMicrophoneOpening, string>? StoppedOnItsOwn;
+
+    /// <summary>
+    /// Raised, holding nothing, each time an open microphone has taken what was heard: whether it was thrown away and why, and how long the
+    /// microphone has been open. What was heard is never given.
+    /// </summary>
+    event Action<IMicrophoneOpening, ListenDiscard, TimeSpan>? Heard;
 }
 
 /// <summary>One opening of the microphone.</summary>
@@ -129,6 +135,8 @@ public sealed class ExamMicrophone : IExamMicrophone, IDisposable
     }
 
     public event Action<IMicrophoneOpening, string>? StoppedOnItsOwn;
+
+    public event Action<IMicrophoneOpening, ListenDiscard, TimeSpan>? Heard;
 
     public bool IsOn => _count > 0;
 
@@ -359,8 +367,8 @@ public sealed class ExamMicrophone : IExamMicrophone, IDisposable
             var heard = new List<short>(SoundFrames.SampleRate);
             var waiting = new SoundBacklog();
             string? unreadable = null;
-            bool clearBefore = true;
-            long lastPacket = microphone._time.GetTimestamp(), settingsRead = lastPacket;
+            ListenDiscard before = ListenDiscard.None;
+            long since = microphone._time.GetTimestamp(), lastPacket = since, settingsRead = since;
             while (!microphone._turn(_asked.Task))
             {
                 heard.Clear();
@@ -394,10 +402,12 @@ public sealed class ExamMicrophone : IExamMicrophone, IDisposable
                     }
                 }
 
-                bool clear = sight == NoticeSight.Seen && !ScreenLock.Read(microphone._screenLock);
-                bool keep = clear && clearBefore;
-                clearBefore = clear;
-                if (!keep)
+                // The first quarter of a second after either is over was heard in part before that, and is thrown away for the reason it was.
+                ListenDiscard now = ScreenLock.Read(microphone._screenLock) ? ListenDiscard.ScreenLocked : sight == NoticeSight.Seen ? ListenDiscard.None : ListenDiscard.NoticeOutOfSight;
+                ListenDiscard dropped = now == ListenDiscard.None ? before : now;
+                before = now;
+                Guarded(() => microphone.Heard?.Invoke(this, dropped, microphone._time.GetElapsedTime(since)), "telling the exam what was thrown away");
+                if (dropped != ListenDiscard.None)
                 {
                     waiting.Clear();
                     continue;

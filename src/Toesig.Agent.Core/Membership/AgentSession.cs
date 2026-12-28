@@ -173,6 +173,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
         {
             exam.CameraStoppedItself += CameraStoppedItself;
             exam.ListeningFailed += ListeningFailed;
+            exam.ListeningDiscarded += ListeningDiscarded;
             connection.NewConnection += TellStandingStop;
         }
 
@@ -242,6 +243,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
         {
             _exam.CameraStoppedItself -= CameraStoppedItself;
             _exam.ListeningFailed -= ListeningFailed;
+            _exam.ListeningDiscarded -= ListeningDiscarded;
             _connection.NewConnection -= TellStandingStop;
         }
 
@@ -1196,6 +1198,16 @@ public sealed class AgentSession : IFrameSink, IDisposable
         if (_connection.Device is { } device && device != Guid.Empty)
         {
             SendExam(ExamWire.ListenFailed(_tenant, device, examSession, span, why), "ListenFailed", "the listening span's failure");
+        }
+    }
+
+    // Why the teacher who listens hears nothing, or that it is over (W60-S2-AC1): one lost with its connection is not sent again, since the
+    // listening ended with it.
+    private void ListeningDiscarded(Guid examSession, string span, ListenDiscard reason)
+    {
+        if (_connection.Device is { } device && device != Guid.Empty)
+        {
+            SendExam(ExamWire.ListenDiscarding(_tenant, device, examSession, span, reason), "ListenDiscarding", "why nothing is heard");
         }
     }
 

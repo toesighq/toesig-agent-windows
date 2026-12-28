@@ -79,7 +79,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
     private readonly HashSet<Guid> _over = [];
     private Guid? _newestToHear;
     private long _connection;
-    private (Guid Exam, string Span, IMicrophoneOpening Opening)? _listening;
+    private (Guid Exam, string Span, IMicrophoneOpening Opening, ListenReport Report)? _listening;
     private ExamStart? _active;
     private ExamGrant? _grant;
     // What the notice says the exam allows, read by the camera's own gate without the controller's lock (ADR-0092 decision 4).
@@ -583,7 +583,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                 }
 
                 opening = microphone.Begin();
-                _listening = (examSession, span, opening);
+                _listening = (examSession, span, opening, new ListenReport());
             }
         }
 
@@ -631,11 +631,38 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                 return;
             }
 
-            (exam, span, _) = listening;
+            (exam, span, _, _) = listening;
             _listening = null;
         }
 
         ListeningFailed?.Invoke(exam, span, why);
+    }
+
+    /// <summary>
+    /// Raised, holding nothing, when the teacher who listens is to be told why nothing is heard, or that it is over: the exam, the span and
+    /// which (W60-S2-AC1, ADR-0116).
+    /// </summary>
+    public event Action<Guid, string, ListenDiscard>? ListeningDiscarded;
+
+    /// <summary>
+    /// The microphone has taken what was heard and either sent it or thrown it away, for <paramref name="reason"/>. Nothing if the listening it
+    /// was opened for was ended meanwhile; else said when it is due, under the span that is listened to now.
+    /// </summary>
+    public void MicrophoneHeard(IMicrophoneOpening opening, ListenDiscard reason, TimeSpan at)
+    {
+        Guid exam;
+        string span;
+        lock (_listeningGate)
+        {
+            if (_listening is not { } listening || !ReferenceEquals(listening.Opening, opening) || !listening.Report.Says(reason, at))
+            {
+                return;
+            }
+
+            (exam, span, _, _) = listening;
+        }
+
+        ListeningDiscarded?.Invoke(exam, span, reason);
     }
 
     /// <summary>

@@ -48,6 +48,7 @@ public static class WindowsExamMode
         if (hears is not null)
         {
             hears.StoppedOnItsOwn += controller.MicrophoneStopped;
+            hears.Heard += controller.MicrophoneHeard;
         }
 
         return (controller, notice, made);
