@@ -993,6 +993,9 @@ public sealed class AgentSession : IFrameSink, IDisposable
 
     private long _recordingWaiting;
 
+    // One more each time the screen that was held is let go of: a chunk handed over before that is not sent after it.
+    private long _letGo;
+
     private void CountConnection() => _ = Interlocked.Increment(ref _connections);
 
     /// <summary>What the relay is told when it asks for a recording of a room that is not captured whole.</summary>
@@ -1007,7 +1010,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
             return true;
         }
 
-        _ = _recording?.LetGo(StudyRoomNotRecorded);
+        _ = LetGoOfScreen(StudyRoomNotRecorded);
         _log($"the screen is not kept: {StudyRoomNotRecorded}");
         RecordingFailed(membership, recording, StudyRoomNotRecorded);
         return false;
@@ -1022,13 +1025,29 @@ public sealed class AgentSession : IFrameSink, IDisposable
     }
 
     // Everything that is held of the screen for a flag, let go of before a release is confirmed: null when it is done, else what to say.
-    private string? LetGoOfScreen(string why) =>
-        Guarded(() => _recording?.LetGo(why) ?? true, false, "letting go of the screen that was held") ? null : "the recording of the screen did not stop in time, and nothing it still brings is kept";
+    private string? LetGoOfScreen(string why)
+    {
+        _ = Interlocked.Increment(ref _letGo);
+        return Guarded(() => _recording?.LetGo(why) ?? true, false, "letting go of the screen that was held") ? null : "the recording of the screen did not stop in time, and nothing it still brings is kept";
+    }
 
     // One chunk, on the connection it is for and no other: false where that has gone, and the server asks for it again on the next. Called
     // under the recording's own lock, so it hands the chunk over and waits for nothing.
     private bool SendRecording(Video.RecordingChunkOut chunk)
     {
+        try
+        {
+            return HandOver(chunk);
+        }
+        finally
+        {
+            Array.Clear(chunk.Payload);
+        }
+    }
+
+    private bool HandOver(Video.RecordingChunkOut chunk)
+    {
+        long letGo = Interlocked.Read(ref _letGo);
         if (chunk.Connection != Interlocked.Read(ref _connections) || !_connection.Connected || _connection.Device is not { } device || device == Guid.Empty
             || Held is not { } held || held.Id != chunk.Membership)
         {
@@ -1042,7 +1061,6 @@ public sealed class AgentSession : IFrameSink, IDisposable
         }
 
         byte[]? frame = FrameEnvelope.Encode(FrameKind.Recording, new FrameIdentity(_tenant, device, held), 0, chunk.Sequence, _time.GetUtcNow().ToUnixTimeMilliseconds(), chunk.BeginsWithKeyframe, 0, chunk.Payload);
-        Array.Clear(chunk.Payload);
         if (frame is null)
         {
             return false;
@@ -1050,7 +1068,7 @@ public sealed class AgentSession : IFrameSink, IDisposable
 
         // Asked again when its turn on the connection comes, which on a slow link is seconds later: what was let go of is not sent.
         _ = Interlocked.Add(ref _recordingWaiting, frame.Length);
-        _ = _connection.SendBinaryAsync(frame, () => Held?.Id == chunk.Membership && chunk.Connection == Interlocked.Read(ref _connections)).ContinueWith(
+        _ = _connection.SendBinaryAsync(frame, () => Held?.Id == chunk.Membership && chunk.Connection == Interlocked.Read(ref _connections) && letGo == Interlocked.Read(ref _letGo)).ContinueWith(
             sent =>
             {
                 _ = Interlocked.Add(ref _recordingWaiting, -frame.Length);
@@ -1283,12 +1301,16 @@ public sealed class AgentSession : IFrameSink, IDisposable
             _ = Guarded(() => _video?.StopAll(), "stopping live video threw", "stopping live video when the indicator could not be shown");
             _ = LetGoOfScreen("the student is not admitted here");
         }
+        else if (_effects.Admitted?.Membership != membership)
+        {
+            // Refused, because another room is held: nothing of that one's is touched.
+        }
         else if (scope != CaptureScope.FullDesktop)
         {
             // The room is one that is not captured whole now, whatever it was: what is held is of the whole display.
             _ = LetGoOfScreen(StudyRoomNotRecorded);
         }
-        else if (_effects.Admitted?.Membership == membership)
+        else
         {
             // Nothing held for any other membership outlives an admission to this one; the same one again keeps all of it.
             _ = Guarded(() => { _recording?.Admitted(membership); return true; }, false, "letting go of the screen held for another room");

@@ -249,6 +249,14 @@ internal static class ScreenRecorderTests
             h.Expect(Eventually.Reaches(() => rig.Failures.Count, 1) && rig.Failures[0] == "recording the screen stopped (InvalidOperationException)", "anything else is a failure said by its kind alone, and never a crash of the agent");
         }
 
+        var said = new Told<string>();
+        using (var rig = new Rig())
+        using (var recorder = new ScreenRecorder(rig.Screen, (_, _, _, _, _, _, _) => (null, "there is no encoder"), null, null, said.Add))
+        {
+            _ = recorder.Start(_limits, (_, _) => { }, _ => throw new InvalidOperationException("whoever is told"));
+            h.Expect(Eventually.Reaches(() => said.Count, 1) && said[0] == "recording: its failure could not be handled (InvalidOperationException)", "nor is one in whoever is told of a failure");
+        }
+
         string folder = Path.Combine(Path.GetTempPath(), "toesig-guard-" + Guid.NewGuid().ToString("N"));
         _ = Directory.CreateDirectory(folder);
         try

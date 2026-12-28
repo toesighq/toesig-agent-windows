@@ -69,8 +69,9 @@ the notice they accepted.
   while it runs;
 - a video of the main display, only in an assessment room and only when a teacher flags a moment. While the student is in the room
   the program keeps up to the last five minutes of that display in this computer's memory, when the school's server asks for it, and
-  goes on throwing the oldest away; after a flag it also holds what it has not yet managed to send, never more than 32 MB of video in all. When a teacher flags, it sends what it holds and what comes after, until the teacher stops, the
-  student is released or an hour has passed. If nobody flags, none of it is sent. Nothing is added while the screen is locked or
+  goes on throwing the oldest away; after a flag it also holds what it has not yet managed to send, never more than 32 MB of video in
+  all, with a few megabytes of it copied out to be sent. When a teacher flags, it sends what it holds and what comes after, until the
+  teacher stops, the student is released or an hour has passed. If nobody flags, none of it is sent. Nothing is added while the screen is locked or
   the bar on the screen is not there, though what was on the screen before a lock may still be on its way to the school
   after it. All of it is let go of when the student is released, when consent is withdrawn and when the program ends. The student is
   not told at the moment of a flag;
@@ -101,9 +102,10 @@ the notice they accepted.
 - It never captures anything outside a room a teacher admitted the student to, and it never watches another Windows user's
   account on the same computer.
 - It never writes a picture of the screen or the camera to the computer's disk. The minutes of the screen that it holds in an
-  assessment room are in memory that it asks Windows never to write to the page file, and it keeps none where Windows refuses. Single
-  pictures are outside that memory while they are made and sent, the newest one for as long as the screen stays still. That is ordinary
-  memory and the graphics card's, which Windows may move to its page file when the computer runs short of memory. **Hibernation is the exception**: when the
+  assessment room are in memory that it asks Windows never to write to the page file, and it keeps none where Windows refuses. Two
+  things are outside that memory: single pictures while they are made, the newest one until the next replaces it, and, after a flag, the
+  few megabytes of video that wait to be sent. They are in ordinary memory and the graphics card's, which Windows may move to its page
+  file when the computer runs short of memory. **Hibernation is the exception**: when the
   computer hibernates, Windows itself writes all of its memory to the drive, whatever any program does, and only the
   drive's own encryption protects that.
 - It asks Windows to make no report and no copy of its memory if it crashes, so that a crash leaves no picture behind. A debugging tool
@@ -128,8 +130,9 @@ All of it for the signed-in Windows user only, in that user's own folders and se
   one left behind, by a computer switched off for example, counts for nothing after a day and is deleted when the program next starts.
 - Four small records of its own: an update that failed, so it is not tried again at once; whether this computer's graphics
   hardware can make live video and Windows can make sound for a teacher; and, while the screen is being held in an assessment room,
-  that it is, with the program's version, so that a graphics driver that crashes the program is not asked again. None of them holds
-  anything that was on the screen. While an update is being checked, its download too, removed
+  that it is, with the program's version, so that a graphics driver that crashes the program is not asked again. After such a crash that
+  one stays for as long as this version does, and after an end that nobody can explain, with their number and the time, until a recording
+  ends as it should. None of them holds anything that was on the screen. While an update is being checked, its download too, removed
   when the check ends; one a shutdown or a sign-out interrupts stays in the user's temporary folder (`%TEMP%\toesig-updates`), which
   nothing removes yet.
 - In Windows' settings for that user: the entry that starts it at sign-in, its entry in Settings > Apps and its registration with

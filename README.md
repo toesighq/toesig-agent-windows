@@ -101,21 +101,23 @@ In an assessment room, for a family whose consent names it, the school's server 
 display. The agent makes video of it on the hardware encoder, at most 1,920 pixels wide, ten pictures a second and 800,000 bits a second, a
 picture only when the screen changed and one a second while it is still, and holds it in this computer's memory: five minutes, and
 after a flag what has still to be sent and stored, never more than 32 MB. **When a teacher flags, it sends what it holds and what comes after,
-until the teacher stops.** When nobody flags, nothing of it leaves the computer. Two chunks at the most are on their way at once, so a heartbeat is
-never behind more, and a connection that drops loses nothing that is still held.
+until the teacher stops.** When nobody flags, nothing of it leaves the computer. Two chunks are normally on their way at once and never more
+than about 2 MB waits, so a heartbeat is behind no more than that, and a connection that drops loses nothing that is still held.
 
 It is let go of before a release is confirmed, on a withdrawal, on an uninstall, at a sign-out and when the agent ends. Nothing is added
 while the screen is locked or while the bar is not on it, and a supervised study room has none of it, whatever the server asks.
 
 **It is never written to a disk by the agent**, and what is held is in memory locked in place (`VirtualLock`), which Windows does not write to
 its page file; memory that Windows will not lock is not used. What that does not cover, said plainly: hibernation writes the whole of a
-computer's memory to its drive, and only the drive's own encryption protects that; single pictures are in ordinary memory and
-the graphics card's while they are made and sent, the newest one for as long as the screen stays still, and Windows may page that memory out; and a debugger that somebody set up on the computer can read any program of theirs. The agent asks Windows for no crash report
+computer's memory to its drive, and only the drive's own encryption protects that; single pictures while they are made, the newest until
+the next replaces it, and after a flag the few megabytes of video that wait to be sent are in ordinary memory and the graphics card's, which
+Windows may page out; and a debugger that somebody set up on the computer can read any program of theirs. The agent asks Windows for no crash report
 and no dump of its own processes.
 
 A graphics driver that crashes the agent while it records does not do it twice: the supervisor starts the agent again, supervision goes on with
 still pictures, that version records no more on that computer and a teacher who flags is told that the computer could not make the
-video. Ends that nobody can explain, such as a power cut, stop it only after three in a row within a day of each other, and only for a day. A computer with no hardware encoder never offers it.
+video. Ends that nobody can explain, such as a power cut, stop it only after three in a row within a day of each other, and only until
+Toesig starts a day or more later. A computer with no hardware encoder never offers it.
 
 ## What it reports about the computer
 

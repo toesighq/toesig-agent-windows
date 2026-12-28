@@ -22,7 +22,8 @@ public delegate (IRecordingEncoding? Encoder, string? Why) RecordingEncoders(int
 /// memory does (ADR-0120's measurement); where the card will not have it, or has failed at it once, they go through memory. Opening an
 /// encoder can hang in a driver: whoever asked never waits for it, one that comes late is closed, and no second one is opened until the
 /// first has let go, so a driver that hangs costs one thread and no more. The banner is asked about as the lock is: a picture that is
-/// taken while it cannot be seen is not encoded. When it has ended, nothing of the last picture is left, on the card or in memory.
+/// taken while it cannot be seen is not encoded. When it has ended, nothing that it made of the last
+/// picture is left, on the card or in memory; the capture's own copy of the display, on the card, is the source's (ADR-0082).
 /// </para>
 /// </summary>
 public sealed class ScreenRecorder(IRecordingScreen screen, RecordingEncoders encoders, IScreenLock? screenLock, RecordingGuard? guard, Action<string>? log = null, Func<bool>? bannerShows = null) : IRecordingSource, IDisposable

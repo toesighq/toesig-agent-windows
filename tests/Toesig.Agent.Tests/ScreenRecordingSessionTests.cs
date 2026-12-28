@@ -128,6 +128,13 @@ internal static class ScreenRecordingSessionTests
         using (var rig = new Wire(folder, ticking: false))
         {
             rig.AdmitAndKeep();
+            rig.Admit(Guid.Parse("c0b1a2d3-0009-4a5b-8c9d-0e1f2a3b4c5d"), "STUDY_WINDOWS");
+            h.Expect(rig.Session.Held?.Id == _here && rig.Service.Holding.Pictures == 20 && rig.Screen.IsRunning, "an admission to another room that is refused, because this one is held, touches nothing of it");
+        }
+
+        using (var rig = new Wire(folder, ticking: false))
+        {
+            rig.AdmitAndKeep();
             rig.Indicator.Refuses = true;
             rig.Admit(_here);
             h.Expect(rig.Service.Holding.Membership is null && !rig.Screen.IsRunning, "one whose banner could not be drawn again lets go of it");
@@ -288,6 +295,34 @@ internal static class ScreenRecordingSessionTests
         }
 
         h.Expect(acknowledged is not null && came < taken, $"the ones whose turn had not come are not sent ({came} of {taken} had begun)");
+
+        Narrowed(h, folder);
+    }
+
+    // The same room, no longer captured whole: what waited was of the whole display.
+    private static void Narrowed(Harness h, string folder)
+    {
+        using var rig = new Wire(folder, ticking: false);
+        rig.AdmitAndKeep();
+        rig.Settle();
+        rig.Relay.ReadsNothing = true;
+        int came = 0, taken = 0;
+        for (int i = 0; i < 20; i++)
+        {
+            taken += rig.Around.Send(new RecordingChunkOut(1, _here, RecordingOrders.Recording, (uint)i, true, new byte[900_000])) ? 1 : 0;
+        }
+
+        rig.Relay.Send(LiveVideoTests.Admit(_here).Replace("FULL_DESKTOP", "STUDY_WINDOWS", StringComparison.Ordinal));
+        bool still = Eventually.Reaches(() => rig.Service.Holding.Membership is null ? 1 : 0, 1) && rig.Session.Held?.Id == _here;
+        rig.Relay.ReadsNothing = false;
+        while (rig.Relay.NextFrame(TimeSpan.FromMilliseconds(300)) is not null)
+        {
+            came++;
+        }
+
+        h.Expect(still && taken >= 3 && came < taken, $"nor are they once the room is one that is not captured whole ({came} of {taken} had begun)");
+        byte[] refused = [1, 2, 3];
+        h.Expect(!rig.Around.Send(new RecordingChunkOut(99, _here, RecordingOrders.Recording, 0, true, refused)) && refused.All(b => b == 0), "and one that is not taken is not left in memory either");
     }
 
     private static long Sequence(byte[]? frame) => frame is null ? -1 : BinaryPrimitives.ReadUInt32BigEndian(frame.AsSpan(8));

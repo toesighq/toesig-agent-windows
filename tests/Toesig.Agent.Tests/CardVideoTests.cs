@@ -18,8 +18,34 @@ internal static unsafe class CardVideoTests
 {
     private const int Width = 640, Height = 360, Fps = 10;
 
+    // No picture of the screen is taken here: a device is made on the card that drives the main display, and that is all.
+    private static void Devices(Harness h)
+    {
+        h.Section("a device that was made again is known for another one (W59-S2-AC6)");
+        using var first = new DesktopDuplicationSource(new StudyBrowsers(_ => false));
+        h.Equal(first.Card, 0L, "none has been made before one is asked for");
+        using (CardDevice? opened = first.OpenCard(out string? cannot))
+        {
+            if (opened is null)
+            {
+                h.Expect(cannot is { Length: > 0 }, $"this computer's main display has no card that makes video, and says why: {cannot}");
+                return;
+            }
+        }
+
+        using var second = new DesktopDuplicationSource(new StudyBrowsers(_ => false));
+        using (second.OpenCard(out _))
+        {
+        }
+
+        h.Expect(first.Card > 0 && second.Card > first.Card, "each that is made has a number of its own, higher than the last one's");
+        first.Dispose();
+        h.Equal(first.Card, 0L, "and once it is let go of there is none");
+    }
+
     public static void Run(Harness h)
     {
+        Devices(h);
         h.Section("the graphics card makes the picture the processor would (W59-S1-AC1)");
         IntPtr device = IntPtr.Zero, context = IntPtr.Zero, texture = IntPtr.Zero;
         CardConverter? converter = null;

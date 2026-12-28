@@ -254,6 +254,26 @@ internal static class ScreenRecordingRecoveryTests
 
             h.Expect(rig.Screen.Starts.Count == 1 && rig.Failures.Count == 0, "a capture that brought nothing behind a lock is left alone there, and has its ten seconds from the unlock");
         }
+
+        var clock = new TestClock();
+        var notes = new List<string>();
+        long at = 0;
+        using (var service = new ScreenRecording(new FakeRecordedScreen(() => at), new RecordingSurroundings
+        {
+            StillHeld = _ => true,
+            BannerShows = () => true,
+            Send = _ => true,
+            Failed = (_, _, _) => { },
+            Note = notes.Add,
+            MainDisplay = () => at == 0 ? "1" : throw new InvalidOperationException(),
+            Clock = () => at,
+        }, clock))
+        {
+            service.Keep(RecordingWire.Keep(RecorderRig.Read(RecordingOrders.Keep()))!);
+            at = 60_000;
+            clock.Advance(TimeSpan.FromSeconds(1));
+            h.Expect(notes.Exists(line => line.EndsWith("could not be made (InvalidOperationException)", StringComparison.Ordinal)), "a look that throws is written down and does not end the agent");
+        }
     }
 
     private static void Guard(Harness h)
