@@ -1,3 +1,4 @@
+#if TOESIG_DEVELOPMENT
 using System.Security.Cryptography;
 using Toesig.Agent.Core.Capture;
 using Toesig.Agent.Core.Chat;
@@ -14,14 +15,14 @@ namespace Toesig.Agent.Tests;
 /// <summary>
 /// What a server says again on the connection it already has. After it has been deaf to its message bus it asks what each computer is still
 /// owed and sends it (W49-S18): an admission with its policy, an exam's start and a waiting message. Each arrives twice here, and nothing
-/// is done to the computer or shown to the child a second time. What is acknowledged again is meant to be.
+/// is done to the computer or shown to the child a second time. What is acknowledged again is meant to be. A development build's suite
+/// alone: the relay inside the test is reached only by one.
 /// </summary>
 internal static class SentAgainTests
 {
     public static void Run(Harness h)
     {
         h.Section("an admission, its policy, an exam's start and a message that arrive a second time on one connection change nothing and are shown once (W49-S18, development build)");
-#if TOESIG_DEVELOPMENT
         string folder = Path.Combine(Path.GetTempPath(), "toesig-again-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try
@@ -32,12 +33,8 @@ internal static class SentAgainTests
         {
             Directory.Delete(folder, recursive: true);
         }
-#else
-        h.Skip("the relay inside the test is reached only by a development build");
-#endif
     }
 
-#if TOESIG_DEVELOPMENT
     private static void OverTheWire(Harness h, string folder)
     {
         Guid tenant = Guid.NewGuid(), membership = Guid.NewGuid(), exam = Guid.NewGuid();
@@ -176,5 +173,5 @@ internal static class SentAgainTests
             }
         }
     }
-#endif
 }
+#endif
