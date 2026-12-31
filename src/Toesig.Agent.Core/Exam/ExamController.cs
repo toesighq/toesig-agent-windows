@@ -356,10 +356,12 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
             }
         }
 
-        // Kept as the child's own answer is, so that a no stays a no whatever is said later, and no earlier yes stays on the disk.
+        // Kept as the child's own answer is, so that a no stays a no whatever is said later, and no earlier yes stays on the disk. A camera
+        // the child was asked about is kept as one they were asked about, though it cannot be listed as the no arrives.
         if (serversNo is not null)
         {
-            answers?.Keep(new ExamAnswer(start.ExamSession, Said(serversNo.Camera), Said(serversNo.Mic)));
+            GrantState sees = kept is { Camera: GrantState.Granted or GrantState.Refused } ? GrantState.Refused : Said(serversNo.Camera);
+            answers?.Keep(new ExamAnswer(start.ExamSession, sees, Said(serversNo.Mic)));
         }
 
         // The grant of an exam the agent started again in is told again unless the server says it has it, since the first report may have been
@@ -446,7 +448,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                 log?.Invoke($"an exam started: the camera is {(camera.IsOn ? "on" : "off")}, and a teacher {(StudentExamCopy.HasMicrophone(_allowance) ? "can" : "cannot")} listen{(serversNo is null ? "" : ", since the student had already said no")}");
             }
 
-            // No answer is told for a no the server holds already, then or at a later start of the same exam.
+            // No answer is told for a no the server holds already, then or at a later start of the same exam while this agent runs.
             return new ExamStarted(grant, !resumed && !ReferenceEquals(grant, _heldByServer), outcome);
         }
     }

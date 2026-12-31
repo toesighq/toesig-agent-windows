@@ -504,7 +504,7 @@ internal static class MicrophoneQuestionTests
             h.Expect(open.Controller.Listen(running, "span-4") is not null && !open.Microphone.IsOn, "and the microphone cannot be opened again");
 
             // @ac(W49-S14-AC1)
-            h.Expect(open.Start(running, given: false) is { ReportGrant: false, Grant: { Camera: GrantState.Refused, Mic: GrantState.Refused }, Outcome.Failed.Count: 1 } && !open.Camera && open.Asked == 1, "the same exam's start again without the word changes nothing: the no holds, nobody is asked a second time, and it is not told back to the server");
+            h.Expect(open.Start(running, given: false) is { ReportGrant: false, Grant: { Camera: GrantState.Refused, Mic: GrantState.Refused }, Outcome.Failed.Count: 1 } && !open.Camera && open.Asked == 1, "the same exam's start again without the word changes nothing: the no holds, nobody is asked a second time and it is not told back to the server");
 
             // @ac(W49-S14-AC1)
             Guid remembered = Guid.NewGuid();
@@ -537,6 +537,17 @@ internal static class MicrophoneQuestionTests
             _ = new Agent(folder) { Answer = new(GrantState.Unavailable, GrantState.Refused, CameraCopy.None), NoCamera = true }.Start(plugged, given: false);
             var since = new Agent(folder) { Answer = new(GrantState.Granted, GrantState.Granted) };
             h.Expect(since.ServerSaysNo(plugged, given: true) is { Grant: { Camera: GrantState.Unavailable, Mic: GrantState.Refused, CameraDetail: CameraCopy.NoneThen } } && since.Asked == 0 && !since.Camera, "a camera plugged in since the child was asked about the microphone alone, and after a restart, is not said to have been refused");
+
+            // A camera the child was asked about stays one they were asked about, though it cannot be listed as the server's no arrives.
+            // @ac(W49-S14-AC1)
+            foreach (GrantState answered in (GrantState[])[GrantState.Granted, GrantState.Refused])
+            {
+                Guid own = Guid.NewGuid();
+                _ = new Agent(folder) { Answer = new(answered, answered) }.Start(own, given: false);
+                _ = new Agent(folder) { NoCamera = true }.ServerSaysNo(own, given: true);
+                var back = new Agent(folder) { Answer = new(GrantState.Granted, GrantState.Granted) };
+                h.Expect(back.Start(own, given: true) is { Grant: { Camera: GrantState.Refused, Mic: GrantState.Refused } } && back.Asked == 0 && !back.Camera, $"a child who had answered {(answered == GrantState.Granted ? "yes" : "no")} to a camera that could not be listed as the server's no arrived is still one who was asked about it, after a restart");
+            }
 
             // One that Windows refused as the child was asked is said as that for as long as the agent holds it, never as one that was not there.
             // @ac(W49-S14-AC1)
