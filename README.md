@@ -43,12 +43,12 @@ What it cannot do, said plainly:
 ## How it connects
 
 The agent talks to the school's Toesig server over an encrypted WebSocket and checks the server's certificate against
-pinned keys. The server's address and the pins are given to setup by whoever installs it for the school (today in person, on
-setup's command line). They are never written into this source code. Setup can also find the server from a code that carries the
-school's short name in front: it asks that name's own address under `toesig.co.za` for a card, which says the keys that the server's
-certificate may carry and is signed by Toesig, and it sends neither the code nor anything about the computer until the card's signature, name and
-dates are good and the server has proved that it holds the key the card names. This version holds no key to check a card with, so it
-finds no server that way yet and needs the address and the pins. The school need not be given: the enrolment code decides it, and when the code is redeemed the school's server
+pinned keys. No server's address or pin is written into this source code. A setup that nobody gave a server finds it from a code that
+carries the school's short name in front: it asks that name's own address under `toesig.co.za` for a card, which says the keys that the
+server's certificate may carry and is signed by Toesig, and it sends neither the code nor anything about the computer until the card's
+signature, name and dates are good and the server has proved that it holds the key the card names. The agent holds the public half of the key
+that signs the cards; the private half is on no server and in no repository. Whoever installs the agent for a school may instead give setup
+the address and the pins on its command line. The school need not be given: the enrolment code decides it, and when the code is redeemed the school's server
 says which school it belongs to, which setup writes into the agent's configuration before the agent first runs. A school given on the
 command line is used only when the server names none, and the code's school replaces one that differs.
 

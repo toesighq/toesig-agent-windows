@@ -43,11 +43,12 @@ public sealed record ServerCard(string School, IReadOnlyList<string> Pins, DateT
     private static readonly TimeSpan _clockAllowance = TimeSpan.FromDays(1);
 
     /// <summary>
-    /// The public halves of the keys that may sign a card, base64 of the DER form. Empty until the product's owner has made the key: with
-    /// none, no server can be found and setup opens as it did before, with an address and a pin from whoever installs it, or says that it
-    /// cannot start. A second may stand beside the first, so that one can be put in before the other goes.
+    /// The public halves of the keys that may sign a card, base64 of the DER form: the product owner's one key, whose private half is on no
+    /// server and in no repository, the same as the macOS agent's. A second may stand beside the first, so that one can be put in before
+    /// the other goes. An agent with none could find no server and would open setup only with an address and a pin from whoever installs it.
     /// </summary>
-    public static IReadOnlyList<string> TrustedKeys { get; } = [];
+    public static IReadOnlyList<string> TrustedKeys { get; } =
+        ["MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE3VBmxN4KFO+cw0q7AShNP5oAsjgRAn3ca/ERfbkt7jIbQzMJ5rBdQRI8zS/7xB0ASwF4Ofzmds9qKmfUeyYZ+g=="];
 
     /// <summary>
     /// Reads a card for the school that was typed, or says why it is not one. The signature is checked before anything in it is looked at.

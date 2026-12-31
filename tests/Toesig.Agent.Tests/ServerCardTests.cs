@@ -45,6 +45,7 @@ internal static class ServerCardTests
         Finding(h, toesig, stranger);
         Asking(h, toesig, stranger);
         Closed(h, toesig);
+        TheKey(h, stranger);
         Asked(h);
 #if TOESIG_DEVELOPMENT
         Whole(h, toesig, stranger);
@@ -128,6 +129,7 @@ internal static class ServerCardTests
         h.Expect(ServerCard.Open(Example("card-by-another-key.txt"), school, keys, issued.AddDays(35), out refusal) is null && refusal == CardRefusal.NotSigned, "the one that another key signed is not believed");
         h.Expect(Refusal(Example("card.txt"), keys, "other", issued.AddDays(35)) == CardRefusal.AnotherSchool && Refusal(Example("card.txt"), keys, school, expires) == CardRefusal.OutOfDate && Refusal(Example("card.txt"), keys, school, issued.AddDays(-2)) == CardRefusal.OutOfDate, "nor is it taken for another school, once it has run out or before its day");
         h.Expect(!ServerCard.TrustedKeys.Contains(keys[0]), "and the key that signed them is not in the agent");
+        h.Expect(Refusal(Example("card.txt"), ServerCard.TrustedKeys, school, issued.AddDays(35)) == CardRefusal.NotSigned && Refusal(Example("card-by-another-key.txt"), ServerCard.TrustedKeys, school, issued.AddDays(35)) == CardRefusal.NotSigned, "with the key that is in the agent every one of them is refused");
     }
 
     // @ac(W61-S10-AC1)
@@ -305,10 +307,67 @@ internal static class ServerCardTests
         h.Expect(Refused(() => new CardRequest().SendAsync(new Uri("https" + "://api.example.invalid/"), CancellationToken.None).GetAwaiter().GetResult()) is { HttpRequestError: HttpRequestError.NameResolutionError or HttpRequestError.ProxyTunnelError }, "and the request as setup makes it, for a name that nobody has, fails as a name that nobody has");
     }
 
-    // @ac(W61-S10-AC1) The way in stays closed until the agent holds a key, and an address that was given goes on being used.
+    // @ac(W61-S10-AC1) The key that Toesig signs cards with is in the agent, so a setup that nobody gave a server asks for the school.
+    private static void TheKey(Harness h, ECDsa stranger)
+    {
+        h.Section("with Toesig's key in the agent, setup opened with nothing asks for a code with the school's name in front, and a card that it did not sign is refused (W61-S10-AC1)");
+
+        const string Toesigs = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE3VBmxN4KFO+cw0q7AShNP5oAsjgRAn3ca/ERfbkt7jIbQzMJ5rBdQRI8zS/7xB0ASwF4Ofzmds9qKmfUeyYZ+g==";
+        h.Expect(ServerCard.TrustedKeys is [Toesigs] && ServerCard.IsKey(Toesigs), "the agent holds one key, Toesig's, the same as the macOS agent's");
+
+        string folder = Path.Combine(Path.GetTempPath(), "toesig-key-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var shown = new Notices();
+            var enrolledAt = new List<LaunchConfiguration>();
+            var said = new List<string>();
+            string At(string name) => Path.Combine(folder, name, "launch.json");
+            SetupPlace? Place(string[] args, string name) => SetupStart.Place(args, At(name), ServerCard.TrustedKeys, enrolledAt.Contains, shown, said.Add);
+
+            h.Expect(Place(["setup"], "nothing") == new SetupPlace(null, true, null) && shown.Shown.Count == 0, "setup opened with nothing opens, and will ask for the school");
+            string server = "https" + "://relay.example.invalid", relay = "wss" + "://relay.example.invalid/ws";
+            h.Expect(Place(["setup", "--server", server, "--relay", relay, "--pin", _pin], "given") is { FindsServer: false, Where.Server.Host: "relay.example.invalid" }, "an address and a pin given to setup, as an installer's kit gives them, go on working");
+            h.Expect(Place(["setup"], "given") == new SetupPlace(null, true, null), "an address found on the disk with no credential for it is not used: setup asks for the school");
+            enrolledAt.Add(LaunchConfigurationFile.ReadForSetup(LaunchConfigurationFile.SetupPathBeside(At("given"))).Configuration!);
+            h.Expect(Place(["setup"], "given") is { FindsServer: false, Where.Server.Host: "relay.example.invalid" }, "and with one it is, as before");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+
+        // The window over the steps that setup builds: the finder with the agent's own keys, and a server that shows a card a stranger signed.
+        var log = new List<string>();
+        var finder = new SchoolFinder(ServerCard.TrustedKeys, new FixedClock(_day), (_, _) => Task.FromResult(new CardAnswer(200, Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new Dictionary<string, string> { ["card"] = Sign(stranger, Says()) })))), log.Add);
+        var steps = new FindingSteps(finder, null, null, _ => throw new InvalidOperationException("no server was proven"), (_, _) => throw new InvalidOperationException("nothing is kept"), log.Add);
+        using var ui = new InterfaceThread();
+        SetupWindow window = Open(ui, steps);
+        try
+        {
+            h.Expect(ui.Run(() => window.ControlsShown.Contains(window.SchoolField.Parent!)), "setup's window asks for the school's short name before the code");
+            ui.Run(() =>
+            {
+                window.SchoolField.Text = School;
+                window.Cells.PasteText("ABCD-EFGH");
+            });
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.Problem) == SetupCopy.ServerNotProven && ui.Run(() => window.SchoolField.Text) == School && ui.Run(() => window.Cells.Entry.Value) == "ABCDEFGH", "a server whose card Toesig did not sign is said to be unproven, what was typed staying to be put right");
+            Press(ui, window);
+            h.Expect(ui.Run(() => window.Problem) == SetupCopy.ServerNotProven && log.Count(line => line.Contains("api.riverside.toesig.co.za", StringComparison.Ordinal)) == 2, "and trying again asks the school's server again and says the same");
+        }
+        finally
+        {
+            ui.Run(window.Close);
+        }
+
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
+    }
+
+    // @ac(W61-S10-AC1) The way in stays closed for an agent that holds no key, and an address that was given goes on being used.
     private static void Closed(Harness h, ECDsa toesig)
     {
-        h.Section("with no key in the agent setup opens as it did; with one, only a setup that nobody gave a server finds it (W61-S10-AC1)");
+        h.Section("an agent that holds no key opens setup as it did; with one, only a setup that nobody gave a server finds it (W61-S10-AC1)");
 
         string folder = Path.Combine(Path.GetTempPath(), "toesig-place-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -532,7 +591,7 @@ internal static class ServerCardTests
 #endif
 
     // Setup's window at the code's step.
-    private static SetupWindow Open(InterfaceThread ui, FakeSteps steps)
+    private static SetupWindow Open(InterfaceThread ui, ISetupSteps steps)
     {
         SetupWindow window = ui.Run(() => new SetupWindow(new SetupFlow(steps), _ => { }, null, () => null, new IndicatorSettings(() => false, () => 100, () => true), () => Environment.TickCount64));
         if (!ui.Run(window.StartAsync).Wait(TimeSpan.FromSeconds(10)))
