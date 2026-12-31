@@ -16,9 +16,14 @@ program sends only what setup needs to enrol the computer (listed below), and no
 
 ## Where it sends what it collects
 
-To the school's Toesig server, whose address is given to setup by whoever installs it for the school, over an encrypted connection
-whose certificate the program checks against keys pinned at setup. It sends nothing to advertisers or analytics services, and it
-contains no advertising or analytics code.
+To the school's Toesig server, over an encrypted connection whose certificate the program checks against keys pinned at setup. It
+sends nothing to advertisers or analytics services, and it contains no advertising or analytics code.
+
+Whoever installs the program for the school may give setup the server's address. Otherwise setup finds it from the code, which
+carries the school's short name in front: before the computer is enrolled, it asks that name's own address under `toesig.co.za` for
+the school's card, and sends neither the code nor anything about the computer until the card is shown to be Toesig's and the server
+has proved that it holds the key the card names. Asking for the card shows the server the computer's public IP address, as any
+connection does.
 
 Two things can reach another address:
 
@@ -93,7 +98,8 @@ the notice they accepted.
   teacher starts to listen and closed when they stop, when the connection is lost and when the exam or the room ends. Nothing is sent
   while the screen is locked. Windows shows a microphone of its own beside the clock while it is open. Neither the camera nor the
   microphone is ever opened on the school's server's word alone: only on the student's own answer, given on this computer for that
-  exam. When the program starts again inside an exam and that answer is gone, the student is asked again. The school's server
+  exam. When the program starts again inside an exam and that answer is gone, the student is asked again, unless the school's server
+  already holds a no, which is kept to. The school's server
   holds the last five minutes of an exam in its memory, sound included, and keeps them as a recording only if the teacher flags a
   moment.
 

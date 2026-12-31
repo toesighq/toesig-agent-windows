@@ -207,12 +207,13 @@ internal static class RunModelTests
 
         byte[] utf8 = Encoding.UTF8.GetBytes("TOESIG_TEST");
         byte[] utf16 = Encoding.Unicode.GetBytes("TOESIG_TEST");
-        foreach (string project in _shipped)
+        // The bridge is shipped beside them and reads one hook of its own in a development build (W49-S4); it is its own two files.
+        foreach ((string project, int files) in _shipped.Select(project => (project, 3)).Append(("Toesig.Bridge", 2)))
         {
             string output = Path.Combine(root, "src", project, "bin", built, Framework(project));
             string[] binaries = Directory.Exists(output) ? [.. Directory.GetFiles(output).Where(f => f.EndsWith(".dll", StringComparison.Ordinal) || f.EndsWith(".exe", StringComparison.Ordinal))] : [];
             string[] naming = [.. binaries.Where(f => File.ReadAllBytes(f) is var bytes && (bytes.AsSpan().IndexOf(utf8) >= 0 || bytes.AsSpan().IndexOf(utf16) >= 0)).Select(f => Path.GetFileName(f))];
-            h.Expect(binaries.Length >= 3 && naming.Length == 0, $"{project}'s release binaries ({binaries.Length}) name no development hook{(naming.Length == 0 ? "" : ": " + string.Join(", ", naming))}");
+            h.Expect(binaries.Length >= files && naming.Length == 0, $"{project}'s release binaries ({binaries.Length}) name no development hook{(naming.Length == 0 ? "" : ": " + string.Join(", ", naming))}");
         }
 #endif
     }
