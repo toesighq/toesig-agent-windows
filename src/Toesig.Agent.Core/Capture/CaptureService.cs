@@ -27,7 +27,9 @@ public interface IFrameSink
 /// captured before a stop is handed over after it; a stop then waits up to two seconds for frames already handed over, and capture counts
 /// as running until they are written. The topology is sent at the start, on a change of displays and when the connection asks again.
 /// A scope gap is the membership's, as on macOS (W22-S3): said only when every display seen has no study window, again every five
-/// minutes while it lasts so the server's copy does not lapse, and reported when it ends. It starts with the macOS agent's configuration
+/// minutes while it lasts so the server's copy does not lapse, and reported when it ends. A display that has had no study window for
+/// three seconds, while another has one, is left out of the topology, which takes its old picture off the teacher's page, and is named
+/// again, before its picture, when its window is back (W62-S1, ADR-0124); one whose capture fails or is interrupted keeps its place. It starts with the macOS agent's configuration
 /// until the relay sends its own. While the screen's lock says locked (W50-S7, D156), nothing is captured and nothing is sent, asked at
 /// every tick and again once the tick's pictures are taken, and the first tick after the unlock sends a fresh picture of every display, as
 /// the Mac's capture does. Calls are serialised by one lock; pictures are encoded only on the capture thread.
@@ -37,6 +39,7 @@ public sealed class CaptureService : ICaptureControl, IDisposable
     public static readonly TimeSpan UsualTick = TimeSpan.FromSeconds(1);
     public static readonly TimeSpan StopPatience = TimeSpan.FromSeconds(2);
     public const long GapRepeatMs = 300_000;
+    public const long LeaveOutAfterMs = 3_000;
 
     private readonly CaptureLoop _loop;
     private readonly Func<IReadOnlyList<DisplayInfo>> _displays;
@@ -51,6 +54,9 @@ public sealed class CaptureService : ICaptureControl, IDisposable
     private readonly Dictionary<int, string> _displayGap = [];
     private readonly HashSet<int> _displaysSeen = [];
     private readonly Dictionary<int, string> _lastState = [];
+    // Since when each display has had no study window, without a break, and which displays the last topology left out for it (W62-S1).
+    private readonly Dictionary<int, long> _gapSince = [];
+    private HashSet<int> _saidLeftOut = [];
     private readonly CancellationTokenSource _ending = new();
     private readonly Thread _thread;
     private HeldMembership? _held;
@@ -240,6 +246,8 @@ public sealed class CaptureService : ICaptureControl, IDisposable
                 _lastState.Remove(gone);
             }
 
+            // Their numbers can move when a screen is plugged or unplugged, so every one is named until it is seen without a window again.
+            _gapSince.Clear();
             SayTopologyLocked();
         }
     }
@@ -346,11 +354,29 @@ public sealed class CaptureService : ICaptureControl, IDisposable
                     case FrameReady ready:
                         _displaysSeen.Add(ready.DisplayIndex);
                         _displayGap.Remove(ready.DisplayIndex);
+                        _gapSince.Remove(ready.DisplayIndex);
+
+                        // A display that was left out is named again before its picture goes, so the page does not judge that picture by
+                        // the list that left the display out (W62-S1-AC2).
+                        if (_saidLeftOut.Contains(ready.DisplayIndex))
+                        {
+                            SayTopologyLocked();
+                        }
+
                         Hand(ready.Frame, dated, generation);
                         break;
                     case ScopeGap gap:
                         _displaysSeen.Add(gap.DisplayIndex);
                         _displayGap[gap.DisplayIndex] = gap.Reason;
+                        _gapSince.TryAdd(gap.DisplayIndex, now);
+                        break;
+                    case CaptureFailed or Interrupted or NoPictureYet:
+                        // Not without a window: it keeps its place, and a run without one that this breaks begins again.
+                        if (!_saidLeftOut.Contains(tick.DisplayIndex))
+                        {
+                            _gapSince.Remove(tick.DisplayIndex);
+                        }
+
                         break;
                 }
             }
@@ -358,6 +384,10 @@ public sealed class CaptureService : ICaptureControl, IDisposable
             if (_held is { IsActive: true })
             {
                 EvaluateGap(held, now);
+                if (!LeftOut(now).SetEquals(_saidLeftOut))
+                {
+                    SayTopologyLocked();
+                }
             }
 
             _interrupted = _loop.IsInterrupted;
@@ -472,17 +502,31 @@ public sealed class CaptureService : ICaptureControl, IDisposable
         _displayGap.Clear();
         _displaysSeen.Clear();
         _lastState.Clear();
+        _gapSince.Clear();
+        _saidLeftOut = [];
         _reportedGap = null;
         _lastGapMs = 0;
     }
 
+    // The topology names the displays pictures come from: those without a study window long enough are left out, and when that is every
+    // one, nothing is said here (the server refuses an empty list) and the scope gap says it (W62-S1). Every topology said, whatever asked
+    // for it, is this one, as on the Mac.
     private void SayTopologyLocked()
     {
-        if (_held is { IsActive: true } held && Device() is { } device && CaptureMessages.Topology(new FrameIdentity(_tenant, device, held), _shown) is { } topology && CaptureMessages.TopologyProblem(topology) is null)
+        if (_held is not { IsActive: true } held || Device() is not { } device)
+        {
+            return;
+        }
+
+        _saidLeftOut = LeftOut(Elapsed());
+        if (CaptureMessages.Topology(new FrameIdentity(_tenant, device, held), _shown.Where(d => !_saidLeftOut.Contains(d.Index))) is { } topology && CaptureMessages.TopologyProblem(topology) is null)
         {
             Say(topology);
         }
     }
+
+    // The displays that have had no study window long enough to be left out of the topology. Under the capture lock.
+    private HashSet<int> LeftOut(long now) => [.. _gapSince.Where(gap => now - gap.Value >= LeaveOutAfterMs).Select(gap => gap.Key)];
 
     // The device the run's credential names, or null: nothing is sent naming no device.
     private Guid? Device() => _device() is { } device && device != Guid.Empty ? device : null;

@@ -104,8 +104,9 @@ internal static class CaptureServiceTests
         h.Expect(gaps.Gap is null && gapSink.Reports.Any(r => r.Contains("gap ended", StringComparison.Ordinal)), "a study window back on one display: the gap ends, and that is said");
         h.Expect(Step(gapClock, TimeSpan.FromSeconds(2)) && gapSink.Messages.Count(m => Type(m) == "captureScopeGap") == 2, "and a window on one display of two is no gap at all");
         displays.Add(new DisplayInfo(2, "c", 1280, 1024, false));
+        int said = Lists(gapSink).Count;
         gaps.DisplaysChanged();
-        h.Expect(gapSink.Messages.Count(m => Type(m) == "displayTopology") == 2, "a display added: the topology is sent again");
+        h.Expect(Lists(gapSink).Count == said + 1 && Lists(gapSink)[^1] == "0,1,2", "a display added: the topology is sent again, naming every screen");
         h.Expect(gapSink.Messages.All(m => Type(m) switch { "displayTopology" => CaptureMessages.TopologyProblem(m) is null, "captureScopeGap" => CaptureMessages.ScopeGapProblem(m) is null, _ => false }), "and every message sent meets its own schema");
 
         h.Section("a display's failure or interruption is said once when it begins, never every tick");
@@ -135,6 +136,8 @@ internal static class CaptureServiceTests
         failing.Release();
         Step(failClock, TimeSpan.FromSeconds(2));
         h.Expect(!failures.IsInterrupted, "and once the membership is released, though nobody stopped capture, the beat no longer says locked");
+
+        ScreensWithoutAWindow(h, tenant, device);
 
         // @ac(W44-S2-AC9) The independent review before the first release to a family (W35-S18-AC6, R3-2): the cadence was timed on the wall clock, so a
         // clock set back (by Windows Time, or by a student with the rights to set it) made every interval negative, and no picture went for
@@ -189,6 +192,189 @@ internal static class CaptureServiceTests
         h.Expect(lost.StartCapture(after, CaptureScope.FullDesktop) && Step(lostClock) && Eventually.Reaches(() => lostSink.Frames.Count, stoppedAt + 1), "and a later membership's capture starts and sends as before");
     }
 
+    // A screen with no study window shows no old picture (W62-S1, ADR-0124, reported by the owner on 2026-12-30): a browser moved to the
+    // second screen and back left that screen's old picture on the teacher's page, since nothing was captured of it and "no study window" was
+    // said only when every screen had none. The list of screens is what takes a screen's picture off the page (W60-S7-AC4), so the screen is
+    // left out of it after three seconds and named again, before its picture, when its window comes back.
+    private static void ScreensWithoutAWindow(Harness h, Guid tenant, Guid device)
+    {
+        // @ac(W62-S1-AC1)
+        h.Section("a screen whose study window has gone is left out of the list of screens (W62-S1-AC1)");
+        var clock = new TestClock();
+        var source = new QuietSource { Unchanged = true };
+        var sink = new RecordingSink();
+        using var service = new CaptureService(source, () => _two, sink, tenant, () => device, clock);
+        clock.WaitFor(_tick);
+        service.StartCapture(new HeldMembership(Guid.NewGuid()), CaptureScope.StudyWindows);
+        for (int i = 0; i < 8; i++)
+        {
+            Step(clock);
+        }
+
+        h.Expect(Lists(sink).SequenceEqual(["0,1"]) && Eventually.Reaches(() => sink.Frames.Select(f => f[7]).Distinct().Count(), 2), "both screens have a study window: both are sent, and the list is not said again while it stays as it is");
+        sink.Order.Clear();
+        sink.Messages.Clear();
+        source.GapOn = [1];
+        TimeSpan gone = clock.Now;
+        for (int i = 0; i < 12 && Lists(sink).Count == 0; i++)
+        {
+            Step(clock);
+        }
+
+        h.Expect(Lists(sink).SequenceEqual(["0"]), "the list without that screen is said");
+        h.Expect(clock.Now - gone is { TotalSeconds: >= 3 and <= 10 }, "after three seconds without a window there, and within ten");
+        for (int i = 0; i < 30; i++)
+        {
+            Step(clock);
+        }
+
+        h.Expect(Lists(sink).SequenceEqual(["0"]) && !sink.Messages.Any(m => Type(m) == "captureScopeGap"), "once, not every second while it lasts, and one screen with a window is no gap of the computer's");
+        service.SayTopology();
+        h.Expect(Lists(sink)[^1] == "0", "a teacher who starts watching is told the same list, so their page draws no old picture either");
+        h.Expect(sink.Messages.Where(m => Type(m) == "displayTopology").All(m => CaptureMessages.TopologyProblem(m) is null), "and each list meets its schema");
+
+        // @ac(W62-S1-AC2)
+        h.Section("its window comes back looking exactly as it did: the list first, then the picture (W62-S1-AC2)");
+        sink.Order.Clear();
+        sink.Messages.Clear();
+        int before = sink.Frames.Count;
+        source.GapOn = [];
+        TimeSpan back = clock.Now;
+        for (int i = 0; i < 8 && !sink.Order.Contains("picture 1"); i++)
+        {
+            Step(clock);
+        }
+
+        h.Expect(sink.Frames.Count > before && sink.Order.Contains("picture 1"), "its picture is sent, though nothing on it changed since the last one");
+        h.Expect(clock.Now - back is { TotalSeconds: <= 3 }, "within a few seconds");
+        h.Expect(sink.Order.Where(said => said != "picture 0").SequenceEqual(["list 0,1", "picture 1"]), "the list naming both is said first, so the page does not judge the picture by the list that left the screen out");
+
+        h.Section("a window that is away for a moment takes no picture with it (W62-S1-AC1)");
+        sink.Messages.Clear();
+        source.GapOn = [1];
+        Step(clock, TimeSpan.FromSeconds(2));
+        source.GapOn = [];
+        for (int i = 0; i < 8; i++)
+        {
+            Step(clock);
+        }
+
+        h.Expect(Lists(sink).Count == 0, "between two screens for two seconds: nothing the page is told changes");
+
+        h.Section("with no study window anywhere the computer says the gap, never an empty list (W62-S1-AC1)");
+        sink.Messages.Clear();
+        source.GapOn = [1];
+        for (int i = 0; i < 10; i++)
+        {
+            Step(clock);
+        }
+
+        source.GapOn = [0, 1];
+        for (int i = 0; i < 10; i++)
+        {
+            Step(clock);
+        }
+
+        h.Expect(sink.Messages.Count(m => Type(m) == "captureScopeGap") == 1, "with none on any screen, the computer says there is no study window");
+        h.Expect(Lists(sink).SequenceEqual(["0"]), "only the second screen was left out before that, and it never says it has no screens, which the server would refuse");
+        sink.Order.Clear();
+        sink.Messages.Clear();
+        source.GapOn = [0];
+        for (int i = 0; i < 6 && !sink.Order.Contains("picture 1"); i++)
+        {
+            Step(clock);
+        }
+
+        h.Expect(sink.Order.Where(said => said != "picture 0").SequenceEqual(["list 1", "picture 1"]), "then the screen with a window is named, and the one without is not");
+
+        h.Section("a new stay, and a change of screens, start with every screen (W62-S1-AC1)");
+        service.StopCapture();
+        sink.Messages.Clear();
+        source.GapOn = [];
+        service.StartCapture(new HeldMembership(Guid.NewGuid()), CaptureScope.StudyWindows);
+        h.Expect(Lists(sink).SequenceEqual(["0,1"]), "whatever the last stay had left out");
+        source.GapOn = [1];
+        for (int i = 0; i < 8; i++)
+        {
+            Step(clock);
+        }
+
+        h.Expect(Lists(sink)[^1] == "0", "left out in this stay too");
+        sink.Messages.Clear();
+        service.DisplaysChanged();
+        h.Expect(Lists(sink).SequenceEqual(["0,1"]), "after Windows says the screens changed, their numbers may have moved, so every screen is named");
+        for (int i = 0; i < 8; i++)
+        {
+            Step(clock);
+        }
+
+        h.Expect(Lists(sink)[^1] == "0", "and the one without a window is left out again three seconds later");
+
+        h.Section("a screen whose capture fails, or is interrupted, keeps its place (W62-S1-AC1)");
+        foreach (bool interrupted in (bool[])[false, true])
+        {
+            var brokenClock = new TestClock();
+            var broken = new QuietSource();
+            var brokenSink = new RecordingSink();
+            using var failing = new CaptureService(broken, () => _two, brokenSink, tenant, () => device, brokenClock);
+            brokenClock.WaitFor(_tick);
+            failing.StartCapture(new HeldMembership(Guid.NewGuid()), CaptureScope.StudyWindows);
+            for (int i = 0; i < 4; i++)
+            {
+                Step(brokenClock);
+            }
+
+            brokenSink.Messages.Clear();
+            (interrupted ? () => broken.InterruptOn = [1] : (Action)(() => broken.FailOn = [1]))();
+            for (int i = 0; i < 20; i++)
+            {
+                Step(brokenClock);
+            }
+
+            h.Expect(Lists(brokenSink).Count == 0, $"{(interrupted ? "an interrupted" : "a failing")} screen stays in the list, so its old picture stays and ages in front of the teacher (ADR-0024)");
+
+            // A window gone for a moment and then a fault: the run of no window is broken, so it is not left out for the fault.
+            (broken.FailOn, broken.InterruptOn) = ([], []);
+            Step(brokenClock, TimeSpan.FromSeconds(2));
+            broken.GapOn = [1];
+            Step(brokenClock, TimeSpan.FromSeconds(2));
+            broken.GapOn = [];
+            (interrupted ? () => broken.InterruptOn = [1] : (Action)(() => broken.FailOn = [1]))();
+            for (int i = 0; i < 20; i++)
+            {
+                Step(brokenClock);
+            }
+
+            h.Expect(Lists(brokenSink).Count == 0, $"nor is one that had no window for a moment and then {(interrupted ? "was interrupted" : "failed")}");
+
+            (broken.FailOn, broken.InterruptOn) = ([], []);
+            broken.GapOn = [1];
+            for (int i = 0; i < 8; i++)
+            {
+                Step(brokenClock);
+            }
+
+            h.Expect(Lists(brokenSink).SequenceEqual(["0"]), "left out for want of a window");
+            broken.GapOn = [];
+            (interrupted ? () => broken.InterruptOn = [1] : (Action)(() => broken.FailOn = [1]))();
+            for (int i = 0; i < 20; i++)
+            {
+                Step(brokenClock);
+            }
+
+            h.Expect(Lists(brokenSink).SequenceEqual(["0"]), $"and then {(interrupted ? "interrupted" : "failing")}: it stays out, since no picture is coming from it, rather than being named empty");
+        }
+    }
+
+    // The screens each topology the sink was sent names, such as "0,1".
+    private static List<string> Lists(RecordingSink sink) => [.. sink.Messages.Where(m => Type(m) == "displayTopology").Select(Screens)];
+
+    private static string Screens(byte[] message)
+    {
+        using JsonDocument document = JsonDocument.Parse(message);
+        return string.Join(',', document.RootElement.GetProperty("displays").EnumerateArray().Select(d => d.GetProperty("displayIndex").GetInt32()));
+    }
+
     // The test clock with a wall clock that can be set back, as Windows Time or a student can: timers and the monotonic clock go on as before.
     private sealed class SteppedClock(TestClock inner) : TimeProvider
     {
@@ -238,6 +424,13 @@ internal static class CaptureServiceTests
 
         public int[] GapOn { get; set; } = [];
 
+        public int[] FailOn { get; set; } = [];
+
+        public int[] InterruptOn { get; set; } = [];
+
+        /// <summary>Whether Windows says nothing changed since the last picture, as it does of a display that is still.</summary>
+        public bool Unchanged { get; set; }
+
         public bool Fail { get; set; }
 
         public bool Interrupt { get; set; }
@@ -247,12 +440,18 @@ internal static class CaptureServiceTests
         public ICaptureSurface Capture(int displayIndex, CaptureScope scope, int maximumWidth)
         {
             Interlocked.Increment(ref _captures);
-            if (Fail)
+            // As the real source: a study room's window that is not on this display is found before anything is captured.
+            if (GapOn.Contains(displayIndex))
+            {
+                throw new NoStudyWindowException();
+            }
+
+            if (Fail || FailOn.Contains(displayIndex))
             {
                 throw new InvalidOperationException("broken");
             }
 
-            if (Interrupt)
+            if (Interrupt || InterruptOn.Contains(displayIndex))
             {
                 throw new CaptureInterruptedException();
             }
@@ -262,7 +461,7 @@ internal static class CaptureServiceTests
                 throw new NoPictureYetException();
             }
 
-            return GapOn.Contains(displayIndex) ? throw new NoStudyWindowException() : new Surface(Level);
+            return new Surface(Level, Unchanged);
         }
 
         public bool DiscardFails { get; set; }
@@ -275,9 +474,9 @@ internal static class CaptureServiceTests
             }
         }
 
-        private sealed class Surface(byte level) : ICaptureSurface
+        private sealed class Surface(byte level, bool unchanged) : ICaptureSurface
         {
-            public bool Unchanged => false;
+            public bool Unchanged => unchanged;
 
             public byte[] Greyscale(int width, int height) => Enumerable.Repeat(level, width * height).ToArray();
 
@@ -303,6 +502,9 @@ internal static class CaptureServiceTests
 
         public ConcurrentQueue<string> Reports { get; } = new();
 
+        /// <summary>Lists and pictures in the order they were handed over: "list 0,1", "picture 1".</summary>
+        public ConcurrentQueue<string> Order { get; } = new();
+
         public Task<bool> SendFrameAsync(byte[] frame)
         {
             if (Throws)
@@ -311,6 +513,7 @@ internal static class CaptureServiceTests
             }
 
             Frames.Enqueue(frame);
+            Order.Enqueue($"picture {frame[7]}");
             if (!Hold)
             {
                 return Task.FromResult(true);
@@ -329,6 +532,11 @@ internal static class CaptureServiceTests
             }
 
             Messages.Enqueue(message);
+            if (Type(message) == "displayTopology")
+            {
+                Order.Enqueue($"list {Screens(message)}");
+            }
+
             return Task.FromResult(true);
         }
 
