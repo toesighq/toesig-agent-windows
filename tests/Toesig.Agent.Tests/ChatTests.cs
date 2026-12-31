@@ -363,6 +363,8 @@ internal static class ChatTests
             panel.Present(entries, StudentChatCopy.AwayNotice("Riverside Primary"), away: true);
             (List<(string Text, Color Foreground, Color Background)> words, List<(bool Student, Color Rule)> rules) = panel.Colours();
             SetupTheme theme = panel.ThemeShown!;
+            // D443: a Site Admin and a stand-in read a room's chat too, so the line under the title names the staff who supervise the room, as the Mac's.
+            h.Expect(words.Any(w => w.Text == "Only the staff who supervise this room can see what you write here. Other students cannot."), "under the title, who can read what the student writes: the staff who supervise the room, never one teacher alone (D443)");
             h.Expect(words.Count >= 9 && words.All(w => ToesigPalette.Contrast(w.Foreground, w.Background) >= 4.5), $"every word on it reads at 4.5:1 or more against what it is drawn on: the title, the scope, each sender and message, a link, the notice and each button ({words.Count} measured)");
             h.Expect(rules.SequenceEqual([(false, ToesigPalette.Ink), (true, theme.Accent)]) && theme.Accent == ToesigPalette.Parse("#2f6f4e"), "the teacher's message has an ink rule and the student's the school's accent, a fill");
             h.Expect(words.All(w => w.Foreground.ToArgb() != theme.Accent.ToArgb()), "and the school's accent is never a word's colour");
