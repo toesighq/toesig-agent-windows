@@ -683,7 +683,7 @@ internal static class ChatTests
     }
 #endif
 
-    private sealed class RecordingChat : IChatSurface
+    internal sealed class RecordingChat : IChatSurface
     {
         public event Action<string>? Sent;
 

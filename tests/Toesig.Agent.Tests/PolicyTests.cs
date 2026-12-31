@@ -125,7 +125,7 @@ internal static class PolicyTests
     }
 
     // Every message the agent sent, kept whatever its order, so a report that overtakes an acknowledgement is still found.
-    private sealed class Inbox(TestRelay relay)
+    internal sealed class Inbox(TestRelay relay)
     {
         private readonly List<string> _seen = [];
 
@@ -895,7 +895,7 @@ internal static class PolicyTests
     }
 
     // What the controller gave the extension, in the order it arrived.
-    private sealed class Recorded
+    internal sealed class Recorded
     {
         private readonly List<string> _frames = [];
         private int _sending;
@@ -950,7 +950,7 @@ internal static class PolicyTests
 
     // What the child was told, as the notification area would show it: each notice's title and text, in order; a number of notices may be
     // refused first, as a notification area that is stuck refuses them.
-    private sealed class ShownNotices
+    internal sealed class ShownNotices
     {
         private readonly List<(string Title, string Text)> _shown = [];
         private int _tried;
@@ -987,7 +987,7 @@ internal static class PolicyTests
         }
     }
 
-    private sealed class MadeUpScreen : IAppCloser
+    internal sealed class MadeUpScreen : IAppCloser
     {
         private readonly Lock _gate = new();
 

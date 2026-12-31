@@ -921,6 +921,36 @@ internal static class MicrophoneTests
         relay.Send(Stop(first, "span-1"));
         h.Expect(Off(microphone) && Quiet(relay, null), "listenStop: closed, and nothing more comes");
 
+        // The server says it again where sound was still on its way when it first did (W49-S8-AC3).
+        int opened = source.Opens;
+        int lines = Count(said);
+        NoticeDrawing drawn = notice.Drawing();
+        Messages(TimeSpan.FromMilliseconds(200));
+        relay.Send(Stop(first, "span-1"));
+        bool silent = Quiet(relay, null);
+        List<string?> answered = Messages(TimeSpan.FromMilliseconds(200));
+        h.Expect(silent && Off(microphone) && !built.MicrophoneIsOpen && source.Opens == opened && source.Open == 0 && built.MayListen && notice.Drawing() == drawn && Count(said) == lines && answered.All(type => type == "heartbeat") && source.Misuse.Count == 0, "the same listenStop a second time: nothing is opened, sent, said or drawn again");
+
+        // The types of the messages that reached the relay, until none has for the time given.
+        List<string?> Messages(TimeSpan quietFor)
+        {
+            var types = new List<string?>();
+            while (relay.Next(quietFor) is { } text)
+            {
+                types.Add(LiveVideoTests.Field(text, "type"));
+            }
+
+            return types;
+        }
+
+        int Count(List<string> list)
+        {
+            lock (list)
+            {
+                return list.Count;
+            }
+        }
+
         // As a server names a span (W60-S2-AC1): told as soon as the lock has something thrown away, and that it is over.
         string told = Guid.NewGuid().ToString("D");
         relay.Send(Listen(first, told));
