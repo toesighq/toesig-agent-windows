@@ -500,10 +500,17 @@ internal static class MicrophoneQuestionTests
             bool was = open.Camera && open.Controller.Listen(running, "span-3") is null && open.Microphone.IsOn;
             ExamStarted? stopped = open.ServerSaysNo(running, given: true, effects: [ExamController.CameraStart]);
             h.Expect(was && !open.Camera && !open.Microphone.IsOn && open.Notice == nothing && stopped is { ReportGrant: false, Outcome.Failed: [{ Effect: ExamController.CameraStart }] }, "over an exam that has both open: the camera and the microphone are closed and the notice says so, though the start names the camera alone");
+            h.Expect(open.Looked == 0 && stopped is { Grant.Camera: GrantState.Refused }, "and with the camera on, no list of cameras is looked at: it is there");
             h.Expect(open.Controller.Listen(running, "span-4") is not null && !open.Microphone.IsOn, "and the microphone cannot be opened again");
 
             // @ac(W49-S14-AC1)
-            h.Expect(open.Start(running, given: false) is { Grant: { Camera: GrantState.Refused, Mic: GrantState.Refused }, Outcome.Failed.Count: 1 } && !open.Camera && open.Asked == 1, "the same exam's start again without the word changes nothing: the no holds, and nobody is asked a second time");
+            h.Expect(open.Start(running, given: false) is { ReportGrant: false, Grant: { Camera: GrantState.Refused, Mic: GrantState.Refused }, Outcome.Failed.Count: 1 } && !open.Camera && open.Asked == 1, "the same exam's start again without the word changes nothing: the no holds, nobody is asked a second time, and it is not told back to the server");
+
+            // @ac(W49-S14-AC1)
+            Guid remembered = Guid.NewGuid();
+            _ = new Agent(folder) { Answer = new(GrantState.Granted, GrantState.Granted) }.ServerSaysNo(remembered);
+            var restarted = new Agent(folder) { Answer = new(GrantState.Granted, GrantState.Granted) };
+            h.Expect(restarted.Start(remembered, given: false) is { Grant: { Camera: GrantState.Refused, Mic: GrantState.Refused } } && restarted.Asked == 0 && !restarted.Camera, "the server's no is kept as the child's own answer is: an agent started again asks nobody and opens nothing, whatever the start says");
 
             // @ac(W49-S14-AC1)
             Guid next = Guid.NewGuid();
@@ -519,20 +526,39 @@ internal static class MicrophoneQuestionTests
             h.Expect(without.Asked == 0 && !without.Camera && none is { ReportGrant: false, Grant: { Camera: GrantState.Unavailable, Mic: GrantState.Refused, CameraDetail: CameraCopy.None } }, "on a computer with no camera the camera is never said to be refused");
             h.Expect(none is { Outcome.Failed: [{ Effect: ExamController.CameraStart, Detail: "the camera was not available on this computer (this computer has no camera)" }] }, "and the failed camera start gives the computer's reason, never the child's");
 
+            // Where the cameras cannot be listed, that is what is said: not that there are none, and never that the child refused one.
+            // @ac(W49-S14-AC1)
+            var unlisted = new Agent(folder) { Answer = new(GrantState.Granted, GrantState.Granted), NoCamera = true, Why = CameraCopy.NotListed("the test's") };
+            h.Expect(unlisted.ServerSaysNo(Guid.NewGuid()) is { Grant: { Camera: GrantState.Unavailable, Mic: GrantState.Refused, CameraDetail: var unread } } && unread == CameraCopy.NotListed("the test's"), "where the cameras cannot be listed, the computer says that and never that the child refused one");
+
+            // A camera plugged in since the child was asked about the microphone alone was never one they refused.
+            // @ac(W49-S14-AC1)
+            Guid plugged = Guid.NewGuid();
+            _ = new Agent(folder) { Answer = new(GrantState.Unavailable, GrantState.Refused, CameraCopy.None), NoCamera = true }.Start(plugged, given: false);
+            var since = new Agent(folder) { Answer = new(GrantState.Granted, GrantState.Granted) };
+            h.Expect(since.ServerSaysNo(plugged, given: true) is { Grant: { Camera: GrantState.Unavailable, Mic: GrantState.Refused, CameraDetail: CameraCopy.NoneThen } } && since.Asked == 0 && !since.Camera, "a camera plugged in since the child was asked about the microphone alone, and after a restart, is not said to have been refused");
+
+            // One that Windows refused as the child was asked is said as that for as long as the agent holds it, never as one that was not there.
+            // @ac(W49-S14-AC1)
+            Guid shut = Guid.NewGuid();
+            var barred = new Agent(folder, PrivacyState.BlockedForApps) { Answer = new(GrantState.Unavailable, GrantState.Refused, CameraCopy.Refused) };
+            _ = barred.Start(shut, given: false);
+            h.Expect(barred.ServerSaysNo(shut, given: true) is { Grant: { Camera: GrantState.Unavailable, Mic: GrantState.Refused, CameraDetail: CameraCopy.Refused } }, "a camera that Windows refused when the child was asked keeps that as its reason, and is never said to be refused by them");
+
             // @ac(W49-S14-AC1)
             using var ui = new InterfaceThread();
             h.Expect(_rows.All(row =>
             {
                 using WindowsExamQuestion question = Question(ui, row, _ => { });
-                return question.HasCamera() == (row.Camera != Has.None);
-            }), "the question itself says whether this computer lists a camera, one that Windows refuses included");
+                return question.WhyNoCamera() == (row.Camera == Has.None ? CameraCopy.None : null);
+            }), "the question itself says why there is no camera, and nothing where one is listed, one that Windows refuses included");
             using var unreadable = new WindowsExamQuestion(ui, () => _ridge, (out string? why) =>
             {
                 why = "the test's";
                 return null;
             }, () => null, IndicatorSettings.Windows, null, TimeSpan.Zero, null, Lister(1));
             using var failing = new WindowsExamQuestion(ui, () => _ridge, (out string? why) => throw new InvalidOperationException("the test's"), () => null, IndicatorSettings.Windows, null, TimeSpan.Zero, null, Lister(1));
-            h.Expect(!unreadable.HasCamera() && !failing.HasCamera(), "and a list that cannot be read counts as none, without failing");
+            h.Expect(unreadable.WhyNoCamera() == CameraCopy.NotListed("the test's") && failing.WhyNoCamera() == CameraCopy.NotListed("the list failed (InvalidOperationException)"), "and a list that cannot be read says that it cannot, without failing");
         }
         finally
         {
@@ -622,6 +648,19 @@ internal static class MicrophoneQuestionTests
             },
             last: false);
 
+        Agent(
+            (question, built) =>
+            {
+                relay.Send(Owed(exam));
+                string? grant = LiveVideoTests.Until(relay, "examGrant");
+                h.Expect(grant is not null && LiveVideoTests.Field(grant, "mic") == "GRANTED" && question.Shows == 0, "an agent that started again in that exam: nobody asked, and the answer told again");
+                string? again = LiveVideoTests.Until(relay, "examStartAck");
+                h.Expect(again is not null && !again.Contains("CAMERA_INDICATOR_SHOW", StringComparison.Ordinal), "the notice is drawn though the start did not name it, and only what it named is acknowledged");
+                relay.Send(Listen(exam, "span-2"));
+                h.Expect(Heard(relay), "and a teacher can listen");
+            },
+            last: false);
+
         // @ac(W49-S14-AC1)
         Agent(
             (question, built) =>
@@ -634,19 +673,6 @@ internal static class MicrophoneQuestionTests
                 relay.Send(Listen(exam, "span-0"));
                 string? failed = LiveVideoTests.Until(relay, "listenFailed");
                 h.Expect(failed is not null && LiveVideoTests.Field(failed, "detail") == "the microphone was not granted for this exam" && !built.MicrophoneIsOpen, "a teacher cannot listen");
-            },
-            last: false);
-
-        Agent(
-            (question, built) =>
-            {
-                relay.Send(Owed(exam));
-                string? grant = LiveVideoTests.Until(relay, "examGrant");
-                h.Expect(grant is not null && LiveVideoTests.Field(grant, "mic") == "GRANTED" && question.Shows == 0, "an agent that started again in that exam: nobody asked, and the answer told again");
-                string? again = LiveVideoTests.Until(relay, "examStartAck");
-                h.Expect(again is not null && !again.Contains("CAMERA_INDICATOR_SHOW", StringComparison.Ordinal), "the notice is drawn though the start did not name it, and only what it named is acknowledged");
-                relay.Send(Listen(exam, "span-2"));
-                h.Expect(Heard(relay), "and a teacher can listen");
                 relay.Send(Begin(refused));
                 h.Expect(ExamQuestionTests.Drawn(question) is { Title: MicrophoneOnly } && Eventually.Reaches(() => built.MicrophoneIsOpen ? 0 : 1, 1), "the next exam asks for itself, and nobody is heard meanwhile");
                 question.Press("Not now");
@@ -794,7 +820,17 @@ internal static class MicrophoneQuestionTests
         /// <summary>A computer that lists no camera.</summary>
         public bool NoCamera { get; init; }
 
-        public bool HasCamera() => !NoCamera;
+        /// <summary>Why a computer that lists no camera has none, where not because it has none.</summary>
+        public string? Why { get; init; }
+
+        /// <summary>How often the computer was asked why it has no camera.</summary>
+        public int Looked { get; private set; }
+
+        public string? WhyNoCamera()
+        {
+            Looked++;
+            return NoCamera ? Why ?? CameraCopy.None : null;
+        }
 
         /// <summary>Whether the question was taken down while it was up.</summary>
         public bool TakenDown { get; private set; }

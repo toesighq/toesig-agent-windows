@@ -131,8 +131,8 @@ public sealed class WindowsExamQuestion : IExamAsk, IDisposable
             words.Microphone ? null : noMicrophone ?? MicrophoneCopy.NotAsked);
     }
 
-    /// <summary>Whether this computer lists a camera, opening none: false where the list cannot be read, which claims nothing (W49-S14).</summary>
-    public bool HasCamera() => Camera(PrivacyState.Allowed).Camera != ExamDevice.None;
+    /// <summary>Why this computer has no camera, opening none, or null where it lists one; a list that cannot be read is said as that (W49-S14).</summary>
+    public string? WhyNoCamera() => Camera(PrivacyState.Allowed) is (ExamDevice.None, var why) ? why : null;
 
     // What this computer has of a camera, and why there is none to use. Opens none.
     private (ExamDevice Camera, string? Why) Camera(PrivacyState windows)

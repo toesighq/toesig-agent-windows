@@ -1409,7 +1409,7 @@ internal static class MicrophoneTests
     // The child's answer, given at once.
     private sealed class Answering(Func<ExamGrant> answer, Action? asked) : IExamAsk
     {
-        public bool HasCamera() => true;
+        public string? WhyNoCamera() => null;
 
         public Task<ExamGrant?> AskAsync(ExamQuestion question, CancellationToken takenDown)
         {

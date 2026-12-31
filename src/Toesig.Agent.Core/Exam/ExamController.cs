@@ -39,10 +39,11 @@ public interface IExamAsk
     Task<ExamGrant?> AskAsync(ExamQuestion question, CancellationToken takenDown);
 
     /// <summary>
-    /// Whether this computer lists a camera, asking the student nothing and opening none: a no the server already holds is never said of a
-    /// camera that is not there (W49-S14). May wait for a driver; a list that cannot be read counts as none, and nothing is thrown.
+    /// Why this computer has no camera, or null where it lists one, asking the student nothing and opening none: a no the server already holds
+    /// is never said of a camera that is not there, and a list that cannot be read is said as that (W49-S14). May wait for a driver; nothing
+    /// is thrown.
     /// </summary>
-    bool HasCamera();
+    string? WhyNoCamera();
 }
 
 /// <summary>An exam the relay started, as it named it.</summary>
@@ -88,6 +89,8 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
     private (Guid Exam, string Span, IMicrophoneOpening Opening, ListenReport Report)? _listening;
     private ExamStart? _active;
     private ExamGrant? _grant;
+    // The grant that stands for a no the server holds, so that it is never reported back to it. Under the gate.
+    private ExamGrant? _heldByServer;
     // What the notice says the exam allows, read by the camera's own gate without the controller's lock (ADR-0092 decision 4).
     private volatile ExamAllowance _allowance = ExamAllowance.Neither;
     // Whether an exam is held (_active is not null), kept beside every change of it for readers that may not take the lock.
@@ -276,13 +279,14 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
         }
 
         // A no that the server holds is final (W49-S14): it stands over whatever this computer has kept or holds, so nothing below it is asked
-        // or followed. Whether there is a camera to have refused is looked at here, before the lock, since listing one may wait for a driver.
-        ExamGrant? serversNo = start.GrantRefused ? RefusedBefore(ask.HasCamera()) : null;
+        // or followed. Why there is no camera, if there is none, is looked at here, before the lock, since listing one may wait for a driver;
+        // one that is on is there, and none is listed.
+        string? noCamera = start.GrantRefused && !camera.IsOn ? ask.WhyNoCamera() : null;
 
         // What this child answered for this exam on this computer, before the agent started again; read before the lock, being a file.
         ExamAnswer? kept = answers?.Read(start.ExamSession);
         bool askNow, sameExam;
-        ExamGrant? grant;
+        ExamGrant? grant, serversNo = null;
         lock (_gate)
         {
             // Overtaken while it waited its turn (W52-S15-AC1): a newer exam's start has arrived, so this one asks the child nothing and
@@ -309,10 +313,18 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
             _microphoneGone = sameExam && _microphoneGone;
 
             // Never the last exam's under this one's name: a start that ends before its own grant would leave it to be found there.
-            _grant = grant = sameExam ? _grant : null;
+            ExamGrant? before = sameExam ? _grant : null;
+            _grant = grant = before;
 
-            if (serversNo is not null)
+            if (start.GrantRefused)
             {
+                // The child's no was to the camera only where they were asked about one: not where this computer has none now, nor had none
+                // then, by what it holds or kept of this exam.
+                serversNo = RefusedBefore(noCamera ?? (
+                    before is { Camera: GrantState.Unavailable } ? before.CameraDetail ?? CameraCopy.NoneThen
+                    : kept is { Camera: GrantState.Unavailable } ? CameraCopy.NoneThen
+                    : null));
+
                 // Whatever this exam had opened is closed: the server's no says that neither device may be on for it.
                 if (camera.IsOn || microphone.IsOn)
                 {
@@ -320,7 +332,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                     camera.Close();
                 }
 
-                _grant = grant = serversNo;
+                _grant = grant = _heldByServer = serversNo;
             }
 
             // A new exam says nothing of a camera or of listening until its own grant: what the last exam allowed is not this one's, so the
@@ -342,6 +354,12 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
             {
                 _asking = start.ExamSession;
             }
+        }
+
+        // Kept as the child's own answer is, so that a no stays a no whatever is said later, and no earlier yes stays on the disk.
+        if (serversNo is not null)
+        {
+            answers?.Keep(new ExamAnswer(start.ExamSession, Said(serversNo.Camera), Said(serversNo.Mic)));
         }
 
         // The grant of an exam the agent started again in is told again unless the server says it has it, since the first report may have been
@@ -394,7 +412,7 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                 // Ended, released, cancelled or overtaken by the next exam's start while the student was being asked: nothing is opened for it.
                 // The student's answer, if they gave one, is still reported, as the Mac reports it: the proctor needs it even when every
                 // effect failed. It is not kept: whatever ended the exam may have forgotten the answer before the child's was written.
-                if (askNow)
+                if (askNow || serversNo is not null)
                 {
                     answers?.Forget(start.ExamSession);
                 }
@@ -428,8 +446,8 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
                 log?.Invoke($"an exam started: the camera is {(camera.IsOn ? "on" : "off")}, and a teacher {(StudentExamCopy.HasMicrophone(_allowance) ? "can" : "cannot")} listen{(serversNo is null ? "" : ", since the student had already said no")}");
             }
 
-            // No answer is told for a no the server holds already.
-            return new ExamStarted(grant, !resumed && serversNo is null, outcome);
+            // No answer is told for a no the server holds already, then or at a later start of the same exam.
+            return new ExamStarted(grant, !resumed && !ReferenceEquals(grant, _heldByServer), outcome);
         }
     }
 
@@ -454,10 +472,10 @@ public sealed class ExamController(IExamNotice notice, IExamDevice camera, IExam
         return new EffectOutcome([.. outcome.Applied.Where(effect => effect != CameraIndicatorShow)], [.. outcome.Failed.Where(failed => failed.Effect != CameraIndicatorShow)]);
     }
 
-    // The grant of an exam whose student the server says has already said no. It is never sent. On a computer with no camera the child was
-    // asked about the microphone alone, so their no was never a no to a camera (the Mac's review of W49-S14).
-    private static ExamGrant RefusedBefore(bool camera) =>
-        camera ? new(GrantState.Refused, GrantState.Refused) : new(GrantState.Unavailable, GrantState.Refused, CameraCopy.None);
+    // The grant of an exam whose student the server says has already said no. It is not sent back to the server that holds it. Where there is no camera, or was none to ask
+    // about, the no was never a no to a camera (the Mac's review of W49-S14), and why there is none is kept with it.
+    private static ExamGrant RefusedBefore(string? noCamera) =>
+        noCamera is null ? new(GrantState.Refused, GrantState.Refused) : new(GrantState.Unavailable, GrantState.Refused, noCamera);
 
     // What a driver has not let go in time as another exam's start replaces this one: kept against the exam replaced, so nothing says it stopped
     // until it has. One replaced while a driver still holds an earlier exam's device is kept too, though it opened none, which only waits

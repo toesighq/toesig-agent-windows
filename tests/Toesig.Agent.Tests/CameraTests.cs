@@ -771,7 +771,7 @@ internal static class CameraTests
     // unavailable.
     private sealed class Granting : IExamAsk
     {
-        public bool HasCamera() => true;
+        public string? WhyNoCamera() => null;
 
         public GrantState Camera { get; set; } = GrantState.Granted;
 
