@@ -936,7 +936,7 @@ internal static class MicrophoneTests
             heardAgain = LiveVideoTests.Until(relay, "listenDiscarding");
         }
 
-        h.Expect(why is not null && LiveVideoTests.Field(why, "spanId") == told && LiveVideoTests.Field(why, "examSessionId") == first.ToString("D") && LiveVideoTests.Field(why, "reason") == "screen_locked" && LiveVideoTests.Field(why, "protocolVersion") == "1.20" && ExamWire.Problem(Encoding.UTF8.GetBytes(why), "ListenDiscarding") is null, "the screen locked while a teacher listens: the relay is told that what is heard is thrown away, and why, naming the span");
+        h.Expect(why is not null && LiveVideoTests.Field(why, "spanId") == told && LiveVideoTests.Field(why, "examSessionId") == first.ToString("D") && LiveVideoTests.Field(why, "reason") == "screen_locked" && LiveVideoTests.Field(why, "protocolVersion") == "1.21" && ExamWire.Problem(Encoding.UTF8.GetBytes(why), "ListenDiscarding") is null, "the screen locked while a teacher listens: the relay is told that what is heard is thrown away, and why, naming the span");
         h.Expect(heardAgain is not null && LiveVideoTests.Field(heardAgain, "reason") == "none" && LiveVideoTests.Field(heardAgain, "spanId") == told, "and unlocked, that it is over");
         relay.Send(Stop(first, told));
         _ = Off(microphone);
@@ -1379,6 +1379,8 @@ internal static class MicrophoneTests
     // The child's answer, given at once.
     private sealed class Answering(Func<ExamGrant> answer, Action? asked) : IExamAsk
     {
+        public bool HasCamera() => true;
+
         public Task<ExamGrant?> AskAsync(ExamQuestion question, CancellationToken takenDown)
         {
             asked?.Invoke();

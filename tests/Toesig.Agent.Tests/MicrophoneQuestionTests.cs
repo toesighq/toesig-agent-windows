@@ -92,6 +92,7 @@ internal static class MicrophoneQuestionTests
         Hello(h);
         Record(h);
         Again(h);
+        ANoTheServerHolds(h);
 #if TOESIG_DEVELOPMENT
         string folder = Path.Combine(Path.GetTempPath(), "toesig-asked-" + Guid.NewGuid().ToString("N"));
         _ = Directory.CreateDirectory(folder);
@@ -469,6 +470,79 @@ internal static class MicrophoneQuestionTests
         }
     }
 
+    private static void ANoTheServerHolds(Harness h)
+    {
+        h.Section("a no that the server holds is final: nobody is asked, neither device opens and no answer is told, whatever the computer has on record (W49-S14)");
+
+        string folder = Path.Combine(Path.GetTempPath(), "toesig-no-" + Guid.NewGuid().ToString("N"));
+        string nothing = StudentExamCopy.Notice("Greenside High", ExamAllowance.Neither);
+        try
+        {
+            // @ac(W49-S14-AC1)
+            Guid fresh = Guid.NewGuid();
+            var told = new Agent(folder) { Answer = new(GrantState.Granted, GrantState.Granted) };
+            ExamStarted? no = told.ServerSaysNo(fresh);
+            h.Expect(told.Asked == 0 && !told.Camera && !told.Microphone.IsOn && no is { ReportGrant: false, Grant: { Camera: GrantState.Refused, Mic: GrantState.Refused } }, "a new exam in which the server says no: the child is asked nothing, neither device opens and no answer of theirs is told");
+            h.Expect(told.Notice == nothing && told.Controller.Listen(fresh, "span-1") is not null && !told.Controller.SaysMayListen, "the notice says that both are off, and a teacher cannot listen");
+            h.Expect(no is { Outcome: { Applied: [ExamController.CameraIndicatorShow], Failed: [{ Effect: ExamController.CameraStart, Detail: "the student did not grant the camera for this session" }] } }, "and the server is told that the notice is up and the camera was not started");
+
+            // @ac(W49-S14-AC1)
+            Guid kept = Guid.NewGuid();
+            _ = new Agent(folder) { Answer = new(GrantState.Granted, GrantState.Granted) }.Start(kept, given: false);
+            var again = new Agent(folder) { Answer = new(GrantState.Granted, GrantState.Granted) };
+            ExamStarted? over = again.ServerSaysNo(kept, given: true);
+            h.Expect(again.Asked == 0 && !again.Camera && over is { ReportGrant: false, Grant: { Camera: GrantState.Refused, Mic: GrantState.Refused } } && again.Notice == nothing && again.Controller.Listen(kept, "span-2") is not null, "over a yes on record: after a restart nothing opens, nobody is asked and nothing is told");
+
+            // @ac(W49-S14-AC1)
+            Guid running = Guid.NewGuid();
+            var open = new Agent(folder) { Answer = new(GrantState.Granted, GrantState.Granted) };
+            _ = open.Start(running, given: false);
+            bool was = open.Camera && open.Controller.Listen(running, "span-3") is null && open.Microphone.IsOn;
+            ExamStarted? stopped = open.ServerSaysNo(running, given: true, effects: [ExamController.CameraStart]);
+            h.Expect(was && !open.Camera && !open.Microphone.IsOn && open.Notice == nothing && stopped is { ReportGrant: false, Outcome.Failed: [{ Effect: ExamController.CameraStart }] }, "over an exam that has both open: the camera and the microphone are closed and the notice says so, though the start names the camera alone");
+            h.Expect(open.Controller.Listen(running, "span-4") is not null && !open.Microphone.IsOn, "and the microphone cannot be opened again");
+
+            // @ac(W49-S14-AC1)
+            h.Expect(open.Start(running, given: false) is { Grant: { Camera: GrantState.Refused, Mic: GrantState.Refused }, Outcome.Failed.Count: 1 } && !open.Camera && open.Asked == 1, "the same exam's start again without the word changes nothing: the no holds, and nobody is asked a second time");
+
+            // @ac(W49-S14-AC1)
+            Guid next = Guid.NewGuid();
+            var after = new Agent(folder) { Answer = new(GrantState.Granted, GrantState.Granted) };
+            _ = after.ServerSaysNo(Guid.NewGuid());
+            h.Expect(after.Start(next, given: false) is { ReportGrant: true, Grant: { Camera: GrantState.Granted, Mic: GrantState.Granted } } && after.Asked == 1 && after.Camera, "and the next exam asks for itself");
+
+            // A computer with no camera was asked about the microphone alone, so the server's no was never a no to a camera.
+            // @ac(W49-S14-AC1)
+            var without = new Agent(folder) { Answer = new(GrantState.Unavailable, GrantState.Granted, CameraCopy.None), NoCamera = true };
+            Guid bare = Guid.NewGuid();
+            ExamStarted? none = without.ServerSaysNo(bare);
+            h.Expect(without.Asked == 0 && !without.Camera && none is { ReportGrant: false, Grant: { Camera: GrantState.Unavailable, Mic: GrantState.Refused, CameraDetail: CameraCopy.None } }, "on a computer with no camera the camera is never said to be refused");
+            h.Expect(none is { Outcome.Failed: [{ Effect: ExamController.CameraStart, Detail: "the camera was not available on this computer (this computer has no camera)" }] }, "and the failed camera start gives the computer's reason, never the child's");
+
+            // @ac(W49-S14-AC1)
+            using var ui = new InterfaceThread();
+            h.Expect(_rows.All(row =>
+            {
+                using WindowsExamQuestion question = Question(ui, row, _ => { });
+                return question.HasCamera() == (row.Camera != Has.None);
+            }), "the question itself says whether this computer lists a camera, one that Windows refuses included");
+            using var unreadable = new WindowsExamQuestion(ui, () => _ridge, (out string? why) =>
+            {
+                why = "the test's";
+                return null;
+            }, () => null, IndicatorSettings.Windows, null, TimeSpan.Zero, null, Lister(1));
+            using var failing = new WindowsExamQuestion(ui, () => _ridge, (out string? why) => throw new InvalidOperationException("the test's"), () => null, IndicatorSettings.Windows, null, TimeSpan.Zero, null, Lister(1));
+            h.Expect(!unreadable.HasCamera() && !failing.HasCamera(), "and a list that cannot be read counts as none, without failing");
+        }
+        finally
+        {
+            if (Directory.Exists(folder))
+            {
+                Directory.Delete(folder, recursive: true);
+            }
+        }
+    }
+
 #if TOESIG_DEVELOPMENT
     private static readonly Guid _member = Guid.Parse("ccddeeff-0011-4223-8445-566778899aab");
 
@@ -548,6 +622,21 @@ internal static class MicrophoneQuestionTests
             },
             last: false);
 
+        // @ac(W49-S14-AC1)
+        Agent(
+            (question, built) =>
+            {
+                relay.Send(Owed(exam).Replace("\"grantAlreadyGiven\":false", "\"grantAlreadyGiven\":false,\"grantRefused\":true", StringComparison.Ordinal));
+                List<string> heard = Through(relay, "examStartAck");
+                h.Expect(question.Shows == 0 && !built.MayListen && !built.MicrophoneIsOpen && heard.Count > 0 && heard.All(text => LiveVideoTests.Field(text, "type") != "examGrant"), "the server's no over the wire, over a yes on record: nobody is asked, nothing opens and no answer is told");
+                string ack = heard.Count > 0 ? heard[^1] : "";
+                h.Expect(ack.Contains("this computer has no camera", StringComparison.Ordinal) && !ack.Contains("did not grant the camera", StringComparison.Ordinal), "and on this computer, which has no camera, the start's failure never says that the child refused one");
+                relay.Send(Listen(exam, "span-0"));
+                string? failed = LiveVideoTests.Until(relay, "listenFailed");
+                h.Expect(failed is not null && LiveVideoTests.Field(failed, "detail") == "the microphone was not granted for this exam" && !built.MicrophoneIsOpen, "a teacher cannot listen");
+            },
+            last: false);
+
         Agent(
             (question, built) =>
             {
@@ -562,7 +651,8 @@ internal static class MicrophoneQuestionTests
                 h.Expect(ExamQuestionTests.Drawn(question) is { Title: MicrophoneOnly } && Eventually.Reaches(() => built.MicrophoneIsOpen ? 0 : 1, 1), "the next exam asks for itself, and nobody is heard meanwhile");
                 question.Press("Not now");
                 string? no = LiveVideoTests.Until(relay, "examGrant");
-                h.Expect(no is not null && LiveVideoTests.Field(no, "mic") == "REFUSED", "a no is told as the child's");
+                // @ac(W49-S14-AC1)
+                h.Expect(no is not null && LiveVideoTests.Field(no, "mic") == "REFUSED" && LiveVideoTests.Field(no, "camera") == "UNAVAILABLE", "a no is told as the child's, and the camera this computer does not have is not said to be refused");
                 _ = LiveVideoTests.Until(relay, "examStartAck");
             },
             last: false);
@@ -604,6 +694,22 @@ internal static class MicrophoneQuestionTests
                 h.Expect(kept && Eventually.Reaches(() => Volatile.Read(ref told), 1) && Volatile.Read(ref written) == 1 && !File.Exists(Path.Combine(folder, ExamAnswers.FileName)) && !built.MicrophoneIsOpen && !built.MayListen, "consent withdrawn while a teacher listens: the microphone is let go, nobody can listen and the child's answer is kept no longer, one given in that very moment included");
             },
             last: false);
+    }
+
+    // Every text message the relay heard up to and including the first of one kind, or what it heard if none came.
+    private static List<string> Through(TestRelay relay, string kind)
+    {
+        var heard = new List<string>();
+        while (heard.Count < 30 && relay.Next() is { } text)
+        {
+            heard.Add(text);
+            if (LiveVideoTests.Field(text, "type") == kind)
+            {
+                return heard;
+            }
+        }
+
+        return [];
     }
 
     // Whether a chunk of sound reaches the relay, skipping the stills.
@@ -685,6 +791,11 @@ internal static class MicrophoneQuestionTests
 
         public Action? WhileAsked { get; set; }
 
+        /// <summary>A computer that lists no camera.</summary>
+        public bool NoCamera { get; init; }
+
+        public bool HasCamera() => !NoCamera;
+
         /// <summary>Whether the question was taken down while it was up.</summary>
         public bool TakenDown { get; private set; }
 
@@ -700,6 +811,10 @@ internal static class MicrophoneQuestionTests
 
         /// <summary>A start naming only what the server is still owed: on a computer with no camera, its start alone (pendingExamFor).</summary>
         public ExamStarted? Owed(Guid exam, bool given) => Start(exam, given, [ExamController.CameraStart]);
+
+        /// <summary>A start that says that the student has already said no (protocol 1.21).</summary>
+        public ExamStarted? ServerSaysNo(Guid exam, bool given = false, IReadOnlyList<string>? effects = null) =>
+            Controller.StartAsync(new ExamStart(exam, Held, effects ?? [ExamController.CameraIndicatorShow, ExamController.CameraStart], given, false, true), id => id == Held).GetAwaiter().GetResult();
 
         private ExamStarted? Start(Guid exam, bool given, IReadOnlyList<string> effects) =>
             Controller.StartAsync(new ExamStart(exam, Held, effects, given), id => id == Held).GetAwaiter().GetResult();

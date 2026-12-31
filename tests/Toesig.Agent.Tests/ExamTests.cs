@@ -587,6 +587,8 @@ internal static class ExamTests
 
         public sealed class FakeAsk(Fakes fakes) : IExamAsk
         {
+            public bool HasCamera() => true;
+
             public Task<ExamGrant?> AskAsync(ExamQuestion question, CancellationToken takenDown)
             {
                 _ = takenDown.Register(() =>

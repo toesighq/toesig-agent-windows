@@ -164,4 +164,6 @@ public sealed class NotYetBuilt : IExamNotice, IExamDevice, IExamMicrophone, IMi
     }
 
     public Task<ExamGrant?> AskAsync(ExamQuestion question, CancellationToken takenDown) => Task.FromResult<ExamGrant?>(null);
+
+    public bool HasCamera() => false;
 }

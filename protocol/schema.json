@@ -2270,6 +2270,9 @@
       "grantAlreadyGiven": {
         "default": false,
         "type": "boolean"
+      },
+      "grantRefused": {
+        "type": "boolean"
       }
     },
     "required": [
@@ -4244,7 +4247,7 @@
     ]
   },
   "$frame": {
-    "protocolVersion": "1.20",
+    "protocolVersion": "1.21",
     "headerBytes": 76,
     "maxPayloadBytes": 262144,
     "streamKinds": {

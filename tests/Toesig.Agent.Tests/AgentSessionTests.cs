@@ -511,6 +511,8 @@ internal static class AgentSessionTests
 
     private sealed class NoAsk : Toesig.Agent.Core.Exam.IExamAsk
     {
+        public bool HasCamera() => true;
+
         public Task<Toesig.Agent.Core.Exam.ExamGrant?> AskAsync(Toesig.Agent.Core.Exam.ExamQuestion question, CancellationToken takenDown) => Task.FromResult<Toesig.Agent.Core.Exam.ExamGrant?>(null);
     }
 

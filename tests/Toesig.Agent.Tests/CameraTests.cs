@@ -771,6 +771,8 @@ internal static class CameraTests
     // unavailable.
     private sealed class Granting : IExamAsk
     {
+        public bool HasCamera() => true;
+
         public GrantState Camera { get; set; } = GrantState.Granted;
 
         public Task<ExamGrant?> AskAsync(ExamQuestion question, CancellationToken takenDown) => Task.FromResult<ExamGrant?>(new ExamGrant(Camera, GrantState.Unavailable));
