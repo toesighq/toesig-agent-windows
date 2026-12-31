@@ -29,8 +29,9 @@ public interface IFrameSink
 /// A scope gap is the membership's, as on macOS (W22-S3): said only when every display seen has no study window, again every five
 /// minutes while it lasts so the server's copy does not lapse, and reported when it ends. A display that has had no study window for
 /// three seconds, while another has one, is left out of the topology, which takes its old picture off the teacher's page, and is named
-/// again, before its picture, when its window is back (W62-S1, ADR-0124); one whose capture fails or is interrupted keeps its place. It starts with the macOS agent's configuration
-/// until the relay sends its own. While the screen's lock says locked (W50-S7, D156), nothing is captured and nothing is sent, asked at
+/// again, before its picture, when its window is back (W62-S1, ADR-0124); one whose capture fails, is interrupted or has drawn nothing yet
+/// keeps its place. It starts with the macOS agent's configuration until the relay sends its own. While the screen's lock says locked
+/// (W50-S7, D156), nothing is captured and nothing is sent, asked at
 /// every tick and again once the tick's pictures are taken, and the first tick after the unlock sends a fresh picture of every display, as
 /// the Mac's capture does. Calls are serialised by one lock; pictures are encoded only on the capture thread.
 /// </summary>

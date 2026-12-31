@@ -99,7 +99,7 @@ internal static class SentAgainTests
                 reported++;
             }
 
-            h.Expect(asks == 1 && banners.Length == 1 && surface.Last is { Count: 1 } && notices >= 1 && closes >= 1 && reported >= 1, $"asked once, one banner, one message, and what was closed told to the child and reported ({asks}, {banners.Length}, {surface.Last?.Count}, {notices}, {closes}, {reported})");
+            h.Expect(asks == 1 && banners.Length == 1 && surface.Last is { Count: 1 } && notices >= 1 && closes >= 1 && reported >= 1, $"asked once, one banner, one message and what was closed told to the child and reported ({asks}, {banners.Length}, {surface.Last?.Count}, {notices}, {closes}, {reported})");
 
             foreach (string message in owed)
             {

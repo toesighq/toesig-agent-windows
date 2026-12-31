@@ -310,8 +310,8 @@ internal static class CaptureServiceTests
 
         h.Expect(Lists(sink)[^1] == "0", "and the one without a window is left out again three seconds later");
 
-        h.Section("a screen whose capture fails, or is interrupted, keeps its place (W62-S1-AC1)");
-        foreach (bool interrupted in (bool[])[false, true])
+        h.Section("a screen whose capture fails, is interrupted or has drawn nothing yet keeps its place (W62-S1-AC1)");
+        foreach (string fault in (string[])["failed", "was interrupted", "had drawn nothing yet"])
         {
             var brokenClock = new TestClock();
             var broken = new QuietSource();
@@ -325,29 +325,29 @@ internal static class CaptureServiceTests
             }
 
             brokenSink.Messages.Clear();
-            (interrupted ? () => broken.InterruptOn = [1] : (Action)(() => broken.FailOn = [1]))();
+            Fault(broken, fault);
             for (int i = 0; i < 20; i++)
             {
                 Step(brokenClock);
             }
 
-            h.Expect(Lists(brokenSink).Count == 0, $"{(interrupted ? "an interrupted" : "a failing")} screen stays in the list, so its old picture stays and ages in front of the teacher (ADR-0024)");
+            h.Expect(Lists(brokenSink).Count == 0, $"a screen that {fault} stays in the list, so its old picture stays and ages in front of the teacher (ADR-0024)");
 
             // A window gone for a moment and then a fault: the run of no window is broken, so it is not left out for the fault.
-            (broken.FailOn, broken.InterruptOn) = ([], []);
+            (broken.FailOn, broken.InterruptOn, broken.NothingOn) = ([], [], []);
             Step(brokenClock, TimeSpan.FromSeconds(2));
             broken.GapOn = [1];
             Step(brokenClock, TimeSpan.FromSeconds(2));
             broken.GapOn = [];
-            (interrupted ? () => broken.InterruptOn = [1] : (Action)(() => broken.FailOn = [1]))();
+            Fault(broken, fault);
             for (int i = 0; i < 20; i++)
             {
                 Step(brokenClock);
             }
 
-            h.Expect(Lists(brokenSink).Count == 0, $"nor is one that had no window for a moment and then {(interrupted ? "was interrupted" : "failed")}");
+            h.Expect(Lists(brokenSink).Count == 0, $"nor is one that had no window for a moment and then {fault}");
 
-            (broken.FailOn, broken.InterruptOn) = ([], []);
+            (broken.FailOn, broken.InterruptOn, broken.NothingOn) = ([], [], []);
             broken.GapOn = [1];
             for (int i = 0; i < 8; i++)
             {
@@ -356,13 +356,30 @@ internal static class CaptureServiceTests
 
             h.Expect(Lists(brokenSink).SequenceEqual(["0"]), "left out for want of a window");
             broken.GapOn = [];
-            (interrupted ? () => broken.InterruptOn = [1] : (Action)(() => broken.FailOn = [1]))();
+            Fault(broken, fault);
             for (int i = 0; i < 20; i++)
             {
                 Step(brokenClock);
             }
 
-            h.Expect(Lists(brokenSink).SequenceEqual(["0"]), $"and then {(interrupted ? "interrupted" : "failing")}: it stays out, since no picture is coming from it, rather than being named empty");
+            h.Expect(Lists(brokenSink).SequenceEqual(["0"]), $"and then it {fault}: it stays out, since no picture is coming from it, rather than being named empty");
+        }
+    }
+
+    // The second screen's source stops giving pictures in one of the three ways it can.
+    private static void Fault(QuietSource source, string fault)
+    {
+        if (fault == "failed")
+        {
+            source.FailOn = [1];
+        }
+        else if (fault == "was interrupted")
+        {
+            source.InterruptOn = [1];
+        }
+        else
+        {
+            source.NothingOn = [1];
         }
     }
 
@@ -428,6 +445,8 @@ internal static class CaptureServiceTests
 
         public int[] InterruptOn { get; set; } = [];
 
+        public int[] NothingOn { get; set; } = [];
+
         /// <summary>Whether Windows says nothing changed since the last picture, as it does of a display that is still.</summary>
         public bool Unchanged { get; set; }
 
@@ -456,7 +475,7 @@ internal static class CaptureServiceTests
                 throw new CaptureInterruptedException();
             }
 
-            if (NothingYet)
+            if (NothingYet || NothingOn.Contains(displayIndex))
             {
                 throw new NoPictureYetException();
             }

@@ -285,8 +285,7 @@ internal static class ExtensionChannelTests
         }
 
         // With no agent listening. The browser's extension tries once a minute while it cannot reach Toesig, so each try ends at once and
-        // none waits about.
-        // @ac(W49-S4-AC1)
+        // none waits about. What the extension does about trying is its own (W49-S4-AC1, the monorepo's).
         var ran = Stopwatch.StartNew();
         using (var alone = Process.Start(Starting())!)
         {
