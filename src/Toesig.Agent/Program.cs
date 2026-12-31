@@ -246,7 +246,7 @@ internal sealed class AgentSurfaces(Action<string> log, int? lastExit) : IDispos
         var inventory = new WindowsAppInventory();
 
         // The extension's pipe, made now so the room's policy can be given through it; it starts listening once the session is ready.
-        _extensionPipe = new ExtensionPipe(ExtensionPipe.NameFor(PeerIdentity.Self), log);
+        _extensionPipe = new ExtensionPipe(ExtensionPipe.NameFor(PeerIdentity.Self) + DevelopmentHooks.LockSuffix, log);
         ExtensionPipe pipe = _extensionPipe;
         // The policy goes only to a connection a browser started whose extension has said hello, never to another program of the student's;
         // each one sent starts or continues a room's run of policies, which the channel's lease counts from (W50-S2-AC1).

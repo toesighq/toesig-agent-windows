@@ -253,7 +253,7 @@ internal static class ExtensionChannelTests
 
     private static void Bridge(Harness h)
     {
-        h.Section("the real bridge copies frames both ways without parsing them (W35-S14-AC5)");
+        h.Section("the real bridge ends at once when no agent is listening, and copies frames both ways without parsing them when one is (W35-S14-AC5, W49-S4)");
 
         string built = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
         string bridge = Path.Combine(Repository.Root(), "src", "Toesig.Bridge", "bin", built, "net10.0-windows", "Toesig.Bridge.exe");
@@ -263,8 +263,43 @@ internal static class ExtensionChannelTests
             return;
         }
 
+        // A development build's pipe is the run's own (TOESIG_TEST_LOCK_SUFFIX), so these checks never meet an installed agent; a release
+        // build has the one name, and cannot be run here while an installed agent of this user's holds it.
+#if TOESIG_DEVELOPMENT
+        string suffix = "-test-" + Guid.NewGuid().ToString("N");
+#else
+        string suffix = "";
+#endif
+        string name = ExtensionPipe.NameFor(PeerIdentity.Self) + suffix;
+        if (Directory.EnumerateFiles(@"\\.\pipe\", name).Any())
+        {
+            h.Skip("an agent of this user's is listening on this computer, so this release build's bridge, which has no other pipe, cannot be run");
+            return;
+        }
+
+        ProcessStartInfo Starting()
+        {
+            var start = new ProcessStartInfo(bridge) { RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
+            start.Environment["TOESIG_TEST_LOCK_SUFFIX"] = suffix;
+            return start;
+        }
+
+        // With no agent listening. The browser's extension tries once a minute while it cannot reach Toesig, so each try ends at once and
+        // none waits about.
+        // @ac(W49-S4-AC1)
+        var ran = Stopwatch.StartNew();
+        using (var alone = Process.Start(Starting())!)
+        {
+            bool ended = alone.WaitForExit(3000);
+            h.Expect(ended && alone.ExitCode == 1 && alone.StandardOutput.BaseStream.ReadByte() == -1, $"with no agent listening the bridge ends at once, saying nothing ({ran.ElapsedMilliseconds} ms)");
+            if (!ended)
+            {
+                alone.Kill();
+            }
+        }
+
         var heard = new List<byte[]>();
-        using var pipe = new ExtensionPipe(ExtensionPipe.NameFor(PeerIdentity.Self), _ => { });
+        using var pipe = new ExtensionPipe(name, _ => { });
         pipe.Received += (_, frame) =>
         {
             lock (heard)
@@ -273,7 +308,7 @@ internal static class ExtensionChannelTests
             }
         };
         pipe.Start();
-        using var process = Process.Start(new ProcessStartInfo(bridge) { RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true })!;
+        using var process = Process.Start(Starting())!;
         try
         {
             // Bytes that are not JSON at all: the bridge carries them as they are, so it parses nothing.
@@ -295,6 +330,8 @@ internal static class ExtensionChannelTests
             h.Expect(Eventually.Reaches(() => Count(heard), 2) && Encoding.UTF8.GetString(heard[1]) == "in pieces", "a frame the browser writes a byte at a time reaches the agent whole: the bridge copies a stream, it cuts nothing");
             pipe.Dispose();
             h.Expect(process.WaitForExit(5000), "and the bridge ends when the agent's side closes");
+            string agent = File.ReadAllText(Path.Combine(Repository.Root(), "src", "Toesig.Agent", "Program.cs"));
+            h.Expect(agent.Contains("new ExtensionPipe(ExtensionPipe.NameFor(PeerIdentity.Self) + DevelopmentHooks.LockSuffix, log)", StringComparison.Ordinal), "and the agent listens under the same name the bridge looks for, the run's own in a development build");
         }
         finally
         {
