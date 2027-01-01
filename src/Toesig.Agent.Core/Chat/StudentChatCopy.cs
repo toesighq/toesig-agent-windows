@@ -11,8 +11,8 @@ public static class StudentChatCopy
 {
     public const string Title = "Messages with your teacher";
 
-    /// <summary>Under the title, so a child knows who can read it: a Site Admin and a stand-in read a room's chat too (D443, as the Mac).</summary>
-    public const string Scope = "Only the staff who supervise this room can see what you write here. Other students cannot.";
+    /// <summary>Under the title, so a child knows who can read it, a parent's copy included (D477, the owner's words, as the Mac).</summary>
+    public const string Scope = "The staff at your school who supervise this room can read what you write here, and your parent or guardian can ask the school for a copy. Other students cannot.";
 
     public const string ReplyLabel = "Write a message to your teacher";
 

@@ -215,7 +215,8 @@ that the teacher can hear the room; a study room sees the schoolwork, not the re
 room it never says nothing is watched, even while the connection is lost, since capture resumes the moment it reconnects. It does not
 replace the bar.
 
-In a room the student can message their teacher, and only their teacher can read what they write. A teacher's message opens the
+In a room the student can message their teacher. The staff at the school who supervise the room can read what is written there, and a
+parent or guardian can ask the school for a copy; other students cannot, and the panel says so. A teacher's message opens the
 conversation without taking the keyboard from whatever the student is typing in, and the teacher is told it was delivered only once
 it is on the screen, never while the student has closed it or it could not be drawn. The student's own line says "sending" until the
 school's server has it, and one written with no connection is kept and sent when the connection comes back. "I'm stepping away" says

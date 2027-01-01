@@ -50,6 +50,7 @@ internal static class ChatTests
         Panel(h);
         Scrolling(h);
         Look(h);
+        WhoCanRead(h);
 #if TOESIG_DEVELOPMENT
         string folder = Path.Combine(Path.GetTempPath(), "toesig-chat-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -363,8 +364,8 @@ internal static class ChatTests
             panel.Present(entries, StudentChatCopy.AwayNotice("Riverside Primary"), away: true);
             (List<(string Text, Color Foreground, Color Background)> words, List<(bool Student, Color Rule)> rules) = panel.Colours();
             SetupTheme theme = panel.ThemeShown!;
-            // D443: a Site Admin and a stand-in read a room's chat too, so the line under the title names the staff who supervise the room, as the Mac's.
-            h.Expect(words.Any(w => w.Text == "Only the staff who supervise this room can see what you write here. Other students cannot."), "under the title, who can read what the student writes: the staff who supervise the room, never one teacher alone (D443)");
+            // D477, the owner's words: a Site Admin may give a parent a copy of the messages, so "only the staff" was not true. As the Mac's.
+            h.Expect(words.Any(w => w.Text == "The staff at your school who supervise this room can read what you write here, and your parent or guardian can ask the school for a copy. Other students cannot."), "under the title, who can read what the student writes, a parent's copy included (D477)");
             h.Expect(words.Count >= 9 && words.All(w => ToesigPalette.Contrast(w.Foreground, w.Background) >= 4.5), $"every word on it reads at 4.5:1 or more against what it is drawn on: the title, the scope, each sender and message, a link, the notice and each button ({words.Count} measured)");
             h.Expect(rules.SequenceEqual([(false, ToesigPalette.Ink), (true, theme.Accent)]) && theme.Accent == ToesigPalette.Parse("#2f6f4e"), "the teacher's message has an ink rule and the student's the school's accent, a fill");
             h.Expect(words.All(w => w.Foreground.ToArgb() != theme.Accent.ToArgb()), "and the school's accent is never a word's colour");
@@ -479,6 +480,62 @@ internal static class ChatTests
 
             bool inside = placed.All(p => client.Contains(p.Bounds));
             h.Expect(Math.Abs(large.FacesShown()["body"].SizeInPoints - (15 * 0.75f * 2.25f)) < 0.01f && inside && overlapping.Count == 0 && large.QuietFits().All(fit => fit.Width >= fit.Needed), "at Windows' largest text size its words are larger, as the indicator's and setup's, and every control is still inside the panel and none over another" + (overlapping.Count == 0 ? "" : ": " + string.Join("; ", overlapping)));
+        }
+
+        h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
+    }
+
+    // @ac(W63-S1-AC8) The sentence under the title says who can read what a child types, a parent's copy included (D477). It is longer
+    // than the one before it, so it is held to wrapping whole at every size the window is drawn at, to leaving a short conversation on
+    // show without scrolling, and the window to fitting a small screen and large text. Pictured when TOESIG_RENDER_DIR names a folder.
+    private static void WhoCanRead(Harness h)
+    {
+        h.Section("the sentence that says who can read the chat wraps whole, a short conversation still shows without scrolling, and the window fits a small screen and large text (W63-S1-AC8)");
+
+        using var ui = new InterfaceThread();
+        var school = new Toesig.Agent.Core.Theme.ThemeTokens("Riverside Primary", "#2f6f4e", "#ffffff", false, 1, null, null);
+        ChatEntry[] entries =
+        [
+            new("m1", ChatAuthor.Teacher, "Ms Dube", "Please start on question 4.", false, true),
+            new("s1", ChatAuthor.Student, null, "On it.", false, true),
+        ];
+        string? folder = Environment.GetEnvironmentVariable("TOESIG_RENDER_DIR");
+        const System.Windows.Forms.TextFormatFlags Wrapping = System.Windows.Forms.TextFormatFlags.WordBreak | System.Windows.Forms.TextFormatFlags.NoPrefix
+            | System.Windows.Forms.TextFormatFlags.NoPadding | System.Windows.Forms.TextFormatFlags.TextBoxControl;
+        foreach ((string display, Rectangle area) in new[] { ("a display with room", new Rectangle(0, 0, 1920, 1032)), ("a laptop's least", new Rectangle(0, 0, 1093, 566)) })
+        {
+            foreach (int text in new[] { 100, 175, 225 })
+            {
+                using var panel = new WindowsChatPanel(ui, _ => true, () => school, () => Typefaces.ForProcess(_ => { }), new IndicatorSettings(() => false, () => text), () => area);
+                panel.Present(entries, null, away: false);
+                (List<(string Name, Rectangle Bounds)> placed, Rectangle client) = panel.LayoutShown();
+                Rectangle scope = placed.SingleOrDefault(p => p.Name == StudentChatCopy.Scope).Bounds;
+                Font face = panel.FacesShown()["scope"];
+                int needed = System.Windows.Forms.TextRenderer.MeasureText(StudentChatCopy.Scope, face, new Size(Math.Max(1, scope.Width), int.MaxValue), Wrapping).Height;
+                int line = System.Windows.Forms.TextRenderer.MeasureText("Ag", face, Size.Empty, System.Windows.Forms.TextFormatFlags.NoPadding).Height;
+                (_, int most) = panel.ScrollPosition();
+                int conversation = placed.Single(p => p.Name == StudentChatCopy.Conversation).Bounds.Height;
+                h.Expect(!scope.IsEmpty && scope.Height >= needed && scope.Right <= client.Right && scope.Left >= client.Left,
+                    $"on {display} at {text}% text it wraps whole: {needed / Math.Max(1, line)} lines of words, {needed} pixels of them in {scope.Height}, inside the panel's width");
+                if (text == 100)
+                {
+                    h.Expect(most == 0 && !panel.BodyScrolls,
+                        $"and a short conversation is on show whole, the conversation {conversation} pixels high, nothing scrolling (the transcript can scroll {most})");
+                }
+
+                if (!string.IsNullOrWhiteSpace(folder))
+                {
+                    Directory.CreateDirectory(folder);
+                    string path = Path.Combine(folder, $"windows-chat-{(area.Height > 1000 ? "room" : "laptop")}-{text}.png");
+                    ui.Run(() =>
+                    {
+                        var form = (System.Windows.Forms.Form)System.Windows.Forms.Control.FromHandle(panel.Handle)!;
+                        using var picture = new Bitmap(form.Width, form.Height);
+                        form.DrawToBitmap(picture, new Rectangle(Point.Empty, form.Size));
+                        picture.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+                    });
+                }
+            }
         }
 
         h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
