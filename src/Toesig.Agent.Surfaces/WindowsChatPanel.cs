@@ -59,6 +59,9 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
     // The working area of the display the panel opens on: the primary display's, unless the tests give one.
     private Rectangle WorkingArea() => _workingArea?.Invoke() ?? Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1024, 768);
 
+    // The working area of the screen the window is on, which a student may have moved it to.
+    private Rectangle WorkingAreaOf(Control window) => _workingArea?.Invoke() ?? Screen.FromControl(window).WorkingArea;
+
     public event Action<string>? Sent;
 
     public event Action<bool>? AwayPressed;
@@ -573,6 +576,7 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
             int scrolled = -_transcript.AutoScrollPosition.Y;
             bool atEnd = _drawnCount == 0 || scrolled >= _transcript.DisplayRectangle.Height - _transcript.ClientSize.Height - Px(8);
             bool ownNew = entries.Count > _drawnCount && entries[^1].Author == ChatAuthor.Student;
+            bool follows = entries.Count > _drawnCount && (atEnd || ownNew);
             _transcript.SuspendLayout();
             foreach (Control old in _transcript.Controls.Cast<Control>().ToArray())
             {
@@ -649,6 +653,7 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
 
             // The smallest size and the body's height for what is shown now: the notice, its words and the away button's all change them.
             _noticeShowing = notice is not null;
+            int tall = Height;
             FitMinimum();
             if (!Visible)
             {
@@ -662,6 +667,21 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
                 Show();
             }
 
+            // A panel made taller where it stands, as a notice makes it (the longer sentence about who can read the chat leaves less room
+            // for one), is moved up rather than left past the screen's foot; one that still fits stays where the student put it.
+            Rectangle screen = _owner.WorkingAreaOf(this);
+            if (Height > tall && Bottom > screen.Bottom)
+            {
+                Location = new Point(Left, Math.Max(screen.Top, screen.Bottom - Height - Px(16)));
+            }
+
+            // A new message the conversation follows is brought into view in the panel's body too, which scrolls at a large text size on a
+            // small screen: drawn below what shows, it would be reported to the teacher as delivered with nobody able to see it (the senior
+            // review of W63-S1-AC8). A redraw with nothing new moves nothing.
+            if (follows && _transcript.Controls.Count > 0)
+            {
+                _body.ScrollControlIntoView(_transcript.Controls[^1]);
+            }
         }
 
         public void Withdraw() => Hide();

@@ -486,11 +486,14 @@ internal static class ChatTests
     }
 
     // @ac(W63-S1-AC8) The sentence under the title says who can read what a child types, a parent's copy included (D477). It is longer
-    // than the one before it, so it is held to wrapping whole at every size the window is drawn at, to leaving a short conversation on
-    // show without scrolling, and the window to fitting a small screen and large text. Pictured when TOESIG_RENDER_DIR names a folder.
+    // than the one before it, so at every size the window is drawn at it is held to wrapping whole, to the window staying on the screen
+    // and to a message that arrives being on show without the student scrolling; at Windows' own text size, to a short conversation
+    // showing whole. A notice that makes the window taller moves it up, not off the screen. Pictured when TOESIG_RENDER_DIR names a folder.
     private static void WhoCanRead(Harness h)
     {
-        h.Section("the sentence that says who can read the chat wraps whole, a short conversation still shows without scrolling, and the window fits a small screen and large text (W63-S1-AC8)");
+        h.Section("the sentence that says who can read the chat wraps whole, the window stays on the screen and a new message is on show at every size; at 100% text a short conversation shows without scrolling (W63-S1-AC8)");
+
+        h.Expect(StudentChatCopy.Scope == "The staff at your school who supervise this room can read what you write here, and your parent or guardian can ask the school for a copy. Other students cannot.", "the sentence is the owner's, word for word (D477)");
 
         using var ui = new InterfaceThread();
         var school = new Toesig.Agent.Core.Theme.ThemeTokens("Riverside Primary", "#2f6f4e", "#ffffff", false, 1, null, null);
@@ -499,10 +502,23 @@ internal static class ChatTests
             new("m1", ChatAuthor.Teacher, "Ms Dube", "Please start on question 4.", false, true),
             new("s1", ChatAuthor.Student, null, "On it.", false, true),
         ];
+        ChatEntry[] more = [.. entries, new("m2", ChatAuthor.Teacher, "Ms Dube", "Show your working.", false, true)];
         string? folder = Environment.GetEnvironmentVariable("TOESIG_RENDER_DIR");
         const System.Windows.Forms.TextFormatFlags Wrapping = System.Windows.Forms.TextFormatFlags.WordBreak | System.Windows.Forms.TextFormatFlags.NoPrefix
             | System.Windows.Forms.TextFormatFlags.NoPadding | System.Windows.Forms.TextFormatFlags.TextBoxControl;
-        foreach ((string display, Rectangle area) in new[] { ("a display with room", new Rectangle(0, 0, 1920, 1032)), ("a laptop's least", new Rectangle(0, 0, 1093, 566)) })
+
+        // The screens are given in the units the panel is designed in, so a computer at another display scale asks the same of it.
+        int dpi = ui.Run(() =>
+        {
+            using var probe = new System.Windows.Forms.Control();
+            _ = probe.Handle;
+            return probe.DeviceDpi;
+        });
+        Rectangle Screenful(int width, int height) => new(0, 0, width * dpi / 96, height * dpi / 96);
+        Rectangle room = Screenful(1920, 1032), laptop = Screenful(1093, 566);
+        Rectangle Bounds(WindowsChatPanel panel) => ui.Run(() => System.Windows.Forms.Control.FromHandle(panel.Handle)!.Bounds);
+
+        foreach ((string display, string name, Rectangle area) in new[] { ("a display with room", "room", room), ("a laptop's least", "laptop", laptop) })
         {
             foreach (int text in new[] { 100, 175, 225 })
             {
@@ -517,6 +533,8 @@ internal static class ChatTests
                 int conversation = placed.Single(p => p.Name == StudentChatCopy.Conversation).Bounds.Height;
                 h.Expect(!scope.IsEmpty && scope.Height >= needed && scope.Right <= client.Right && scope.Left >= client.Left,
                     $"on {display} at {text}% text it wraps whole: {needed / Math.Max(1, line)} lines of words, {needed} pixels of them in {scope.Height}, inside the panel's width");
+                Rectangle window = Bounds(panel);
+                h.Expect(area.Contains(window), $"and the window ({window}) is inside the screen's working area ({area})");
                 if (text == 100)
                 {
                     h.Expect(most == 0 && !panel.BodyScrolls,
@@ -526,7 +544,7 @@ internal static class ChatTests
                 if (!string.IsNullOrWhiteSpace(folder))
                 {
                     Directory.CreateDirectory(folder);
-                    string path = Path.Combine(folder, $"windows-chat-{(area.Height > 1000 ? "room" : "laptop")}-{text}.png");
+                    string path = Path.Combine(folder, $"windows-chat-{name}-{text}.png");
                     ui.Run(() =>
                     {
                         var form = (System.Windows.Forms.Form)System.Windows.Forms.Control.FromHandle(panel.Handle)!;
@@ -535,11 +553,81 @@ internal static class ChatTests
                         picture.Save(path, System.Drawing.Imaging.ImageFormat.Png);
                     });
                 }
+
+                panel.Present(more, null, away: false);
+                (bool shown, string where) = NewestOnShow(ui, panel);
+                h.Expect(shown, $"a message that arrives is on show without the student scrolling, on {display} at {text}% text ({where})");
+
+                if (panel.BodyScrolls)
+                {
+                    // The student scrolls back up to read who can see what they write; the same conversation drawn again, as when the
+                    // server acknowledges a line of theirs, leaves them there.
+                    ui.Run(() => BodyOf(panel).AutoScrollPosition = new Point(0, 0));
+                    panel.Present(more, null, away: false);
+                    int at = ui.Run(() => BodyOf(panel).AutoScrollPosition.Y);
+                    h.Expect(at == 0, $"and a redraw with nothing new in it leaves a student reading the top where they are ({at})");
+                }
             }
         }
 
+        foreach ((string what, string notice) in new[] { ("the away notice", StudentChatCopy.AwayNotice("Riverside Primary")), ("the offline notice", StudentChatCopy.Offline) })
+        {
+            using var panel = new WindowsChatPanel(ui, _ => true, () => school, () => Typefaces.ForProcess(_ => { }), new IndicatorSettings(() => false, () => 100), () => laptop);
+            panel.Present(entries, null, away: false);
+            Rectangle before = Bounds(panel);
+            panel.Present(entries, notice, away: false);
+            Rectangle after = Bounds(panel);
+            h.Expect(after.Height > before.Height && laptop.Contains(after), $"{what} makes the window taller on a laptop's least ({before.Height} to {after.Height}) and it moves up rather than past the screen's foot ({after} in {laptop})");
+        }
+
+        using (var moved = new WindowsChatPanel(ui, _ => true, () => school, () => Typefaces.ForProcess(_ => { }), new IndicatorSettings(() => false, () => 100), () => laptop))
+        {
+            moved.Present(entries, null, away: false);
+            var place = new Point(40, 4);
+            ui.Run(() => System.Windows.Forms.Control.FromHandle(moved.Handle)!.Location = place);
+            moved.Present(entries, StudentChatCopy.Offline, away: false);
+            Rectangle after = Bounds(moved);
+            h.Expect(after.Location == place, $"and one the student has put where it still fits is not moved ({after.Location})");
+        }
+
         h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
+
+        System.Windows.Forms.ScrollableControl BodyOf(WindowsChatPanel panel)
+        {
+            var form = System.Windows.Forms.Control.FromHandle(panel.Handle)!;
+            return (System.Windows.Forms.ScrollableControl)ConversationIn(form)!.Parent!.Parent!;
+        }
     }
+
+    private static System.Windows.Forms.ScrollableControl? ConversationIn(System.Windows.Forms.Control parent)
+    {
+        foreach (System.Windows.Forms.Control child in parent.Controls)
+        {
+            if (child.AccessibleName == StudentChatCopy.Conversation && child is System.Windows.Forms.ScrollableControl conversation)
+            {
+                return conversation;
+            }
+
+            if (ConversationIn(child) is { } found)
+            {
+                return found;
+            }
+        }
+
+        return null;
+    }
+
+    // Whether the newest message is on show: inside both the conversation's own view and the panel's body, which scrolls at large text.
+    private static (bool Shown, string Where) NewestOnShow(InterfaceThread ui, WindowsChatPanel panel) => ui.Run(() =>
+    {
+        var form = System.Windows.Forms.Control.FromHandle(panel.Handle)!;
+        System.Windows.Forms.ScrollableControl conversation = ConversationIn(form)!;
+        var body = (System.Windows.Forms.ScrollableControl)conversation.Parent!.Parent!;
+        System.Windows.Forms.Control row = conversation.Controls[conversation.Controls.Count - 1];
+        Rectangle at = conversation.RectangleToScreen(row.Bounds);
+        Rectangle view = Rectangle.Intersect(conversation.RectangleToScreen(conversation.ClientRectangle), body.RectangleToScreen(body.ClientRectangle));
+        return (at.Top >= view.Top && at.Bottom <= view.Bottom, $"it is from {at.Top} to {at.Bottom}, what shows from {view.Top} to {view.Bottom}");
+    });
 
     private static void Panel(Harness h)
     {
