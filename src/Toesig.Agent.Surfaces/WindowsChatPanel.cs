@@ -414,9 +414,12 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
         private readonly int _percent;
         private readonly FlowLayoutPanel _transcript;
 
-        // How many entries the transcript was last drawn with, so a redraw can tell a new message from an acknowledgement.
         // The ids of the lines last drawn.
         private HashSet<string> _drawn = [];
+
+        // Where the panel last put the conversation in following it, or -1. A student who has not moved it from there is still with the
+        // newest message, even one too tall for its end to be in view.
+        private int _followedTo = -1;
         private readonly WrappedText _eyebrow;
         private readonly WrappedText _scope;
         private readonly WrappedText _notice;
@@ -576,11 +579,12 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
             // teacher's message never pulls a student who is reading back, and an acknowledgement, which adds no message, moves nothing.
             //
             // A new line is told by its id, never by how many lines there are: the controller keeps fifty, so past that the number stands
-            // still. A line of the student's that the server has acknowledged takes another id and is not new. A conversation holding nothing
-            // that was drawn before is another one, the next room's, and starts as a first draw does.
+            // still. A line of the student's that the server has acknowledged takes another id and is not new. A conversation with new lines
+            // and none that was drawn before is another one, the next room's, and starts as a first draw does.
             ChatEntry[] added = [.. entries.Where(e => !_drawn.Contains(e.Id) && e is not { Author: ChatAuthor.Student, Confirmed: true })];
             int scrolled = -_transcript.AutoScrollPosition.Y;
-            bool atEnd = !entries.Any(e => _drawn.Contains(e.Id)) || scrolled >= _transcript.DisplayRectangle.Height - _transcript.ClientSize.Height - Px(8);
+            bool another = _drawn.Count == 0 || (added.Length > 0 && !entries.Any(e => _drawn.Contains(e.Id)));
+            bool atEnd = another || scrolled == _followedTo || scrolled >= _transcript.DisplayRectangle.Height - _transcript.ClientSize.Height - Px(8);
             bool ownNew = added.Length > 0 && added[^1] == entries[^1] && entries[^1].Author == ChatAuthor.Student;
             bool follows = added.Length > 0 && (atEnd || ownNew);
             _transcript.SuspendLayout();
@@ -676,10 +680,12 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
             if (_transcript.Controls.Count > 0 && (atEnd || ownNew))
             {
                 _transcript.ScrollControlIntoView(_transcript.Controls[^1]);
+                _followedTo = -_transcript.AutoScrollPosition.Y;
             }
             else
             {
                 _transcript.AutoScrollPosition = new Point(0, scrolled);
+                _followedTo = -1;
             }
 
             // A new message the conversation follows is brought into view in the panel's body too, which scrolls at a large text size on a

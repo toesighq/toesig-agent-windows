@@ -616,6 +616,10 @@ internal static class ChatTests
         h.Section("a message that arrives is brought into view past the fifty lines kept and in the next room, and nothing else moves the student (W63-S1-AC8)");
 
         static ChatEntry Asked(int number) => new($"f{number}", ChatAuthor.Teacher, "Ms Dube", $"Question {number}.", false, true);
+        string lengthy = string.Join(' ', Enumerable.Repeat("Read all of this before you start.", 12));
+        ChatEntry Long(string id) => new(id, ChatAuthor.Teacher, "Ms Dube", lengthy, false, true);
+        void ScrollTo(WindowsChatPanel panel, int to) =>
+            ui.Run(() => ConversationIn(System.Windows.Forms.Control.FromHandle(panel.Handle)!)!.AutoScrollPosition = new Point(0, to));
 
         using (var full = new WindowsChatPanel(ui, _ => true, () => school, () => Typefaces.ForProcess(_ => { }), new IndicatorSettings(() => false, () => 225), () => laptop))
         {
@@ -648,13 +652,42 @@ internal static class ChatTests
         {
             // Left reading back a little, short of the end, when the release takes the conversation away.
             next.Present([.. Enumerable.Range(1, 10).Select(Asked)], null, away: false);
-            int back = next.ScrollPosition().Most - (120 * dpi / 96);
-            ui.Run(() => ConversationIn(System.Windows.Forms.Control.FromHandle(next.Handle)!)!.AutoScrollPosition = new Point(0, back));
+            ScrollTo(next, next.ScrollPosition().Most - (120 * dpi / 96));
             next.Hide();
-            next.Present([new("long", ChatAuthor.Teacher, "Mr Khan", string.Join(' ', Enumerable.Repeat("Read all of this before you start.", 12)), false, true)], null, away: false);
-            // The top of the row, as the conversation has it: below nothing when the message opens part of the way down.
-            int top = ui.Run(() => ConversationIn(System.Windows.Forms.Control.FromHandle(next.Handle)!)!.Controls[0].Top);
-            h.Expect(top >= 0, $"and a long first message in the next room is shown from its first line, wherever the student had read to in the last ({top})");
+            next.Present([Long("long-0")], null, away: false);
+            (bool begins, string at) = FirstLineOnShow(ui, next);
+            h.Expect(begins, $"and a long first message in the next room is shown from its first line, wherever the student had read to in the last ({at})");
+        }
+
+        using (var tall = new WindowsChatPanel(ui, _ => true, () => school, () => Typefaces.ForProcess(_ => { }), new IndicatorSettings(() => false, () => 225), () => laptop))
+        {
+            tall.Present([Asked(1)], null, away: false);
+            ChatEntry[] withLong = [Asked(1), Long("long-1")];
+            tall.Present(withLong, null, away: false);
+            (bool begins, string at) = FirstLineOnShow(ui, tall);
+            h.Expect(begins, $"a message taller than the conversation is shown from its first line ({at})");
+            ChatEntry[] then = [.. withLong, Asked(2)];
+            tall.Present(then, null, away: false);
+            (bool shown, string where) = NewestOnShow(ui, tall);
+            h.Expect(shown, $"and the one after it is on show too, while the student has not scrolled ({where})");
+
+            ChatEntry[] again = [.. then, Long("long-2")];
+            tall.Present(again, null, away: false);
+            int within = tall.ScrollPosition().Scrolled + (40 * dpi / 96);
+            ScrollTo(tall, within);
+            tall.Present([.. again, Asked(3)], null, away: false);
+            int stayed = tall.ScrollPosition().Scrolled;
+            h.Expect(stayed == within, $"and a student who has scrolled down into a long message is left reading it ({stayed}, where they were {within})");
+        }
+
+        using (var own = new WindowsChatPanel(ui, _ => true, () => school, () => Typefaces.ForProcess(_ => { }), new IndicatorSettings(() => false, () => 225), () => laptop))
+        {
+            own.Present([new("reference-2", ChatAuthor.Student, null, lengthy, false, false)], null, away: false);
+            int within = own.ScrollPosition().Scrolled + (40 * dpi / 96);
+            ScrollTo(own, within);
+            own.Present([new("server-2", ChatAuthor.Student, null, lengthy, false, true)], null, away: false);
+            int stayed = own.ScrollPosition().Scrolled;
+            h.Expect(stayed == within, $"and the acknowledgement of a long line that is the whole conversation moves nothing ({stayed}, where they were {within})");
         }
 
         h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");
@@ -685,7 +718,21 @@ internal static class ChatTests
     }
 
     // Whether the newest message is on show: inside both the conversation's own view and the panel's body, which scrolls at large text.
-    private static (bool Shown, string Where) NewestOnShow(InterfaceThread ui, WindowsChatPanel panel) => ui.Run(() =>
+    private static (bool Shown, string Where) NewestOnShow(InterfaceThread ui, WindowsChatPanel panel)
+    {
+        (Rectangle at, Rectangle view) = NewestRow(ui, panel);
+        return (at.Top >= view.Top && at.Bottom <= view.Bottom, $"it is from {at.Top} to {at.Bottom}, what shows from {view.Top} to {view.Bottom}");
+    }
+
+    // For a message taller than what shows: whether it begins on show, its first line inside both.
+    private static (bool Shown, string Where) FirstLineOnShow(InterfaceThread ui, WindowsChatPanel panel)
+    {
+        (Rectangle at, Rectangle view) = NewestRow(ui, panel);
+        return (at.Top >= view.Top && view.Bottom - at.Top >= 24, $"it is from {at.Top} to {at.Bottom}, what shows from {view.Top} to {view.Bottom}");
+    }
+
+    // The newest message's row and what of the screen shows of the conversation, both in screen units.
+    private static (Rectangle Row, Rectangle View) NewestRow(InterfaceThread ui, WindowsChatPanel panel) => ui.Run(() =>
     {
         var form = System.Windows.Forms.Control.FromHandle(panel.Handle)!;
         System.Windows.Forms.ScrollableControl conversation = ConversationIn(form)!;
@@ -693,7 +740,7 @@ internal static class ChatTests
         System.Windows.Forms.Control row = conversation.Controls[conversation.Controls.Count - 1];
         Rectangle at = conversation.RectangleToScreen(row.Bounds);
         Rectangle view = Rectangle.Intersect(conversation.RectangleToScreen(conversation.ClientRectangle), body.RectangleToScreen(body.ClientRectangle));
-        return (at.Top >= view.Top && at.Bottom <= view.Bottom, $"it is from {at.Top} to {at.Bottom}, what shows from {view.Top} to {view.Bottom}");
+        return (at, view);
     });
 
     private static void Panel(Harness h)
