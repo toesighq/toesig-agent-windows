@@ -524,6 +524,8 @@ internal static class ChatTests
             {
                 using var panel = new WindowsChatPanel(ui, _ => true, () => school, () => Typefaces.ForProcess(_ => { }), new IndicatorSettings(() => false, () => text), () => area);
                 panel.Present(entries, null, away: false);
+                (bool first, string at1) = NewestOnShow(ui, panel);
+                h.Expect(first, $"the conversation's newest line is on show as the panel opens, on {display} at {text}% text ({at1})");
                 (List<(string Name, Rectangle Bounds)> placed, Rectangle client) = panel.LayoutShown();
                 Rectangle scope = placed.SingleOrDefault(p => p.Name == StudentChatCopy.Scope).Bounds;
                 Font face = panel.FacesShown()["scope"];
@@ -554,6 +556,8 @@ internal static class ChatTests
                     });
                 }
 
+                // From the top, where a student reading who can see what they write has it: a draw after the first brings a message into view too.
+                ui.Run(() => BodyOf(panel).AutoScrollPosition = new Point(0, 0));
                 panel.Present(more, null, away: false);
                 (bool shown, string where) = NewestOnShow(ui, panel);
                 h.Expect(shown, $"a message that arrives is on show without the student scrolling, on {display} at {text}% text ({where})");
@@ -567,6 +571,19 @@ internal static class ChatTests
                     int at = ui.Run(() => BodyOf(panel).AutoScrollPosition.Y);
                     h.Expect(at == 0, $"and a redraw with nothing new in it leaves a student reading the top where they are ({at})");
                 }
+
+                foreach ((string what, string notice) in new[] { ("the away notice", StudentChatCopy.AwayNotice("Riverside Primary")), ("the offline notice", StudentChatCopy.Offline) })
+                {
+                    panel.Present(more, notice, away: false);
+                    Rectangle noticed = Bounds(panel);
+                    h.Expect(area.Contains(noticed), $"and with {what} under the conversation the window stays inside the working area ({noticed})");
+                }
+
+                ChatEntry[] later = [.. more, new("m3", ChatAuthor.Teacher, "Ms Dube", "Five minutes left.", false, true)];
+                ui.Run(() => BodyOf(panel).AutoScrollPosition = new Point(0, 0));
+                panel.Present(later, StudentChatCopy.Offline, away: false);
+                (bool seen, string there) = NewestOnShow(ui, panel);
+                h.Expect(seen, $"and a message that arrives while a notice shows is on show too ({there})");
             }
         }
 
@@ -588,6 +605,56 @@ internal static class ChatTests
             moved.Present(entries, StudentChatCopy.Offline, away: false);
             Rectangle after = Bounds(moved);
             h.Expect(after.Location == place, $"and one the student has put where it still fits is not moved ({after.Location})");
+
+            var low = new Point(40, laptop.Bottom - (60 * dpi / 96));
+            ui.Run(() => System.Windows.Forms.Control.FromHandle(moved.Handle)!.Location = low);
+            moved.Present(entries, StudentChatCopy.Offline, away: false);
+            Rectangle left = Bounds(moved);
+            h.Expect(left.Location == low, $"and one they have dragged partly off the screen is left there while it has not grown ({left.Location})");
+        }
+
+        h.Section("a message that arrives is brought into view past the fifty lines kept and in the next room, and nothing else moves the student (W63-S1-AC8)");
+
+        static ChatEntry Asked(int number) => new($"f{number}", ChatAuthor.Teacher, "Ms Dube", $"Question {number}.", false, true);
+
+        using (var full = new WindowsChatPanel(ui, _ => true, () => school, () => Typefaces.ForProcess(_ => { }), new IndicatorSettings(() => false, () => 225), () => laptop))
+        {
+            // The controller keeps fifty lines: from then on a new message takes the oldest's place and the number of lines stands still.
+            ChatEntry[] kept = [.. Enumerable.Range(1, ChatController.MaximumEntries).Select(Asked)];
+            ChatEntry[] rolled = [.. kept.Skip(1), Asked(ChatController.MaximumEntries + 1)];
+            full.Present(kept, null, away: false);
+            h.Expect(full.BodyScrolls, "at this size the panel's body scrolls, so what arrives is not on show by itself");
+            ui.Run(() => BodyOf(full).AutoScrollPosition = new Point(0, 0));
+            full.Present(rolled, null, away: false);
+            (bool shown, string where) = NewestOnShow(ui, full);
+            h.Expect(shown, $"past the {ChatController.MaximumEntries} lines kept, a message that arrives is still on show ({where})");
+
+            ChatEntry[] typed = [.. rolled.Skip(1), new("reference-1", ChatAuthor.Student, null, "Done.", false, false)];
+            full.ScrollToTop();
+            ui.Run(() => BodyOf(full).AutoScrollPosition = new Point(0, 0));
+            full.Present(typed, null, away: false);
+            (bool own, string ownWhere) = NewestOnShow(ui, full);
+            h.Expect(own, $"and a student who was reading back sees the line they send, past the lines kept too ({ownWhere})");
+
+            ChatEntry[] acknowledged = [.. rolled.Skip(1), new("server-1", ChatAuthor.Student, null, "Done.", false, true)];
+            full.ScrollToTop();
+            ui.Run(() => BodyOf(full).AutoScrollPosition = new Point(0, 0));
+            full.Present(acknowledged, null, away: false);
+            (int scrolled, int body) = (full.ScrollPosition().Scrolled, ui.Run(() => BodyOf(full).AutoScrollPosition.Y));
+            h.Expect(scrolled == 0 && body == 0, $"and the server's acknowledgement, which gives that line another id, moves neither the conversation ({scrolled}) nor the panel ({body})");
+        }
+
+        using (var next = new WindowsChatPanel(ui, _ => true, () => school, () => Typefaces.ForProcess(_ => { }), new IndicatorSettings(() => false, () => 225), () => laptop))
+        {
+            // Left reading back a little, short of the end, when the release takes the conversation away.
+            next.Present([.. Enumerable.Range(1, 10).Select(Asked)], null, away: false);
+            int back = next.ScrollPosition().Most - (120 * dpi / 96);
+            ui.Run(() => ConversationIn(System.Windows.Forms.Control.FromHandle(next.Handle)!)!.AutoScrollPosition = new Point(0, back));
+            next.Hide();
+            next.Present([new("long", ChatAuthor.Teacher, "Mr Khan", string.Join(' ', Enumerable.Repeat("Read all of this before you start.", 12)), false, true)], null, away: false);
+            // The top of the row, as the conversation has it: below nothing when the message opens part of the way down.
+            int top = ui.Run(() => ConversationIn(System.Windows.Forms.Control.FromHandle(next.Handle)!)!.Controls[0].Top);
+            h.Expect(top >= 0, $"and a long first message in the next room is shown from its first line, wherever the student had read to in the last ({top})");
         }
 
         h.Expect(ui.Faults == 0, "nothing on the interface thread failed throughout");

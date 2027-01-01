@@ -415,7 +415,8 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
         private readonly FlowLayoutPanel _transcript;
 
         // How many entries the transcript was last drawn with, so a redraw can tell a new message from an acknowledgement.
-        private int _drawnCount;
+        // The ids of the lines last drawn.
+        private HashSet<string> _drawn = [];
         private readonly WrappedText _eyebrow;
         private readonly WrappedText _scope;
         private readonly WrappedText _notice;
@@ -573,10 +574,15 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
             // Where the student had scrolled to, and whether that was the end, taken before the rows are made again (W18-S8-AC11,
             // W35-S22-AC5): the transcript follows a new message only when the student was at its end or the message is their own, so a
             // teacher's message never pulls a student who is reading back, and an acknowledgement, which adds no message, moves nothing.
+            //
+            // A new line is told by its id, never by how many lines there are: the controller keeps fifty, so past that the number stands
+            // still. A line of the student's that the server has acknowledged takes another id and is not new. A conversation holding nothing
+            // that was drawn before is another one, the next room's, and starts as a first draw does.
+            ChatEntry[] added = [.. entries.Where(e => !_drawn.Contains(e.Id) && e is not { Author: ChatAuthor.Student, Confirmed: true })];
             int scrolled = -_transcript.AutoScrollPosition.Y;
-            bool atEnd = _drawnCount == 0 || scrolled >= _transcript.DisplayRectangle.Height - _transcript.ClientSize.Height - Px(8);
-            bool ownNew = entries.Count > _drawnCount && entries[^1].Author == ChatAuthor.Student;
-            bool follows = entries.Count > _drawnCount && (atEnd || ownNew);
+            bool atEnd = !entries.Any(e => _drawn.Contains(e.Id)) || scrolled >= _transcript.DisplayRectangle.Height - _transcript.ClientSize.Height - Px(8);
+            bool ownNew = added.Length > 0 && added[^1] == entries[^1] && entries[^1].Author == ChatAuthor.Student;
+            bool follows = added.Length > 0 && (atEnd || ownNew);
             _transcript.SuspendLayout();
             foreach (Control old in _transcript.Controls.Cast<Control>().ToArray())
             {
@@ -630,16 +636,6 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
 
             FitRows();
             _transcript.ResumeLayout();
-            if (_transcript.Controls.Count > 0 && (atEnd || ownNew))
-            {
-                _transcript.ScrollControlIntoView(_transcript.Controls[^1]);
-            }
-            else
-            {
-                _transcript.AutoScrollPosition = new Point(0, scrolled);
-            }
-
-            _drawnCount = entries.Count;
 
             // The notice's label says its own change once: its accessible object is made first, since Windows Forms raises the change only
             // for an object that exists.
@@ -675,13 +671,26 @@ public sealed class WindowsChatPanel : IChatSurface, IDisposable
                 Location = new Point(Left, Math.Max(screen.Top, screen.Bottom - Height - Px(16)));
             }
 
+            // The conversation is scrolled once the window is at the size it keeps: a notice takes room from it, and scrolled before the
+            // notice did, it was left short of its end, so that the next message was not followed.
+            if (_transcript.Controls.Count > 0 && (atEnd || ownNew))
+            {
+                _transcript.ScrollControlIntoView(_transcript.Controls[^1]);
+            }
+            else
+            {
+                _transcript.AutoScrollPosition = new Point(0, scrolled);
+            }
+
             // A new message the conversation follows is brought into view in the panel's body too, which scrolls at a large text size on a
             // small screen: drawn below what shows, it would be reported to the teacher as delivered with nobody able to see it (the senior
-            // review of W63-S1-AC8). A redraw with nothing new moves nothing.
+            // review of W63-S1-AC8). A redraw with nothing new moves the body nowhere.
             if (follows && _transcript.Controls.Count > 0)
             {
                 _body.ScrollControlIntoView(_transcript.Controls[^1]);
             }
+
+            _drawn = [.. entries.Select(e => e.Id)];
         }
 
         public void Withdraw() => Hide();
